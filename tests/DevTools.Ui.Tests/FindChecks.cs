@@ -279,6 +279,15 @@ public class FindChecks
             await bed.Press(PhysicalKey.Escape);
             Assert.Null(await cancelled);
             Assert.False(bed.Window.Overlays.Open);
+
+            // A click beside the card, and another card in its place, end it too.
+            var beside = FindEntry.PickAsync(bed.Window, env.Workspace, null, CancellationToken.None);
+            bed.Window.Overlays.Close();
+            Assert.Null(await beside.WaitAsync(TimeSpan.FromSeconds(5)));
+            var replaced = FindEntry.PickAsync(bed.Window, env.Workspace, null, CancellationToken.None);
+            bed.Window.ShowShortcuts();
+            Assert.Null(await replaced.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(bed.Window.Overlays.Open);
         }, environments: env, environment: FindEnvironments.Url);
     }
 

@@ -98,26 +98,14 @@ public sealed class FindEntry : UserPanel
         var done = new TaskCompletionSource<FoundEntry?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var find = new FindEntry(workspace, type);
         var card = Overlays.Card(find, 760).Named("Find an entry");
-        find.Chosen += entry =>
-        {
-            if (frame.Overlays.Children.Contains(card)) { frame.Overlays.Close(false); }
-            done.TrySetResult(entry);
-        };
-        find.Cancelled += () =>
-        {
-            if (frame.Overlays.Children.Contains(card)) { frame.Overlays.Close(); }
-            done.TrySetResult(null);
-        };
+        void Close() { if (frame.Overlays.Children.Contains(card)) { frame.Overlays.Close(); } }
+        // The answer comes before the card goes: a card that goes for any other reason, such as a click beside it, is a null.
+        find.Chosen += entry => { done.TrySetResult(entry); Close(); };
+        find.Cancelled += Close;
+        find.DetachedFromVisualTree += (_, _) => done.TrySetResult(null);
         frame.Overlays.Show(card, find._box);
-        if (ct.CanBeCanceled)
-        {
-            ct.Register(() => Dispatcher.UIThread.Post(() =>
-            {
-                if (done.Task.IsCompleted) { return; }
-                if (frame.Overlays.Children.Contains(card)) { frame.Overlays.Close(); }
-                done.TrySetCanceled(ct);
-            }));
-        }
+        var stop = ct.Register(() => Dispatcher.UIThread.Post(() => { if (done.TrySetCanceled(ct)) { Close(); } }));
+        _ = done.Task.ContinueWith(_ => stop.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         return done.Task;
     }
 
@@ -225,12 +213,10 @@ public sealed class FindEntry : UserPanel
     private bool LooksLikeAddress(string text)
     {
         if (text.StartsWith('/') || text.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            || Guid.TryParse(text, out _))
+            || Guid.TryParse(text.Split(':', '@')[0], out _))
         {
             return true;
         }
-        var colon = text.IndexOf(':');
-        if (colon > 0 && Guid.TryParse(text[..colon], out _)) { return true; }
         foreach (var site in _workspace.Sites)
         {
             if (text.StartsWith(site.Id + ":/", StringComparison.Ordinal) || text.StartsWith(site.Id + ":", StringComparison.Ordinal) && text.Contains(":/", StringComparison.Ordinal))
