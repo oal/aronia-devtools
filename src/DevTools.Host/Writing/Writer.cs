@@ -263,9 +263,10 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
             {
                 return new HostAnswer { Lost = Lost.Cancelled };
             }
-            catch (Exception e) when (e is DevToolsException or ObjectDisposedException)
+            catch (Exception)
             {
-                // No new token, or the workspace was closed: nothing more was sent, so the latest answer stands.
+                // No new token (whatever went wrong with it, its own time limit included), a wait no timer can do, or the workspace was closed:
+                // nothing more was sent, so the latest answer stands.
                 return answer;
             }
         }
@@ -368,10 +369,17 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         {
             return null;
         }
-        if (json.ValueKind == JsonValueKind.Object && json.TryGetProperty("run", out var run)
-            && (JsonValues.GuidOf(run, "id") ?? JsonValues.GuidOf(json, "run")) is { } id)
+        try
         {
-            return id;
+            if (json.ValueKind == JsonValueKind.Object && json.TryGetProperty("run", out var run)
+                && (JsonValues.GuidOf(run, "id") ?? JsonValues.GuidOf(json, "run")) is { } id)
+            {
+                return id;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Text that isn't valid Unicode, as in Answers.Read: the call was carried out, and that must be said.
         }
         var location = answer.Header("Location")?.Split('/');
         return location is [.., "runs", var last] && Guid.TryParse(last, out var named) ? named : null;

@@ -174,6 +174,46 @@ public class WriterAttackTests
         Assert.IsType<Outcome.Done>(await rig.RunAsync(review));
     }
 
+    [Theory(Timeout = 20000)]
+    [InlineData(typeof(TaskCanceledException))]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(JsonException))]
+    public async Task ARenewalThatFailsInAnyWayIsStillAnOutcome(Type failure)
+    {
+        // The sign-in's own request has a time limit, which throws the same as a cancellation.
+        using var rig = new Rig(renew: (_, _) => throw (Exception)Activator.CreateInstance(failure)!)
+        {
+            Before = number => number == 1 ? Broken() : Problem(401, "unauthenticated", "invalidToken"),
+        };
+        Assert.IsType<Outcome.Unknown>(await rig.RunAsync(await rig.CheckAsync()));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AWaitThatIsTooLongForATimerIsStillAnOutcome()
+    {
+        using var rig = new Rig(delay: Task.Delay)
+        {
+            Before = number => number == 1 ? Broken() : Problem(429, "rate_limited", "tooManyRequests", ("Retry-After", "2147483647")),
+        };
+        Assert.IsType<Outcome.Unknown>(await rig.RunAsync(await rig.CheckAsync()));
+    }
+
+    [Theory(Timeout = 20000)]
+    [InlineData("""{"createdAt":"0001-01-01T00:00:01Z","at":"9999-12-31T23:59:59Z","n":1e999,"total":1e40,"items":[1,null,[],{"a":1e999}],"changes":[null,[],{"path":"x","before":null}]}""")]
+    [InlineData("""{"changes":[{"path":"\ud800","after":1}],"warnings":["\udfff"],"\ud800":1}""")]
+    [InlineData("""{"changes":{},"items":7,"warnings":null,"next":{},"run":[]}""")]
+    [InlineData("null")]
+    [InlineData("[[[]]]")]
+    [InlineData("7")]
+    public async Task AnyJsonOfACallThatWasCarriedOutIsDone(string json)
+    {
+        foreach (var status in new[] { 200, 202 })
+        {
+            using var rig = new Rig { After = _ => Reply.Json(json, status, ("Location", "/")) };
+            Assert.IsType<Outcome.Done>(await rig.RunAsync(await rig.CheckAsync()));
+        }
+    }
+
     // ---- An old review
 
     [Theory(Timeout = 20000)]
