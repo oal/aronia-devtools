@@ -1147,15 +1147,16 @@ public class ListingTests
               "sites": ["main"]
             }
             """;
-        var diff = $$"""
+        var compare = $$"""
             {
               "changeset": "{{PlaceSample.ChangesetId}}",
-              "contentHash": "sha256:p",
+              "state": "published",
               "entries": [],
               "total": 0,
               "next": null,
-              "state": "published",
-              "review": { "requested": null, "approvals": [], "rejected": null, "approved": false, "approvalStale": false, "approvalPath": "/x" }
+              "publishedAt": "2026-01-02T10:00:00Z",
+              "publishedBy": null,
+              "visibility": "current"
             }
             """;
         var handler = PlaceSample.Host(request =>
@@ -1165,9 +1166,9 @@ public class ListingTests
             {
                 return Reply.Json(changeset);
             }
-            if (path == $"/api/authoring/v1/changesets/{PlaceSample.ChangesetId}/diff")
+            if (path == $"/api/authoring/v1/changesets/{PlaceSample.ChangesetId}/compare")
             {
-                return Reply.Json(diff);
+                return Reply.Json(compare);
             }
             return null;
         });
@@ -1180,6 +1181,8 @@ public class ListingTests
         Assert.Equal(0, diffSection.Total);
         Assert.Null(diffSection.Next);
         Assert.Equal("No changes.", diffSection.Note);
+        Assert.Contains(handler.Requests, r => r.PathAndQuery.Contains("/compare?", StringComparison.Ordinal) && r.PathAndQuery.Contains("limit=10", StringComparison.Ordinal));
+        Assert.DoesNotContain(handler.Requests, r => r.PathAndQuery.Contains("/diff", StringComparison.Ordinal));
     }
 
     [Fact(Timeout = 20000)]

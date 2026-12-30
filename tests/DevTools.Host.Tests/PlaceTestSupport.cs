@@ -59,6 +59,29 @@ internal static class PlaceSample
     public static HttpResponseMessage NotSignedIn(string detail = "Token expired") =>
         Reply.Problem(401, detail, "Sign in again");
 
+    public static string Version(string entry, string version, string fieldsJson, string? withheldJson = null) => $$"""
+        {
+          "entry": "{{entry}}",
+          "type": "article",
+          "version": {
+            "id": "{{version}}",
+            "number": 1,
+            "locale": "en",
+            "kind": "published",
+            "reason": null,
+            "note": null,
+            "changeset": null,
+            "actor": { "kind": "user", "id": "u1", "client": "aronia-cli", "name": "Ada" },
+            "createdAt": "2026-01-01T00:00:00Z",
+            "parents": [],
+            "current": false
+          },
+          "parent": null,
+          "fields": {{fieldsJson}},
+          "withheld": {{withheldJson ?? "null"}}
+        }
+        """;
+
     public static long Ticks(string iso) =>
         DateTimeOffset.Parse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal).UtcTicks;
 

@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Aronia.DevTools.Core;
 
@@ -6,6 +8,10 @@ namespace Aronia.DevTools.Host;
 /// <summary>Changesets: the list, one changeset with its entries, and its diff a page at a time.</summary>
 internal static class ChangesetListing
 {
+    public const string CompareNextPrefix = "compare:";
+    public const int ComparePageSize = 10;
+    public const int VersionConcurrency = 6;
+
     public static readonly Listing Info = new("changesets", "Changesets",
         "Changesets under way and finished, with their state, review and what publishing would change.");
 
@@ -33,6 +39,12 @@ internal static class ChangesetListing
         new("conflicts", ColumnKind.Number),
         new("created", ColumnKind.Boolean),
     ];
+
+    private sealed record VersionFields(
+        Dictionary<string, string> Canonical,
+        Dictionary<string, string?> Text,
+        HashSet<string> Withheld,
+        string? Error);
 
     public static async Task<RecordList> ListAsync(Workspace workspace, string? after, CancellationToken ct)
     {
@@ -71,13 +83,12 @@ internal static class ChangesetListing
     public static async Task<RecordDetail> RecordAsync(Workspace workspace, string id, CancellationToken ct)
     {
         var mainPath = $"api/authoring/v1/changesets/{Uri.EscapeDataString(id)}";
-        var mainTask = RecordReader.GetAsync(workspace, mainPath, ct);
-        var diffTask = ReadDiffSectionAsync(workspace, id, null, ct);
-        await Task.WhenAll(mainTask, diffTask).ConfigureAwait(false);
-        using var mainDoc = await mainTask.ConfigureAwait(false);
+        using var mainDoc = await RecordReader.GetAsync(workspace, mainPath, ct).ConfigureAwait(false);
         var root = mainDoc.RootElement;
-        var diff = await diffTask.ConfigureAwait(false);
         var state = JsonValues.String(root, "state");
+        var diff = string.Equals(state, "published", StringComparison.Ordinal)
+            ? await ReadCompareSectionAsync(workspace, id, null, ct).ConfigureAwait(false)
+            : await ReadDiffSectionAsync(workspace, id, null, ct).ConfigureAwait(false);
         return new RecordDetail(
             id,
             Name(root),
@@ -87,8 +98,14 @@ internal static class ChangesetListing
             JsonValues.Pretty(root));
     }
 
-    public static Task<Section> MoreAsync(Workspace workspace, string id, string after, CancellationToken ct) =>
-        ReadDiffSectionAsync(workspace, id, after, ct);
+    public static Task<Section> MoreAsync(Workspace workspace, string id, string after, CancellationToken ct)
+    {
+        if (after.StartsWith(CompareNextPrefix, StringComparison.Ordinal))
+        {
+            return ReadCompareSectionAsync(workspace, id, after[CompareNextPrefix.Length..], ct);
+        }
+        return ReadDiffSectionAsync(workspace, id, after, ct);
+    }
 
     private static async Task<Section> ReadDiffSectionAsync(Workspace workspace, string id, string? cursor, CancellationToken ct)
     {
@@ -102,6 +119,35 @@ internal static class ChangesetListing
             using var doc = await RecordReader.GetAsync(workspace, path, ct).ConfigureAwait(false);
             return DiffSection(doc.RootElement, id);
         }, note => new ChangesSection("diff", "Changes", []) { Note = note }).ConfigureAwait(false);
+    }
+
+    private static async Task<Section> ReadCompareSectionAsync(Workspace workspace, string id, string? cursor, CancellationToken ct)
+    {
+        var path = $"api/authoring/v1/changesets/{Uri.EscapeDataString(id)}/compare?limit={ComparePageSize}";
+        if (!string.IsNullOrEmpty(cursor))
+        {
+            path += "&cursor=" + Uri.EscapeDataString(cursor);
+        }
+        try
+        {
+            using var doc = await RecordReader.GetAsync(workspace, path, ct).ConfigureAwait(false);
+            return await CompareSectionAsync(workspace, doc.RootElement, id, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (DevToolsException e) when (e.Failure == Failure.NotSignedIn)
+        {
+            throw;
+        }
+        catch (DevToolsException e)
+        {
+            var note = e.Failure == Failure.NotFound
+                ? $"This host doesn't have changesets.compare, so a published changeset's changes can't be read. ({RecordReader.ProblemText(e)})"
+                : RecordReader.ProblemText(e);
+            return new ChangesSection("diff", "Changes", []) { Note = note };
+        }
     }
 
     public static string Name(JsonElement changeset)
@@ -129,7 +175,7 @@ internal static class ChangesetListing
             new("State", RecordReader.Text(state, StateTone(state))),
             new("Kind", RecordReader.Text(JsonValues.String(root, "kind"))),
             new("Owner", RecordReader.Text(root.TryGetProperty("owner", out var owner) ? RecordReader.ActorName(owner) : null)),
-            new("Sites", RecordReader.Text(RecordReader.ListText(root, "sites"))),
+            new("Sites", RecordReader.Text(RecordReader.ListText(root, "sites", workspace.SiteName))),
             new("Schedule", RecordReader.Time(root, "publishAt")),
             new("Created", RecordReader.Time(root, "createdAt")),
             new("Updated", RecordReader.Time(root, "updatedAt")),
@@ -273,31 +319,42 @@ internal static class ChangesetListing
                 var type = JsonValues.String(entry, "type") ?? "";
                 var title = JsonValues.String(entry, "title");
                 var created = JsonValues.Bool(entry, "created");
-                var structural = new List<string>();
+                var structural = new List<(string Kind, string? Locale)>();
                 if (entry.TryGetProperty("changes", out var entryChanges) && entryChanges.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var item in entryChanges.EnumerateArray())
                     {
                         if (JsonValues.String(item, "kind") is { Length: > 0 } kind)
                         {
-                            structural.Add(kind);
+                            structural.Add((kind, JsonValues.String(item, "locale")));
                         }
                     }
                 }
-                var action = created ? "create" : structural.Count > 0 ? structural[0] : "update";
+                var action = created ? "create" : structural.Count > 0 ? structural[0].Kind : "update";
                 var fields = new List<FieldChange>();
                 var notes = new List<Value>();
+                for (var i = 1; i < structural.Count; i++)
+                {
+                    var locale = string.IsNullOrEmpty(structural[i].Locale) ? "" : $" [{structural[i].Locale}]";
+                    notes.Add(RecordReader.Text($"Also: {structural[i].Kind}{locale}", Tone.Plain));
+                }
                 if (entry.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var part in parts.EnumerateArray())
                     {
                         var locale = JsonValues.String(part, "locale");
+                        var prefix = string.IsNullOrEmpty(locale) ? "" : $"[{locale}] ";
                         if (part.TryGetProperty("changes", out var partChanges) && partChanges.ValueKind == JsonValueKind.Array)
                         {
                             foreach (var item in partChanges.EnumerateArray())
                             {
                                 var path = JsonValues.String(item, "path") ?? "";
-                                var key = string.IsNullOrEmpty(locale) ? path : $"[{locale}] {path}";
+                                var key = prefix + path;
+                                if (JsonValues.Bool(item, "withheld"))
+                                {
+                                    notes.Add(RecordReader.Text($"Withheld: {key}", Tone.Attention));
+                                    continue;
+                                }
                                 var before = item.TryGetProperty("before", out var beforeValue) ? JsonValues.ValueText(beforeValue) : null;
                                 var after = item.TryGetProperty("after", out var afterValue) ? JsonValues.ValueText(afterValue) : null;
                                 fields.Add(new FieldChange(key, before, after));
@@ -315,9 +372,10 @@ internal static class ChangesetListing
                         }
                     }
                 }
-                if (entry.TryGetProperty("visibility", out var visibility) && visibility.ValueKind == JsonValueKind.Object && JsonValues.Bool(visibility, "widens"))
+                notes.AddRange(PublishUntilNotes(entry));
+                if (VisibilityNote(entry) is { } visibilityNote)
                 {
-                    notes.Add(RecordReader.Text("visibility widens", Tone.Attention));
+                    notes.Add(visibilityNote);
                 }
                 Target? target = entryId is { } id ? new EntryTarget(new EntryRef(id, type, title), null, changesetId) : null;
                 var changeTitle = title is { Length: > 0 } named ? named : type is { Length: > 0 } typed ? typed : entryId?.ToString() ?? "";
@@ -332,6 +390,513 @@ internal static class ChangesetListing
         };
     }
 
+    private static IEnumerable<Value> PublishUntilNotes(JsonElement entry)
+    {
+        if (!entry.TryGetProperty("publishUntil", out var until) || until.ValueKind != JsonValueKind.Object
+            || !until.TryGetProperty("parts", out var parts) || parts.ValueKind != JsonValueKind.Array)
+        {
+            yield break;
+        }
+        foreach (var part in parts.EnumerateArray())
+        {
+            if (part.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+            var locale = JsonValues.String(part, "locale");
+            var before = JsonValues.String(part, "before");
+            var after = JsonValues.String(part, "after");
+            if (string.Equals(before, after, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            var prefix = string.IsNullOrEmpty(locale) ? "" : $"[{locale}] ";
+            yield return RecordReader.Text($"{prefix}Publish until: {before ?? "(none)"} → {after ?? "(none)"}", Tone.Attention);
+        }
+    }
+
+    private static Value? VisibilityNote(JsonElement entry)
+    {
+        if (!entry.TryGetProperty("visibility", out var visibility) || visibility.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+        var widens = JsonValues.Bool(visibility, "widens");
+        var before = VisibilityText(visibility, "before");
+        var after = VisibilityText(visibility, "after");
+        return RecordReader.Text($"{(widens ? "Visibility widens" : "Visibility")}: {before} → {after}", widens ? Tone.Attention : Tone.Plain);
+    }
+
+    private static string VisibilityText(JsonElement visibility, string name)
+    {
+        if (!visibility.TryGetProperty(name, out var array) || array.ValueKind != JsonValueKind.Array)
+        {
+            return "(none)";
+        }
+        var values = new List<string>();
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } text)
+            {
+                values.Add(text);
+            }
+        }
+        return values.Count == 0 ? "public" : string.Join(", ", values);
+    }
+
+    private static async Task<Section> CompareSectionAsync(Workspace workspace, JsonElement root, string changesetId, CancellationToken ct)
+    {
+        var entries = new List<JsonElement>();
+        if (root.TryGetProperty("entries", out var array) && array.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in array.EnumerateArray())
+            {
+                if (entry.ValueKind == JsonValueKind.Object)
+                {
+                    entries.Add(entry);
+                }
+            }
+        }
+        // Every version on this page, once: a part's before and after, across all its entries.
+        var wanted = new Dictionary<string, (string Entry, string Version)>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            if (JsonValues.String(entry, "entry") is not { Length: > 0 } entryId
+                || !entry.TryGetProperty("parts", out var parts) || parts.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+            foreach (var part in parts.EnumerateArray())
+            {
+                if (part.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+                foreach (var side in (ReadOnlySpan<string>)["before", "after"])
+                {
+                    if (JsonValues.String(part, side) is { Length: > 0 } version && !wanted.ContainsKey(version))
+                    {
+                        wanted[version] = (entryId, version);
+                    }
+                }
+            }
+        }
+        var versions = new Dictionary<string, VersionFields>(StringComparer.Ordinal);
+        if (wanted.Count > 0)
+        {
+            using var slots = new SemaphoreSlim(VersionConcurrency, VersionConcurrency);
+            var reads = new List<Task<KeyValuePair<string, VersionFields>>>(wanted.Count);
+            foreach (var (version, place) in wanted)
+            {
+                reads.Add(ReadVersionAsync(workspace, slots, place.Entry, version, ct));
+            }
+            foreach (var read in await Task.WhenAll(reads).ConfigureAwait(false))
+            {
+                versions[read.Key] = read.Value;
+            }
+        }
+        var changes = new List<Change>();
+        foreach (var entry in entries)
+        {
+            var entryId = JsonValues.String(entry, "entry") ?? "";
+            var type = JsonValues.String(entry, "type") ?? "";
+            var title = JsonValues.String(entry, "title");
+            var kind = JsonValues.String(entry, "kind");
+            var action = ActionFor(kind);
+            var fields = new List<FieldChange>();
+            var notes = new List<Value>();
+            var withheldSeen = new HashSet<string>(StringComparer.Ordinal);
+            if (entry.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var part in parts.EnumerateArray())
+                {
+                    if (part.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+                    var locale = JsonValues.String(part, "locale");
+                    var prefix = string.IsNullOrEmpty(locale) ? "" : $"[{locale}] ";
+                    var beforeId = JsonValues.String(part, "before");
+                    var afterId = JsonValues.String(part, "after");
+                    if (afterId is null && beforeId is not null)
+                    {
+                        notes.Add(RecordReader.Text($"Unpublished{(string.IsNullOrEmpty(locale) ? "" : $" [{locale}]")}", Tone.Attention));
+                    }
+                    VersionFields? before = null;
+                    VersionFields? after = null;
+                    var failed = false;
+                    if (!string.IsNullOrEmpty(beforeId))
+                    {
+                        if (versions.TryGetValue(beforeId, out var read))
+                        {
+                            if (read.Error is not null)
+                            {
+                                notes.Add(RecordReader.Text($"Couldn't read version {beforeId}: {read.Error}", Tone.Attention));
+                                failed = true;
+                            }
+                            else
+                            {
+                                before = read;
+                            }
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(afterId))
+                    {
+                        if (versions.TryGetValue(afterId, out var read))
+                        {
+                            if (read.Error is not null)
+                            {
+                                notes.Add(RecordReader.Text($"Couldn't read version {afterId}: {read.Error}", Tone.Attention));
+                                failed = true;
+                            }
+                            else
+                            {
+                                after = read;
+                            }
+                        }
+                    }
+                    if (failed)
+                    {
+                        continue;
+                    }
+                    if (before is not null)
+                    {
+                        foreach (var key in before.Withheld)
+                        {
+                            if (withheldSeen.Add(key))
+                            {
+                                notes.Add(RecordReader.Text($"Withheld: {prefix}{key}", Tone.Attention));
+                            }
+                        }
+                    }
+                    if (after is not null)
+                    {
+                        foreach (var key in after.Withheld)
+                        {
+                            if (withheldSeen.Add(key))
+                            {
+                                notes.Add(RecordReader.Text($"Withheld: {prefix}{key}", Tone.Attention));
+                            }
+                        }
+                    }
+                    if (before is null && after is not null)
+                    {
+                        foreach (var (key, canonical) in after.Canonical)
+                        {
+                            if (canonical != "null")
+                            {
+                                fields.Add(new FieldChange(prefix + key, null, after.Text.GetValueOrDefault(key)));
+                            }
+                        }
+                    }
+                    else if (before is not null && after is null && afterId is null)
+                    {
+                        foreach (var (key, canonical) in before.Canonical)
+                        {
+                            if (canonical != "null")
+                            {
+                                fields.Add(new FieldChange(prefix + key, before.Text.GetValueOrDefault(key), null));
+                            }
+                        }
+                    }
+                    else if (before is not null && after is not null)
+                    {
+                        var keys = new List<string>(after.Canonical.Keys);
+                        foreach (var key in before.Canonical.Keys)
+                        {
+                            if (!after.Canonical.ContainsKey(key))
+                            {
+                                keys.Add(key);
+                            }
+                        }
+                        foreach (var key in keys)
+                        {
+                            var oldValue = before.Canonical.GetValueOrDefault(key) ?? "null";
+                            var newValue = after.Canonical.GetValueOrDefault(key) ?? "null";
+                            if (oldValue != newValue)
+                            {
+                                fields.Add(new FieldChange(prefix + key, before.Text.GetValueOrDefault(key), after.Text.GetValueOrDefault(key)));
+                            }
+                        }
+                    }
+                }
+            }
+            if (JsonValues.Bool(entry, "beforeMissing"))
+            {
+                notes.Add(RecordReader.Text("The version this changeset replaced is missing from this database", Tone.Attention));
+            }
+            if (entry.TryGetProperty("changedAgain", out var again) && again.ValueKind == JsonValueKind.Object)
+            {
+                var who = RecordReader.ActorName(again.TryGetProperty("by", out var by) ? by : default) ?? "someone";
+                var at = JsonValues.Ticks(again, "at");
+                var when = at == 0 ? "" : " at " + DateData.Format(at, withTime: true);
+                notes.Add(RecordReader.Text($"Published again since by {who}{when}", Tone.Attention));
+            }
+            if (entry.TryGetProperty("pages", out var pages) && pages.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var page in pages.EnumerateArray())
+                {
+                    if (page.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+                    var path = JsonValues.String(page, "path");
+                    var previous = JsonValues.String(page, "previousPath");
+                    if (string.IsNullOrEmpty(previous) || string.Equals(previous, path, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    var site = JsonValues.String(page, "site");
+                    var pageLocale = JsonValues.String(page, "locale");
+                    var where = string.Join(" ", new[] { site, pageLocale }.Where(v => !string.IsNullOrEmpty(v)));
+                    var note = string.IsNullOrEmpty(path)
+                        ? $"Page taken down at {previous}"
+                        : $"Moved from {previous} to {path}";
+                    notes.Add(RecordReader.Text(string.IsNullOrEmpty(where) ? note : $"{note} ({where})", Tone.Attention));
+                }
+            }
+            Target? target = Guid.TryParse(entryId, out var guid)
+                ? new EntryTarget(new EntryRef(guid, type, title), null, changesetId)
+                : null;
+            var changeTitle = title is { Length: > 0 } named ? named : type is { Length: > 0 } typed ? typed : entryId;
+            changes.Add(new Change(changeTitle, RecordReader.Text(action, ActionTone(action)), target, fields) { Notes = notes });
+        }
+        return new ChangesSection("diff", "Changes", changes)
+        {
+            Next = JsonValues.String(root, "next") is { Length: > 0 } next ? CompareNextPrefix + next : null,
+            Total = RecordReader.Int(root, "total"),
+            Note = changes.Count == 0 ? "No changes." : null,
+        };
+    }
+
+    private static async Task<KeyValuePair<string, VersionFields>> ReadVersionAsync(Workspace workspace, SemaphoreSlim slots, string entry, string version, CancellationToken ct)
+    {
+        await slots.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var path = $"api/authoring/v1/entries/{Uri.EscapeDataString(entry)}/versions/{Uri.EscapeDataString(version)}";
+            using var doc = await RecordReader.GetAsync(workspace, path, ct).ConfigureAwait(false);
+            return new(version, ParseVersionFields(doc.RootElement));
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (DevToolsException e) when (e.Failure == Failure.NotSignedIn)
+        {
+            throw;
+        }
+        catch (DevToolsException e)
+        {
+            return new(version, new VersionFields([], [], [], RecordReader.ProblemText(e)));
+        }
+        finally
+        {
+            slots.Release();
+        }
+    }
+
+    private static VersionFields ParseVersionFields(JsonElement root)
+    {
+        var canonical = new Dictionary<string, string>(StringComparer.Ordinal);
+        var text = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var withheld = new HashSet<string>(StringComparer.Ordinal);
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("withheld", out var withheldArray) && withheldArray.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in withheldArray.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } name)
+                {
+                    withheld.Add(name);
+                }
+            }
+        }
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in fields.EnumerateObject())
+            {
+                if (withheld.Contains(property.Name))
+                {
+                    continue;
+                }
+                canonical[property.Name] = Canonical(property.Value);
+                text[property.Name] = JsonValues.ValueText(property.Value);
+            }
+        }
+        return new VersionFields(canonical, text, withheld, null);
+    }
+
+    /// <summary>
+    /// One stored value as canonical JSON: object properties sorted, references reduced to their id and type, shared
+    /// components to their key, type and ref, and the resolved URL, locale and tree of links left out. The version
+    /// answer fills those from what is published now, so they can differ while the stored value didn't.
+    /// </summary>
+    private static string Canonical(JsonElement value)
+    {
+        var text = new StringBuilder();
+        WriteCanonical(text, value);
+        return text.ToString();
+    }
+
+    private static void WriteCanonical(StringBuilder text, JsonElement value)
+    {
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Object:
+                WriteCanonicalObject(text, value);
+                break;
+            case JsonValueKind.Array:
+                text.Append('[');
+                var first = true;
+                foreach (var item in value.EnumerateArray())
+                {
+                    if (!first)
+                    {
+                        text.Append(',');
+                    }
+                    first = false;
+                    WriteCanonical(text, item);
+                }
+                text.Append(']');
+                break;
+            case JsonValueKind.String:
+                WriteQuoted(text, value.GetString() ?? "");
+                break;
+            case JsonValueKind.Number:
+                text.Append(value.GetRawText());
+                break;
+            case JsonValueKind.True:
+                text.Append("true");
+                break;
+            case JsonValueKind.False:
+                text.Append("false");
+                break;
+            default:
+                text.Append("null");
+                break;
+        }
+    }
+
+    private static void WriteCanonicalObject(StringBuilder text, JsonElement value)
+    {
+        var id = JsonValues.String(value, "id");
+        var type = JsonValues.String(value, "type");
+        var hasSys = value.TryGetProperty("sys", out var sys) && sys.ValueKind == JsonValueKind.Object;
+        if (id is not null && (type is not null || (hasSys && !sys.TryGetProperty("ref", out _))))
+        {
+            // A reference stub (or a stored reference): its current title, URL and locale are derived.
+            text.Append("{\"id\":");
+            WriteQuoted(text, id);
+            if (type is not null)
+            {
+                text.Append(",\"type\":");
+                WriteQuoted(text, type);
+            }
+            text.Append('}');
+            return;
+        }
+        var kind = JsonValues.String(value, "kind");
+        var isLink = kind is "internal" or "external";
+        string? shared = hasSys ? JsonValues.String(sys, "ref") : null;
+        var properties = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in value.EnumerateObject())
+        {
+            if (property.Name.Equals("sys", StringComparison.Ordinal))
+            {
+                continue;
+            }
+            if (isLink && (property.Name.Equals("url", StringComparison.Ordinal) || property.Name.Equals("locale", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+            properties[property.Name] = property.Value;
+        }
+        if (shared is not null)
+        {
+            // A shared component's fields come from its own entry now.
+            properties.Remove("fields");
+            properties.Remove("ref");
+        }
+        text.Append('{');
+        var first = true;
+        foreach (var (name, property) in properties)
+        {
+            if (!first)
+            {
+                text.Append(',');
+            }
+            first = false;
+            WriteQuoted(text, name);
+            text.Append(':');
+            WriteCanonical(text, property);
+        }
+        if (shared is not null)
+        {
+            if (!first)
+            {
+                text.Append(',');
+            }
+            WriteQuoted(text, "ref");
+            text.Append(':');
+            WriteQuoted(text, shared);
+        }
+        text.Append('}');
+    }
+
+    private static void WriteQuoted(StringBuilder text, string value)
+    {
+        text.Append('"');
+        foreach (var c in value)
+        {
+            switch (c)
+            {
+                case '"':
+                    text.Append("\\\"");
+                    break;
+                case '\\':
+                    text.Append("\\\\");
+                    break;
+                case '\b':
+                    text.Append("\\b");
+                    break;
+                case '\f':
+                    text.Append("\\f");
+                    break;
+                case '\n':
+                    text.Append("\\n");
+                    break;
+                case '\r':
+                    text.Append("\\r");
+                    break;
+                case '\t':
+                    text.Append("\\t");
+                    break;
+                default:
+                    if (c < 0x20)
+                    {
+                        text.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        text.Append(c);
+                    }
+                    break;
+            }
+        }
+        text.Append('"');
+    }
+
+    private static string? ActionFor(string? kind) => kind switch
+    {
+        "changed" => "update",
+        "created" => "create",
+        "moved" => "move",
+        "deleted" => "delete",
+        "unpublished" => "unpublish",
+        null => null,
+        _ => kind,
+    };
+
     public static Tone StateTone(string? state) => state switch
     {
         "published" or "approved" => Tone.Good,
@@ -340,7 +905,7 @@ internal static class ChangesetListing
         _ => Tone.Plain,
     };
 
-    private static Tone ActionTone(string action) => action switch
+    private static Tone ActionTone(string? action) => action switch
     {
         "create" => Tone.Good,
         "delete" or "unpublish" => Tone.Attention,
