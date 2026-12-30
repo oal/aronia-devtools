@@ -9,7 +9,7 @@ and issues. Take out a step when it is done, after what still holds has moved to
 ## What it must be
 
 - **Fast.** The targets, on a normal developer machine: a first frame within 300 ms, the grid drawn in under 2 ms, and a query over 20,000 entries in under 10 ms.
-- **Light.** At most 150 MB of memory at the first frame. The spike was at the limit there and grew to about 205 MB after scrolling, so this one is open.
+- **Light.** At most 150 MB of memory at the first frame. It takes about 100 MB there, and about 210 MB after 600 frames of scrolling through 100,000 entries.
 - **Honest.** It says how much is loaded, what a query could not decide yet, and which environment is open. Production is unmistakable.
 - **For the keyboard first,** and complete with a mouse.
 - **On Linux, macOS and Windows.** Only Linux has been tried so far.
@@ -35,7 +35,7 @@ other tools. Two changes in Aronia would lift this, in this order:
 
 ## The order of work
 
-1. **Content, reading only.** Environments, the query line, the grid, the drawer with fields, JSON, references and history. *Being built.*
+1. **Content, reading only.** Environments, the query line, the grid, the drawer with fields, JSON, references and history. *Built, and being tried out.*
    CLI: `find`, `get`, `refs`, `history`, `types`, `env`, `login`.
 2. **The other places, reading only.** Changesets with their diffs, schema status and plans, jobs and their runs, event handlers, webhooks and deliveries, redirects.
    CLI: `cs ls`, `cs show`, `cs diff`, `schema status`, `schema plan`, `jobs`, `handlers`, `webhooks`, `redirects`.
