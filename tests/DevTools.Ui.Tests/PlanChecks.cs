@@ -287,7 +287,7 @@ public class PlanChecks
         Assert.DoesNotContain("The input that is sent", text);
         Assert.Null(bed.Find("Change the input"));
         Assert.NotNull(bed.Find("Back"));
-        if (button == Write) { Assert.Contains($"/projects/{folder}/seed", text); }
+        if (button == Write) { await bed.Until(() => bed.Texts(review).Contains($"/projects/{folder}/seed"), "where it writes"); }
         await bed.Rest(740);
         await bed.Press(PhysicalKey.Enter);
         if (enter) { await Ended(bed); Assert.Single(projects.Ran); return; }
