@@ -67,7 +67,7 @@ public sealed class ListingPlace : IPlace, IRecords
         _box.TextChanged += (_, _) => Ask(false);
         _box.AddHandler(InputElement.KeyDownEvent, (_, e) => { if (e.Key is Key.Enter or Key.Escape or Key.Down && e.KeyModifiers == KeyModifiers.None) { e.Handled = true; Grid.Focus(); } }, RoutingStrategies.Tunnel);
 
-        _drawer = new(this, listing, (target, title) => _frame.Follow(target, title), About, Turn, CloseDrawer);
+        _drawer = new(this, listing, (target, title) => _frame.Follow(target, title), About, Turn, CloseDrawer, actions => Actions.Button(_frame, actions));
         Grid.SelectionChanged += () => { if (State.Open && Grid.SelectedEntry >= 0) { ShowSelected(); } };
         Grid.Opened += key => { if (!State.Open) { OpenDrawer(); } else if (key == Key.Space) { CloseDrawer(); } else { _drawer.Pane?.Enter(); } };
         Grid.Scrolled += Near;
@@ -125,6 +125,7 @@ public sealed class ListingPlace : IPlace, IRecords
             new("Record", "About the list", "Ctrl+0", About, Open),
             new("Record", "Details", "Ctrl+1", () => _drawer.Choose(RecordTab.Details), HasRecord),
             new("Record", "JSON", "Ctrl+2", () => _drawer.Choose(RecordTab.Json), HasRecord),
+            new("Record", "What can be done with it", "Ctrl+Shift+A", () => Actions.Show(_frame, _drawer, _drawer.Pane!.Detail!.Actions), () => HasRecord() && _drawer.Pane?.Detail?.Actions.Count > 0),
             new("Record", "Copy id", null, () => { if (_drawer.Current?.Id is { } id) { Copy(id, "the id"); } }, () => HasRecord() && _drawer.Current?.Id is not null),
             new("Record", "Record below or beside the list", "Ctrl+Shift+D", Turn, Open),
             new("Record", "Close the record", "Escape", null),
@@ -150,6 +151,7 @@ public sealed class ListingPlace : IPlace, IRecords
     }
 
     public void Focus() { _work.Lay(); Grid.Focus(); }
+    public void Renew() => Refresh();
 
     /// <summary>Opens a record that another place refers to, whether the list has come to it or not.</summary>
     public void Open(string id, string? title)
@@ -185,7 +187,10 @@ public sealed class ListingPlace : IPlace, IRecords
             if (ct.IsCancellationRequested || Lost(e)) { return; }
             (_reading, _failure) = (false, e);
             _over.Margin = default;
-            _over.Child = new Notice($"{Listing.Label} can't be read", e is DevToolsException { Hint: { } hint } && hint != e.Message ? $"{e.Message}\n{hint}" : e.Message, Ui.Button("Try again", Refresh, true));
+            var text = e is DevToolsException { Hint: { } hint } && hint != e.Message ? $"{e.Message}\n{hint}" : e.Message;
+            _over.Child = e is DevToolsException { NeedsAdmin: true }
+                ? new Notice($"{Listing.Label} can't be read", text, Ui.Button("Sign in with admin rights", _frame.SignInWithAdmin, true), Ui.Button("Try again", Refresh))
+                : new Notice($"{Listing.Label} can't be read", text, Ui.Button("Try again", Refresh, true));
             _over.IsVisible = true;
             Say();
         }

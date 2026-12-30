@@ -137,7 +137,7 @@ public sealed class Environments : IEnvironments
     }
 
     /// <summary>Signs a person in through the browser (or the local developer on loopback) and stores the user's token as the CLI does.</summary>
-    public async Task SignInAsync(EnvironmentRef environment, CancellationToken ct)
+    public async Task SignInAsync(EnvironmentRef environment, bool admin, CancellationToken ct)
     {
         var url = environment.Url;
         var store = new CredentialStore(_context);
@@ -162,7 +162,9 @@ public sealed class Environments : IEnvironments
                     ?? throw new DevToolsException(Failure.NotSignedIn,
                         $"{url.GetLeftPart(UriPartial.Authority)} doesn't offer browser sign-in.",
                         "Create a personal access token there and sign in with aronia login --token.");
-                person = await oauth.SignInAsync(endpoints, openBrowser: true, TimeSpan.FromMinutes(5), ct).ConfigureAwait(false);
+                person = admin
+                    ? await oauth.SignInAsync(endpoints, openBrowser: true, TimeSpan.FromMinutes(5), ct, BrowserSignIn.Scope + " admin").ConfigureAwait(false)
+                    : await oauth.SignInAsync(endpoints, openBrowser: true, TimeSpan.FromMinutes(5), ct).ConfigureAwait(false);
                 using var client = new HostClient(_context, url, person.Token, TokenSource.CliClient, agent: false);
                 var meta = await client.SendAsync(HttpMethod.Get, HostClient.AuthoringBase + "meta", null, null, ct).ConfigureAwait(false);
                 person = person with

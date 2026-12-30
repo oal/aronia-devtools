@@ -65,18 +65,22 @@ public static class Theme
             [!TextPresenter.SelectionEndProperty] = new TemplateBinding(TextBox.SelectionEndProperty) { Mode = BindingMode.TwoWay },
             [!TextPresenter.CaretBrushProperty] = new TemplateBinding(TextBox.CaretBrushProperty),
             [!TextPresenter.SelectionBrushProperty] = new TemplateBinding(TextBox.SelectionBrushProperty),
-            VerticalAlignment = VerticalAlignment.Center,
+            [!TextPresenter.TextWrappingProperty] = new TemplateBinding(TextBox.TextWrappingProperty),
+            [!Layoutable.VerticalAlignmentProperty] = new TemplateBinding(TextBox.VerticalContentAlignmentProperty),
         }.RegisterInNameScope(scope);
         var hint = Ui.Text(null, 13, Ui.Ink3);
         hint.IsHitTestVisible = false;
         (hint.Text, hint.FontSize, hint.FontFamily) = (box.PlaceholderText, box.FontSize, box.FontFamily);
-        void Hint() => hint.IsVisible = string.IsNullOrEmpty(box.Text);
-        box.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) { Hint(); } };
+        hint.VerticalAlignment = box.VerticalContentAlignment;
+        void Hint() => (hint.IsVisible, hint.Text) = (string.IsNullOrEmpty(box.Text), box.PlaceholderText);
+        box.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty || e.Property == TextBox.PlaceholderTextProperty) { Hint(); } };
         Hint();
         var scroll = new ScrollViewer
         {
             Name = "PART_ScrollViewer", Content = new Panel { Children = { hint, text } },
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalContentAlignment = VerticalAlignment.Center,
+            // Lines only wrap when the text gets the width of the box.
+            HorizontalScrollBarVisibility = box.TextWrapping == TextWrapping.Wrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalContentAlignment = box.VerticalContentAlignment,
         }.RegisterInNameScope(scope);
         return new Border { Child = scroll, Background = Brushes.Transparent, [!Decorator.PaddingProperty] = new TemplateBinding(TemplatedControl.PaddingProperty) };
     }

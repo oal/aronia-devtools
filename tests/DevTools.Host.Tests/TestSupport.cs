@@ -414,7 +414,7 @@ internal static class UrlQuery
 internal static class TestCli
 {
     public static CliContext Make(string configDirectory, string workingDirectory, Dictionary<string, string?>? environment = null,
-        Func<HttpMessageHandler>? handler = null)
+        Func<HttpMessageHandler>? handler = null, Func<string, bool>? openBrowser = null)
     {
         return new CliContext
         {
@@ -423,6 +423,7 @@ internal static class TestCli
             IsTerminal = false,
             IsInteractive = false,
             WorkingDirectory = workingDirectory,
+            OpenBrowser = openBrowser ?? (url => throw new InvalidOperationException($"No browser in this test: {url}")),
             GetEnvironmentVariable = name =>
             {
                 if (name == "ARONIA_CONFIG_DIR")

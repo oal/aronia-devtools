@@ -347,7 +347,7 @@ public class ChangesetDetailTests
         var made = handler.Requests.Count - beforeCount;
         var diff = PlaceSample.Section<ChangesSection>(detail, "diff");
         Assert.Equal(10, diff.Changes.Count);
-        Assert.Equal(42, made);
+        Assert.Equal(44, made);
         Assert.Equal(1, handler.Requests.Skip(beforeCount).Count(r => r.PathAndQuery.EndsWith($"/changesets/{PlaceSample.ChangesetId}", StringComparison.Ordinal)));
         Assert.Equal(1, handler.Requests.Skip(beforeCount).Count(r => r.PathAndQuery.Contains("/compare?", StringComparison.Ordinal)));
         Assert.Contains(handler.Requests.Skip(beforeCount), r => r.PathAndQuery.Contains("/compare?limit=10", StringComparison.Ordinal));

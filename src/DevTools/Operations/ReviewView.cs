@@ -1,0 +1,225 @@
+using System.Globalization;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Aronia.DevTools.Core;
+
+namespace Aronia.DevTools;
+
+/// <summary>What a page of an operation asks of the place it is in.</summary>
+public interface IWorkHelp : IRecords
+{
+    /// <summary>Whether the key that is handled now has been down since before.</summary>
+    bool KeyRepeats { get; }
+    /// <summary>Whom the host knows the person as.</summary>
+    string Actor { get; }
+    void Follow(Target target, string? title);
+    void Say(string message);
+}
+
+/// <summary>
+/// What a call would do, for a person to agree to. From the top: the environment, the operation in its own words, where it writes, what changes with warnings first,
+/// what a dry run can't show, and the way to agree. The first and the last are always in sight.
+/// </summary>
+public sealed class ReviewView : UserPanel
+{
+    /// <summary>The checks move it, so that a review can run out.</summary>
+    public static TimeProvider Clock { get; set; } = TimeProvider.System;
+
+    private readonly IWorkHelp _help;
+    private readonly TextBlock _left = Ui.Text("", 12.5, Ui.Ink3), _why = Ui.Text("", 13, Ui.Warn, wrap: true);
+    private readonly DispatcherTimer _second;
+    private readonly Guard _guard;
+    private readonly SureButton _agree;
+    private readonly Control _way;
+    private readonly Tap _again;
+    private readonly TextBox? _name;
+
+    public Review Review { get; }
+    public RecordPane Pane { get; }
+    public SureButton Agree => _agree;
+    /// <summary>Where the environment's name is typed, when the review asks for it.</summary>
+    public TextBox? Name_ => _name;
+    /// <summary>What the last line says of how long the review holds.</summary>
+    public string Left => _left.Text ?? "";
+    /// <summary>Why the last press did nothing.</summary>
+    public string Why => _why.Text ?? "";
+    public bool RanOut { get; private set; }
+
+    /// <param name="agree">Gets what the person typed.</param>
+    /// <param name="edit">Goes back to the input, which ends the review.</param>
+    /// <param name="again">Checks the same input again.</param>
+    /// <param name="doubt">An earlier call of the operation had no answer, and this one would come on top of it.</param>
+    public ReviewView(Review review, IWorkHelp help, bool doubt, Action<string?> agree, Action edit, Action again)
+    {
+        (Review, _help) = (review, help);
+        _guard = new(() => help.KeyRepeats);
+        var place = Danger.Of(review.EnvironmentKind, review.Environment);
+        Pane = new(help, help.Follow, tab => Pane!.Lay(tab), headed: false) { Weighed = true, Lead = [.. Lead(review)] };
+        Pane.Show(new("", null, review.Operation.Name, With(review)), null, TimeSpan.Zero);
+
+        _agree = new(place.Production ? $"Run it in {review.Environment.Name}" : "Run it", _guard, review.Consent == Consent.Enter, place.Production, () => agree(_name?.Text), why => { Refused(why); if (!RanOut) { _name?.Focus(); } })
+        {
+            Missing = () => RanOut ? "The review ran out. Check again." : review.Consent == Consent.Name && !string.Equals(_name?.Text, review.Environment.Name, StringComparison.Ordinal) ? $"Type {review.Environment.Name} first, exactly as it is written." : null,
+        };
+        var back = Ui.Button("Change the input", edit);
+        _again = Ui.Button("Check again", again, true);
+        _again.IsVisible = false;
+        AutomationProperties.SetLiveSetting(_why, AutomationLiveSetting.Assertive);
+        _why.IsVisible = false;
+
+        var foot = Ui.Down(8);
+        if (review.NotShown.Count > 0)
+        {
+            // The checks can't answer for this part, so it stands beside the way to agree and doesn't scroll away.
+            var words = Ui.Down(2, Ui.Text("What the check can't show", 12.5, Ui.Warn, FontWeight.SemiBold));
+            foreach (var sentence in review.NotShown) { words.Children.Add(Ui.Selectable(sentence, 13, Ui.Ink)); }
+            var scroll = Ui.Scroll(Ui.Cells("Auto,*", "Auto", Up(Ui.Icon(Ui.Warning, Ui.Warn, 15)).Margin(0, 1, 8).At(), words.At(1)), new(10, 7));
+            scroll.MaxHeight = 110;
+            foot.Children.Add(new Border { Child = scroll, Background = Ui.WarnSoft, CornerRadius = new(6) });
+        }
+        if (doubt)
+        {
+            foot.Children.Add(Ui.Cells("Auto,*", "Auto", Up(Ui.Icon(Ui.Warning, Ui.Warn, 14)).Margin(0, 2, 6).At(),
+                Ui.Selectable($"An earlier {review.Operation.Name} from here had no answer, and may have been carried out. This is a new call, so it could do the same work twice. Look at the content first.", 13, Ui.Warn).At(1)));
+        }
+        if (Loud(review.Preview) is > 0 and var loud)
+        {
+            foot.Children.Add(Ui.Across(6, Ui.Icon(Ui.Warning, Ui.Warn, 14), Ui.Text($"The host warns of {loud:N0} {(loud == 1 ? "thing" : "things")}. {(loud == 1 ? "It stands" : "They stand")} first in what changes.", 13, Ui.Warn, FontWeight.Medium, wrap: true)));
+        }
+        if (review.Consent == Consent.Name)
+        {
+            _name = Ui.Input($"Type {review.Environment.Name} to agree", "", mono: true, 14);
+            _name.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) { Refused(null); _agree.Tell(); } };
+            var frame = new Border { Child = _name, Background = Ui.Surface, BorderBrush = Ui.LineStrong, BorderThickness = new(1.5), CornerRadius = new(5), Padding = new(9, 2), Width = 240 };
+            frame.GotFocus += (_, _) => frame.BorderBrush = Ui.Accent;
+            frame.LostFocus += (_, _) => frame.BorderBrush = Ui.LineStrong;
+            var ask = new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { Ui.Text("To agree, type the environment's name:", 13.5), Ui.Selectable(review.Environment.Name, 14, Ui.Ink, mono: true), frame } };
+            foreach (var part in ask.Children) { part.VerticalAlignment = VerticalAlignment.Center; }
+            foot.Children.Add(ask);
+        }
+        _way = Ui.Text(review.Consent switch
+        {
+            Consent.Enter => "Enter or a click runs it.", Consent.Click => "Only a click runs it.", _ => "Then click. No key runs it.",
+        }, 12.5, Ui.Ink3);
+        foot.Children.Add(new WrapPanel { ItemSpacing = 10, LineSpacing = 6, Children = { _agree, _again, back, Up(_way, VerticalAlignment.Center), Up(_left, VerticalAlignment.Center) } });
+        foot.Children.Add(_why);
+        Content = Ui.Cells("*", "Auto,*,Auto", place.Band(help.Actor, "Nothing is changed yet. This is what would happen.").At(),
+            Pane.At(0, 1), Ui.Box(foot, Ui.Raised, new(16, 10), new(0, 1, 0, 0)).At(0, 2));
+        this.Named($"Review of {review.Operation.Name} in {review.Environment.Name}, {review.EnvironmentKind}");
+
+        _second = new(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Tell());
+        _second.Stop();
+        AttachedToVisualTree += (_, _) => { _guard.Start(); Tell(); _second.Start(); };
+        DetachedFromVisualTree += (_, _) => _second.Stop();
+        // A key that closed the palette or chose a place may still be on its way when the keyboard comes in here.
+        // Going from one part of the review to another isn't coming in.
+        AddHandler(GotFocusEvent, (_, e) => { if (e.NavigationMethod != NavigationMethod.Pointer && !(e.OldFocusedElement is Visual old && this.IsVisualAncestorOf(old))) { _guard.Start(); } });
+    }
+
+    /// <summary>Starts at what changes, so that the arrow keys read it.</summary>
+    public void Enter() { Pane.UpdateLayout(); Pane.Sheet.Focus(NavigationMethod.Directional); }
+
+    /// <summary>A place that was hidden shows again.</summary>
+    public void Back() => _guard.Start();
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.None) { return; }
+        e.Handled = true;
+        if (!_guard.Fresh) { return; }
+        if (Review.Consent != Consent.Enter) { Refused(Review.Consent == Consent.Name ? "No key agrees to this. Type the name and click the button." : "No key agrees to this. Click the button."); return; }
+        if (_agree.Missing() is { } missing) { Refused(missing); return; }
+        _agree.Agreed();
+    }
+
+    private void Refused(string? why) { _why.Text = why; _why.IsVisible = why is not null; }
+
+    private void Tell()
+    {
+        var left = Review.Until - Clock.GetUtcNow();
+        if (left > TimeSpan.Zero)
+        {
+            var at = Review.Until.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
+            _left.Text = left.TotalMinutes >= 2 ? $"This review holds until {at}, for {(int)left.TotalMinutes} more minutes." : $"This review runs out in {(int)Math.Ceiling(left.TotalSeconds)} seconds.";
+            _left.Foreground = left.TotalMinutes >= 2 ? Ui.Ink3 : Ui.Warn;
+            return;
+        }
+        if (RanOut) { return; }
+        RanOut = true;
+        _second.Stop();
+        (_left.Text, _left.Foreground) = ("This review ran out, and nothing was sent. Check again to see how it is now.", Ui.Warn);
+        AutomationProperties.SetLiveSetting(_left, AutomationLiveSetting.Polite);
+        (_agree.IsVisible, _way.IsVisible, _again.IsVisible) = (false, false, true);
+        Refused(null);
+    }
+
+    // The page.
+
+    private static T Up<T>(T c, VerticalAlignment to = VerticalAlignment.Top) where T : Control { c.VerticalAlignment = to; return c; }
+
+    private static int Loud(RecordDetail d) =>
+        d.Facts.Count(f => f.Value.Tone is Tone.Attention or Tone.Bad) + d.Sections.Sum(s => !RecordPane.Loud(s) ? 0 : s switch
+        {
+            RecordsSection r => Math.Max(1, r.Records.Count(x => x.Cells.Any(v => v.Tone is Tone.Attention or Tone.Bad))),
+            ChangesSection c => Math.Max(1, c.Changes.Count(x => x.Notes.Any(n => n.Tone is Tone.Attention or Tone.Bad))),
+            _ => 1,
+        });
+
+    /// <summary>What the operation does and where, which stand before what changes.</summary>
+    private static IEnumerable<Block> Lead(Review review)
+    {
+        yield return new(90, (_, _) => Ui.Down(4,
+            Ui.Across(10, Ui.Text(review.Operation.Name, 16, weight: FontWeight.SemiBold, mono: true), Effects(review.Operation)),
+            Ui.Selectable(review.Operation.Summary, 13.5, Ui.Ink)).Margin(16, 8, 16, 6));
+        yield return new(44, (_, _) => Ui.Down(2, Ui.Text("Where it writes", 12.5, Ui.Ink3), Where(review)).Margin(16, 6, 16, 8));
+        yield return new(30, (_, _) => Ui.Text("What changes", 14, weight: FontWeight.SemiBold).Margin(16, 10, 16, 4));
+    }
+
+    public static Control Effects(Operation operation)
+    {
+        var tone = Inputs.Tone(operation);
+        return Ui.Text(Inputs.Word(operation), 13, Ui.Of(tone), tone is Tone.Bad or Tone.Attention ? FontWeight.SemiBold : FontWeight.Medium);
+    }
+
+    private static Control Where(Review review) => review.Destination switch
+    {
+        null => Ui.Selectable("In no draft and no changeset. It takes effect on the host.", 13.5, Ui.Ink),
+        { Changeset: { } id } d => Ui.Down(1, Ui.Selectable($"In the changeset \"{d.Title}\"", 13.5, Ui.Ink), Ui.Selectable(id.ToString(), 12, Ui.Ink3, mono: true)),
+        _ => Ui.Selectable("In the shared draft, which everyone sees", 13.5, Ui.Ink),
+    };
+
+    /// <summary>The preview, and last the input exactly as it is sent.</summary>
+    private static RecordDetail With(Review review) =>
+        review.Preview with { Sections = [.. review.Preview.Sections, new TextSection("input", "The input that is sent", JsonEdit.TryRead(review.Call.Json, out var json, out _) ? JsonEdit.Pretty(json) : review.Call.Json)] };
+}
+
+/// <summary>How an environment looks where something is about to be changed in it. Everything that isn't known to be harmless looks like production, as <see cref="Consents"/> treats it.</summary>
+public sealed record Danger(EnvironmentRef Environment, string Kind, bool Production, bool Here)
+{
+    public static Danger Of(string kind, EnvironmentRef environment) => new(environment, kind, kind is not ("development" or "test" or "staging"), environment.Url.IsLoopback);
+
+    /// <summary>The band over a page: the environment's name in large letters, with its kind and address.</summary>
+    public Control Band(string actor, string words)
+    {
+        var ink = Production ? Ui.OnAccent : Here ? Ui.Ink : Ui.Warn;
+        var name = Ui.Text(Environment.Name, 20, ink, FontWeight.Bold);
+        var kind = Ui.Text(Kind is "development" or "test" or "staging" or "production" ? Here ? $"{Kind}, on this machine" : Kind : $"unknown kind \"{Kind}\", so treated as production", 14, ink, FontWeight.SemiBold);
+        var line = new WrapPanel { ItemSpacing = 10, LineSpacing = 0, Children = { Ui.Icon(Production ? Ui.Warning : Ui.Server, ink, 20) } };
+        line.Children.Add(name);
+        if (!Kind.Equals(Environment.Name, StringComparison.OrdinalIgnoreCase)) { line.Children.Add(kind); }
+        line.Children.Add(Ui.Text(Environment.Url.Authority, 12.5, ink, mono: true));
+        foreach (var part in line.Children) { part.VerticalAlignment = VerticalAlignment.Center; }
+        return new Border
+        {
+            Child = Ui.Down(1, line, Ui.Text($"{words} You are {actor}.", 13, Production ? Ui.OnAccent : Ui.Ink2, wrap: true)),
+            Background = Production ? Ui.Bad : Here ? Ui.Soft : Ui.WarnSoft, Padding = new(16, 8), BorderBrush = Production ? Ui.Bad : Here ? Ui.Line : Ui.Warn, BorderThickness = new(0, 0, 0, 1),
+        }.Named($"{Environment.Name}, {Kind}, {Environment.Url.Authority}");
+    }
+}

@@ -44,7 +44,7 @@ public class ListingProtocolTests
     [InlineData("jobs", "/api/authoring/v1/jobs", "jobs.list")]
     [InlineData("handlers", "/api/authoring/v1/handlers", "handlers.list")]
     [InlineData("webhooks", "/api/authoring/v1/webhooks", "webhooks.list")]
-    public async Task AdminListingWithoutScopeExplainsTheAdminLogin(string listing, string path, string operation)
+    public async Task AdminListingWithoutScopeMarksNeedsAdmin(string listing, string path, string operation)
     {
         var detail = $"'{operation}' needs the scope 'admin', which this token doesn't carry.";
         var hostHint = "Use a token with that scope. Don't try to reach the same result through another operation.";
@@ -56,16 +56,15 @@ public class ListingProtocolTests
 
         var error = await Assert.ThrowsAsync<DevToolsException>(() => workspace.ListAsync(listing, null, CancellationToken.None));
         Assert.Equal(Failure.Refused, error.Failure);
+        Assert.True(error.NeedsAdmin);
         Assert.Contains("Admin rights are missing", error.Message, StringComparison.Ordinal);
         Assert.Contains("test", error.Message, StringComparison.Ordinal);
         Assert.Contains(detail, error.Message, StringComparison.Ordinal);
-        Assert.NotNull(error.Hint);
-        Assert.Contains("aronia login --admin", error.Hint, StringComparison.Ordinal);
-        Assert.Contains("test", error.Hint, StringComparison.Ordinal);
+        Assert.Null(error.Hint);
     }
 
     [Fact(Timeout = 20000)]
-    public async Task AdminRecordWithoutScopeAlsoExplainsTheAdminLogin()
+    public async Task AdminRecordWithoutScopeAlsoMarksNeedsAdmin()
     {
         var handler = PlaceSample.Host(
             request => request.RequestUri!.AbsolutePath == "/api/authoring/v1/jobs/retention.prune"
@@ -75,8 +74,9 @@ public class ListingProtocolTests
         using var workspace = await Sample.OpenWorkspaceAsync(handler);
         var error = await Assert.ThrowsAsync<DevToolsException>(() => workspace.RecordAsync("jobs", "retention.prune", CancellationToken.None));
         Assert.Equal(Failure.Refused, error.Failure);
+        Assert.True(error.NeedsAdmin);
         Assert.Contains("Admin rights are missing", error.Message, StringComparison.Ordinal);
-        Assert.Contains("aronia login --admin", error.Hint, StringComparison.Ordinal);
+        Assert.Null(error.Hint);
     }
 
     [Theory(Timeout = 20000)]
@@ -95,6 +95,7 @@ public class ListingProtocolTests
 
         var error = await Assert.ThrowsAsync<DevToolsException>(() => workspace.ListAsync(listing, null, CancellationToken.None));
         Assert.Equal(Failure.Refused, error.Failure);
+        Assert.False(error.NeedsAdmin);
         Assert.Equal(detail, error.Message);
         Assert.Equal(hostHint, error.Hint);
         Assert.DoesNotContain("aronia login --admin", error.Hint!, StringComparison.Ordinal);

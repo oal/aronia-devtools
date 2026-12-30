@@ -69,7 +69,7 @@ public sealed class ContentPlace : IPlace, IEntries
             // An entry with its locale, as the CLI and the API take it.
             new("Copy ref", (s, d) => Copy(Reference(s, d), "the reference")),
             new("Open its page", (_, d) => _frame.Browse(new Uri(d!.Url!)), (_, d) => Uri.TryCreate(d?.Url, UriKind.Absolute, out var page) && page.Scheme is "http" or "https"),
-        ], Turn, CloseDrawer);
+        ], Turn, CloseDrawer, actions => Actions.Button(_frame, actions));
 
         _line.Changed += OnLine;
         _line.Left += () => { Remember(); Grid.Focus(); };
@@ -137,6 +137,7 @@ public sealed class ContentPlace : IPlace, IEntries
             new("Entry", "References", "Ctrl+3", () => _drawer.Choose(Tab.References), HasEntry),
             new("Entry", "History", "Ctrl+4", () => _drawer.Choose(Tab.History), HasEntry),
             new("Entry", "Show in grid", "Ctrl+G", () => { if (_drawer.Current is { } s) { Go($"{s.Type} id:{s.Id}"); } }, HasEntry),
+            new("Entry", "What can be done with it", "Ctrl+Shift+A", () => Actions.Show(_frame, _drawer, _drawer.Pane!.Detail!.Actions), () => HasEntry() && _drawer.Pane?.Detail?.Actions.Count > 0),
             new("Entry", "Copy id", null, () => { if (_drawer.Current is { } s) { Copy(s.Id.ToString(), "the id"); } }, HasEntry),
             new("Entry", "Copy ref", null, () => { if (_drawer.Current is { } s) { Copy(Reference(s, _drawer.Pane?.Detail), "the reference"); } }, HasEntry),
             new("Entry", "Entry below or beside the grid", "Ctrl+Shift+D", Turn, Open),
@@ -159,6 +160,8 @@ public sealed class ContentPlace : IPlace, IEntries
         Leave();
         _known.Clear();
         _oldest.Clear();
+        _read.Clear();
+        _outdated.Clear();
         (_workspace, _type, _locale, _problem) = (workspace, null, null, null);
         _drawer.Clear();
         if (workspace is null) { _host = new(); _line.Set(""); _types.Show([]); Say(); return; }
@@ -252,11 +255,15 @@ public sealed class ContentPlace : IPlace, IEntries
             if (ct.IsCancellationRequested) { return; }
             _reading = false;
             Table = table;
+            // The host side gives a table that was read before as it was then.
+            var old = _outdated.Remove((type.Key, locale));
+            _read.Add((type.Key, locale));
             _changed = () => { if (Interlocked.Exchange(ref _told, 1) == 0) { Dispatcher.UIThread.Post(() => OnTable(table), DispatcherPriority.Background); } };
             table.Changed += _changed;
             _line.Help();
             Ask(false);
             _frame.Update();
+            if (old) { Refresh(); }
         }
         catch (Exception e)
         {
@@ -264,6 +271,17 @@ public sealed class ContentPlace : IPlace, IEntries
             _reading = false;
             Failed(e);
         }
+    }
+
+    // The tables that are read, and those that were before something was written.
+    private readonly HashSet<(string Type, string? Locale)> _read = [], _outdated = [];
+
+    public void Renew()
+    {
+        _outdated.UnionWith(_read);
+        if (_type is null || Table is null) { return; }
+        _outdated.Remove((_type.Key, _locale));
+        Refresh();
     }
 
     private void LeaveTable()
@@ -350,7 +368,10 @@ public sealed class ContentPlace : IPlace, IEntries
         var known = e as DevToolsException;
         if (known?.Failure == Failure.NotSignedIn) { _frame.SignedOut(known); return; }
         _over.Margin = default;
-        _over.Child = new Notice($"{_type?.Key} can't be read", known?.Hint is { } hint ? $"{e.Message}\n{hint}" : e.Message, Ui.Button("Try again", Refresh, true));
+        var text = known?.Hint is { } hint ? $"{e.Message}\n{hint}" : e.Message;
+        _over.Child = known is { NeedsAdmin: true }
+            ? new Notice($"{_type?.Key} can't be read", text, Ui.Button("Sign in with admin rights", _frame.SignInWithAdmin, true), Ui.Button("Try again", Refresh))
+            : new Notice($"{_type?.Key} can't be read", text, Ui.Button("Try again", Refresh, true));
         _over.IsVisible = true;
         Say();
     }

@@ -27,6 +27,9 @@ public interface IPlace
 
     /// <summary>Takes the keyboard's focus, when the place is shown or an overlay closes.</summary>
     void Focus();
+
+    /// <summary>Something was written since the place was shown last, so what it has read may be old: it reads again what it shows.</summary>
+    void Renew();
 }
 
 /// <summary>What the frame does for its places.</summary>
@@ -41,6 +44,15 @@ public interface IFrame
     /// <summary>Goes to an entry or a record in the place where it belongs. Back leads here again.</summary>
     void Follow(Target target, string? title);
 
+    /// <summary>Opens an operation with its input filled in. One that only reads, and has all it needs, runs at once. Any other waits for the person. Back leads here again.</summary>
+    void Run(OperationCall call);
+
+    /// <summary>A call was carried out, or may have been. The other places read again when they are shown next.</summary>
+    void Written();
+
+    /// <summary>Whether the key that is handled now was down already, and only repeats. A review must not take it for an answer.</summary>
+    bool KeyRepeats { get; }
+
     /// <summary>The place's subject or the host's traffic changed.</summary>
     void Update();
 
@@ -53,4 +65,7 @@ public interface IFrame
 
     /// <summary>The host no longer accepts the sign-in: the frame asks the person to sign in again.</summary>
     void SignedOut(DevToolsException error);
+
+    /// <summary>Asks the person whether to sign in again with admin rights, and does so only when they continue.</summary>
+    void SignInWithAdmin();
 }

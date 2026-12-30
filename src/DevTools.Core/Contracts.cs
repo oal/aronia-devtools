@@ -1,7 +1,7 @@
 namespace Aronia.DevTools.Core;
 
 // What the UI knows of an Aronia host. The UI never sees HTTP, JSON contracts or tokens, and Core never sees Avalonia.
-// Everything here only reads.
+// Everything in this file only reads. Operations.cs has what writes.
 
 /// <summary>An environment a person can open: its name, its host, and where it came from (an aronia.json, or a sign-in the CLI stored).</summary>
 public sealed record EnvironmentRef(string Name, Uri Url, string? Project, bool SignedIn);
@@ -18,7 +18,8 @@ public interface IEnvironments
     Task<IWorkspace> OpenAsync(EnvironmentRef environment, CancellationToken ct);
 
     /// <summary>Signs a person in through their browser, as <c>aronia login</c> does, and stores the token where the CLI keeps it.</summary>
-    Task SignInAsync(EnvironmentRef environment, CancellationToken ct);
+    /// <param name="admin">Whether to ask for admin rights too, which the CLI then has as well. Only when the person chose it.</param>
+    Task SignInAsync(EnvironmentRef environment, bool admin, CancellationToken ct);
 }
 
 public enum Failure { NotSignedIn, Unreachable, Refused, NotFound, NotAronia, Unexpected }
@@ -28,6 +29,15 @@ public sealed class DevToolsException(Failure failure, string message, string? h
 {
     public Failure Failure { get; } = failure;
     public string? Hint { get; } = hint;
+
+    /// <summary>What the host found wrong in an input, and where.</summary>
+    public IReadOnlyList<InputError> Errors { get; init; } = [];
+
+    /// <summary>Whether signing in again with admin rights is what it takes.</summary>
+    public bool NeedsAdmin { get; init; }
+
+    /// <summary>Whether the call may have been carried out all the same: a dry run whose answer didn't say that it was one.</summary>
+    public bool MayHaveRun { get; init; }
 }
 
 /// <summary>One open environment.</summary>
@@ -41,6 +51,7 @@ public interface IWorkspace : IDisposable
     string Actor { get; }
     IReadOnlyList<string> Locales { get; }
     IReadOnlyList<TypeInfo> Types { get; }
+    IReadOnlyList<Site> Sites { get; }
 
     /// <summary>
     /// The entries of a type, drafts included, in a locale (null: each entry's default). Returns when the first page is
@@ -66,6 +77,36 @@ public interface IWorkspace : IDisposable
 
     /// <summary>The next page of a section, from its <see cref="Section.Next"/>. It has the same <see cref="Section.Key"/> and only the new rows.</summary>
     Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct) => throw new DevToolsException(Failure.NotFound, $"There is no listing '{listing}'.");
+
+    /// <summary>Entries of any type by an address, an id or a path of this host (the entry it names, first), or by words in their text, drafts included.</summary>
+    /// <param name="type">Only entries of this type, or null.</param>
+    /// <param name="after">From <see cref="FoundEntries.Next"/>, or null for the first page.</param>
+    Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct);
+
+    /// <summary>Every operation the host has, by name. Read once for each workspace.</summary>
+    Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct);
+
+    /// <summary>The operation as it is for an input filled in so far. A job has an input of its own, which is known once the job is chosen.</summary>
+    Task<Operation> OperationAsync(OperationCall call, CancellationToken ct);
+
+    /// <summary>
+    /// Calls an operation that only reads. Refuses any other. The answer is drawn as a record. When it is one page of several, a section's
+    /// <see cref="Section.Note"/> says so: <see cref="MoreAsync"/> is for listings only.
+    /// </summary>
+    Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct);
+
+    /// <summary>
+    /// Asks for a dry run of an operation that writes, and gives what it showed for a person to agree to. Throws <see cref="DevToolsException"/>, with
+    /// <see cref="DevToolsException.Errors"/>, when the host refuses the input, or when the input leaves the choice of layer to the host.
+    /// </summary>
+    Task<Review> CheckAsync(OperationCall call, CancellationToken ct);
+
+    /// <summary>
+    /// Carries out what a person agreed to. This is the only way to write. A failure is an <see cref="Outcome"/> and not an exception. Once the call is
+    /// sent, cancelling stops the waiting and not the call, and gives <see cref="Outcome.Unknown"/>.
+    /// </summary>
+    /// <param name="typedName">What the person typed, when the review asks for <see cref="Consent.Name"/>. It must be the environment's name, or nothing is sent.</param>
+    Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct);
 
     /// <summary>How long the latest answers from the host took, and how many there were, for the status line.</summary>
     (int Requests, double LastMilliseconds) Traffic { get; }
@@ -149,7 +190,10 @@ public abstract class Column(string key, ColumnKind kind)
 
 /// <summary>One entry read whole. <see cref="Json"/> is the host's own answer, indented. <see cref="Changes"/> is what its draft changes.</summary>
 public sealed record EntryDetail(Guid Id, string Type, string? Locale, string Title, string Status, string? Url, IReadOnlyList<string> Locales,
-    IReadOnlyList<DetailField> Fields, IReadOnlyList<FieldChange> Changes, string Json);
+    IReadOnlyList<DetailField> Fields, IReadOnlyList<FieldChange> Changes, string Json)
+{
+    public IReadOnlyList<DetailAction> Actions { get; init; } = [];
+}
 
 /// <summary>A field for reading: <see cref="Text"/> may have several lines. <see cref="Refs"/> are the entries it refers to, at any depth.</summary>
 public sealed record DetailField(string Key, ColumnKind Kind, string? Text, IReadOnlyList<EntryRef> Refs);
@@ -196,7 +240,13 @@ public sealed record EntryTarget(EntryRef Entry, string? Locale = null, string? 
 public sealed record RecordTarget(string Listing, string Id) : Target;
 
 /// <summary>A record read whole. <see cref="Json"/> is the host's own answer, indented.</summary>
-public sealed record RecordDetail(string Id, string Title, Value? State, IReadOnlyList<Fact> Facts, IReadOnlyList<Section> Sections, string Json);
+public sealed record RecordDetail(string Id, string Title, Value? State, IReadOnlyList<Fact> Facts, IReadOnlyList<Section> Sections, string Json)
+{
+    public IReadOnlyList<DetailAction> Actions { get; init; } = [];
+
+    /// <summary>Only the name: an answer may hold a secret that is shown once, and must not end up in a log.</summary>
+    public override string ToString() => $"RecordDetail {Title}";
+}
 
 public sealed record Fact(string Label, Value Value);
 

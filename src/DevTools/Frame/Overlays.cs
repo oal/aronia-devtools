@@ -105,8 +105,10 @@ public sealed class Chooser : UserPanel
             .OrderByDescending(c => text.Length > 0 && c.Text.StartsWith(text.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
-    public void Fill()
+    /// <param name="keep">There is more to choose from, and what was marked stays so.</param>
+    public void Fill(bool keep = false)
     {
+        var marked = keep && _at > 0 && _at < _shown.Count ? _shown[_at] : null;
         _shown = [.. _find(Box.Text ?? "").Take(Most)];
         _at = 0;
         _list.Children.Clear();
@@ -119,7 +121,7 @@ public sealed class Chooser : UserPanel
             _list.Children.Add(new Tap(row, c.Run, c.Text, new(8, 5)) { Quiet = true });
         }
         if (_shown.Count == 0) { _list.Children.Add(Ui.Text(_none, 13, Ui.Ink3, wrap: true).Margin(8, 6, 8, 8)); }
-        Mark(0);
+        Mark(marked is null ? 0 : Math.Max(0, _shown.FindIndex(c => c.Text == marked.Text)));
     }
 
     private void Mark(int at)
@@ -175,6 +177,22 @@ public static class Menu
         stops[((now + (e.Key == Key.Down ? 1 : -1)) + stops.Count) % stops.Count].Focus(NavigationMethod.Directional);
         e.Handled = true;
     };
+}
+
+/// <summary>A question over the window: what is asked, why, and the buttons that answer it.</summary>
+public sealed class QuestionCard : UserPanel
+{
+    public string Heading { get; }
+    public QuestionCard(string heading, string? text, params Control[] buttons)
+    {
+        Heading = heading;
+        var stack = Ui.Down(8, Ui.Text(heading, 17, weight: FontWeight.SemiBold, wrap: true));
+        if (!string.IsNullOrEmpty(text)) { stack.Children.Add(Ui.Selectable(text, 14, Ui.Ink2)); }
+        if (buttons.Length > 0) { stack.Children.Add(Ui.Across(8, buttons).Margin(0, 8, 0, 0)); }
+        stack.Margin = new(20, 18, 20, 18);
+        Content = stack;
+        this.Named(heading);
+    }
 }
 
 /// <summary>A message in the middle of an empty area: what happened, what to do about it, and the buttons for that.</summary>

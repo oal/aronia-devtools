@@ -20,6 +20,8 @@ public sealed class Workspace : IWorkspace
     private readonly object _tableLock = new();
     private readonly IReadOnlyList<Listing> _listings;
     private readonly Dictionary<string, string> _siteNames;
+    private readonly OperationCatalog _catalog;
+    private readonly Writer _writer;
     private int _selectSupport;
     private int _disposed;
 
@@ -38,16 +40,15 @@ public sealed class Workspace : IWorkspace
         }
         Locales = locales;
         _siteNames = siteNames;
-        SiteIds = [.. siteNames.Keys];
         Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null,
             [.. t.Fields.Select(f => new FieldInfo(f.Key, f.Kind, f.Localized, f.Required))]))];
         _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
+        Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
+        _catalog = new OperationCatalog(session);
+        _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync, (call, ct) => Contents.ReadAsync(this, call, ct));
     }
 
     /// <summary>A site's display name, or its id when the host gives no name.</summary>
-    /// <summary>The sites this host serves, in its own order.</summary>
-    internal List<string> SiteIds { get; }
-
     internal string SiteName(string id) =>
         _siteNames.TryGetValue(id, out var label) && label.Length > 0 ? label : id;
 
@@ -82,6 +83,7 @@ public sealed class Workspace : IWorkspace
     public string Actor { get; }
     public IReadOnlyList<string> Locales { get; }
     public IReadOnlyList<TypeInfo> Types { get; }
+    public IReadOnlyList<Site> Sites { get; }
 
     public (int Requests, double LastMilliseconds) Traffic => _session.Traffic;
 
@@ -132,6 +134,10 @@ public sealed class Workspace : IWorkspace
         var name = JsonValues.String(actor, "name") ?? JsonValues.String(actor, "id") ?? "";
         var client = JsonValues.String(actor, "client");
         var label = client is { Length: > 0 } ? $"{name} ({client})" : name;
+        if (RecordReader.Bool(actor, "agent") == true)
+        {
+            label += ", an agent";
+        }
         return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"));
     }
 
@@ -308,6 +314,8 @@ public sealed class Workspace : IWorkspace
 
     public async Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct)
     {
+        // The catalog is read beside the entry itself, and a failed one leaves the entry without buttons.
+        var catalogTask = _catalog.ListAsync(ct);
         var path = $"api/authoring/v1/entries/{id}" + (locale is null ? "" : $"?locale={Uri.EscapeDataString(locale)}");
         using var doc = await _session.GetJsonAsync(path, ct).ConfigureAwait(false);
         var root = doc.RootElement;
@@ -380,7 +388,9 @@ public sealed class Workspace : IWorkspace
             }
         }
 
-        return new EntryDetail(id, typeKey, entryLocale ?? locale, title, status, url, locales, fields, changes, JsonValues.Pretty(root));
+        var detail = new EntryDetail(id, typeKey, entryLocale ?? locale, title, status, url, locales, fields, changes, JsonValues.Pretty(root));
+        var actions = await DetailActions.ForEntryAsync(catalogTask, detail, root, ct).ConfigureAwait(false);
+        return actions.Count == 0 ? detail : detail with { Actions = actions };
     }
 
     private static string? DetailText(JsonElement value, string fieldKind)
@@ -493,6 +503,18 @@ public sealed class Workspace : IWorkspace
         return [.. groups.Select(g => new Incoming(g.Type, g.Field, entries[g]))];
     }
 
+    public Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct) => EntrySearch.FindAsync(this, text, type, after, ct);
+
+    public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => _catalog.ListAsync(ct);
+
+    public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => _catalog.ForAsync(call, ct);
+
+    public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => _writer.ReadAsync(call, ct);
+
+    public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => _writer.CheckAsync(call, ct);
+
+    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct) => _writer.RunAsync(review, typedName, ct);
+
     public IReadOnlyList<Listing> Listings => _listings;
 
     public Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct)
@@ -502,11 +524,19 @@ public sealed class Workspace : IWorkspace
         return Places.ListAsync(this, listing, after, ct);
     }
 
-    public Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct)
+    public async Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
-        return Places.RecordAsync(this, listing, id, ct);
+        var hasActions = listing is "changesets" or "jobs" or "webhooks" or "handlers";
+        var catalogTask = hasActions ? _catalog.ListAsync(ct) : null;
+        var detail = await Places.RecordAsync(this, listing, id, ct).ConfigureAwait(false);
+        if (catalogTask is null)
+        {
+            return detail;
+        }
+        var actions = await DetailActions.ForRecordAsync(_catalog, _session.BaseUrl, catalogTask, listing, id, detail, ct).ConfigureAwait(false);
+        return actions.Count == 0 ? detail : detail with { Actions = actions };
     }
 
     public Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct)

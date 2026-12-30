@@ -1,6 +1,7 @@
 using Aronia.DevTools.Core;
 using Aronia.DevTools.Demo;
 using Avalonia.Input;
+using Avalonia.VisualTree;
 using Xunit;
 
 namespace Aronia.DevTools.Checks;
@@ -127,6 +128,23 @@ public class Shots
         await bed.Shot("list-visit" + end);
     }, settings: Themed(dark), environment: width == 1440 ? DemoEnvironments.Local : DemoEnvironments.Production, size: (width, height));
 
+    [Theory, InlineData(false), InlineData(true)]
+    public Task AdminSignIn(bool dark)
+    {
+        var pace = new HeldPace();
+        pace.Throw["listing"] = new DevToolsException(Failure.Refused,
+            "Admin rights are missing for production: 'jobs.list' needs the scope 'admin', which this token doesn't carry.") { NeedsAdmin = true };
+        return TestApp.Run(async bed =>
+        {
+            var end = dark ? "-1440-dark" : "-1440";
+            await bed.Ready();
+            await bed.Open("Jobs");
+            await bed.Shot("admin-button" + end);
+            await bed.Click(bed.Button("Sign in with admin rights"));
+            await bed.Shot("admin-question" + end);
+        }, pace, Themed(dark), DemoEnvironments.Production, size: (1440, 900));
+    }
+
     [Fact]
     public Task ListsThatFail() => TestApp.Run(async bed =>
     {
@@ -183,4 +201,40 @@ public class Shots
             await bed.Shot(name + end);
         }
     }, new HeldPace { Hold = { "open:production" } }, Themed(dark), DemoEnvironments.Production);
+
+    [Theory, InlineData(false), InlineData(true)]
+    public Task FindEntry(bool dark)
+    {
+        var end = dark ? "-1440-dark" : "-1440";
+        var mode = "results";
+        var env = new FindEnvironments((text, type, after, ct) => mode switch
+        {
+            "results" => Task.FromResult(new FoundEntries([
+                FindEnvironments.Entry(FindEnvironments.One, "Harbour lights", locale: "en", status: "published", url: "/articles/harbour-lights", snippet: "The harbour lights shine over the water on a clear evening."),
+                FindEnvironments.Entry(FindEnvironments.Two, "Havnen om natten", locale: "nb", status: "changed", url: "/nyheter/havnen-om-natten", snippet: "Om natten ligger havnen stille og mørk."),
+                FindEnvironments.Entry(FindEnvironments.Three, "Ada Lind", type: "author", locale: "en", status: "draft", url: null, snippet: "Ada writes about the harbour and the people who work there."),
+            ], null)),
+            "empty" => Task.FromResult(new FoundEntries([], null)),
+            _ => Task.FromException<FoundEntries>(new DevToolsException(Failure.Refused, "The host couldn't search: the search index isn't built yet.", "Run the search indexer, or try again in a moment.")),
+        });
+        return TestApp.Run(async bed =>
+        {
+            await bed.Ready();
+            await bed.Press(PhysicalKey.F, Bed.Ctrl);
+            var overlay = bed.Window.Overlays.GetVisualDescendants().OfType<FindEntry>().Single();
+            await bed.Type("harbour");
+            await bed.Until(() => overlay.Entries.Count == 3, "the results");
+            await bed.Shot("find-results" + end);
+            mode = "empty";
+            await bed.Press(PhysicalKey.A, Bed.Ctrl);
+            await bed.Type("nothing like this");
+            await bed.Until(() => overlay.Message == "No entry matches.", "nothing found");
+            await bed.Shot("find-empty" + end);
+            mode = "fail";
+            await bed.Press(PhysicalKey.A, Bed.Ctrl);
+            await bed.Type("broken");
+            await bed.Until(() => overlay.Message.Contains("search index", StringComparison.Ordinal), "the failure");
+            await bed.Shot("find-failure" + end);
+        }, settings: Themed(dark), environment: FindEnvironments.Url, size: (1440, 900), environments: env);
+    }
 }

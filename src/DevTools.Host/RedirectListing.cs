@@ -31,7 +31,7 @@ internal static class RedirectListing
     /// </summary>
     public static async Task<RecordList> ListAsync(Workspace workspace, string? after, CancellationToken ct)
     {
-        var sites = workspace.SiteIds;
+        var sites = workspace.Sites.Select(s => s.Id).ToList();
         if (sites.Count < 2)
         {
             return await PageAsync(workspace, null, after, ct).ConfigureAwait(false);
