@@ -19,13 +19,13 @@ public static class TestApp
     private static readonly HeadlessUnitTestSession Session = HeadlessUnitTestSession.StartNew(typeof(TestApp), AvaloniaTestIsolationLevel.PerAssembly);
 
     /// <summary>Runs a check on the UI thread, with a window over made-up environments.</summary>
-    public static Task Run(Func<Bed, Task> check, HeldPace? pace = null, Settings? settings = null, Uri? environment = null, (int, int)? size = null, IEnvironments? environments = null) => Session.Dispatch(async () =>
+    public static Task Run(Func<Bed, Task> check, HeldPace? pace = null, Settings? settings = null, Uri? environment = null, (int, int)? size = null, IEnvironments? environments = null, bool uncounted = false) => Session.Dispatch(async () =>
     {
         settings ??= Settings.Load(null);
         settings.Environment ??= (environment ?? DemoEnvironments.Local).AbsoluteUri;
         if (size is { } s) { (settings.Width, settings.Height) = s; }
         pace ??= new();
-        var bed = new Bed(new MainWindow(environments ?? new DemoEnvironments(pace, 3000), settings), pace);
+        var bed = new Bed(new MainWindow(environments ?? new DemoEnvironments(pace, 3000, uncounted), settings), pace);
         bed.Window.FollowTheme();
         bed.Window.Show();
         try { await check(bed); } finally { bed.Window.Close(); await bed.Settle(); }

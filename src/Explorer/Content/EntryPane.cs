@@ -289,6 +289,7 @@ public sealed class EntryPane : UserPanel
         if (text is null) { return Pad(Ui.Text("null", 12, Ui.Ink3, mono: true)); }
         if (kind == ColumnKind.Status) { return Pad(Ui.StatusText(text)); }
         if (text.Length == 0) { return Pad(Ui.Text("empty text", 12, Ui.Ink3, mono: true)); }
+        if (kind == ColumnKind.Json) { text = Outline.Of(text); }
         return refs.Count == 0 ? Plain(text, kind) : Ui.Down(3, Plain(text, kind), Links(refs));
     }
 
@@ -359,8 +360,11 @@ public sealed class EntryPane : UserPanel
         foreach (var i in found)
         {
             var all = new Tap(Ui.Across(6, Ui.Text("Show in grid", 12.5, Ui.Accent)), () => _entries.List(i, step), $"Show the {i.Entries.Count:N0} entries of {i.Type} in the grid", new(5, 1));
-            var name = Ui.Across(8, Ui.Text($"{i.Type}.{i.Field}", 12.5, Ui.Ink, FontWeight.Medium, mono: true), Ui.Text(i.Entries.Count.ToString("N0"), 12, Ui.Ink3, mono: true));
-            _references.Children.Add(Ui.Cells("*,Auto", "Auto", name.At(), all.At(1)).Margin(0, _references.Children.Count > 0 ? 10 : 0, 0, 0));
+            // A field deep inside components has a long path, which takes more lines rather than losing its end.
+            var name = Ui.Text($"{i.Type}.{i.Field}", 12.5, Ui.Ink, FontWeight.Medium, mono: true, wrap: true).Margin(0, 1, 8, 0);
+            var count = Ui.Text(i.Entries.Count.ToString("N0"), 12, Ui.Ink3, mono: true).Margin(0, 2, 6, 0);
+            name.VerticalAlignment = count.VerticalAlignment = all.VerticalAlignment = VerticalAlignment.Top;
+            _references.Children.Add(Ui.Cells("*,Auto,Auto", "Auto", name.At(), count.At(1), all.At(2)).Margin(0, _references.Children.Count > 0 ? 10 : 0, 0, 0));
             var list = new StackPanel();
             void Add(int from, int to)
             {

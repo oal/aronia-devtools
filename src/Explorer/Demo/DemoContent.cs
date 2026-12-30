@@ -76,6 +76,8 @@ public sealed class DemoType(string key, string label, string kind, string? abou
     public string Key => key;
     public int Count => count;
     public List<Values> Fields { get; } = [];
+    /// <summary>Entries whose fields the made-up host fails to give.</summary>
+    public Func<int, bool> Unreadable { get; init; } = _ => false;
     public string Title(int row) => Fields[0].Text(row) ?? "(untitled)";
     public Values? Find(string name) => Fields.Find(c => c.Key == name);
     public string Status(int row) => Find("status")!.Text(row)!;
@@ -125,9 +127,9 @@ public sealed class DemoContent
         byte[] Bytes(int count, int max) => Make(count, _ => (byte)r.Next(max));
         int[] Ints(int count, int min, int max) => Make(count, _ => min + (int)(Math.Pow(r.NextDouble(), 2) * (max - min)));
 
-        DemoType New(string key, string label, string kind, int count, Func<int, string?> title, string field, string? about = null, byte[]? status = null)
+        DemoType New(string key, string label, string kind, int count, Func<int, string?> title, string field, string? about = null, byte[]? status = null, Func<int, bool>? unreadable = null)
         {
-            var t = new DemoType(key, label, kind, about, count);
+            var t = new DemoType(key, label, kind, about, count) { Unreadable = unreadable ?? (_ => false) };
             Types.Add(t);
             var titles = Make(count, title);
             t.Fields.Add(new Texts(field, ColumnKind.Text, i => titles[i]) { Listed = true });
@@ -177,13 +179,13 @@ public sealed class DemoContent
         var doc = New("docPage", "Documentation page", "page", 4_120, _ => P(["Set up", "Configure", "Troubleshoot", "Understand", "Migrate", "Test"]) + " " + P(things) + P(["", " step by step", " for teams", " offline"]), "heading");
         doc.Fields.Add(new References("author", author, Make(4_120, _ => new[] { r.Next(240) }), false));
         doc.Fields.Add(new References("tags", tag, Make(4_120, _ => Make(r.Next(3), _ => r.Next(420))), true));
-        doc.Fields.Add(new Texts("sections", ColumnKind.Json, i => i % 9 == 0 ? null : $"{2 + i % 5} components: text, code{(i % 3 == 0 ? ", callout" : "")}"));
+        doc.Fields.Add(new Texts("sections", ColumnKind.Json, i => i % 9 == 0 ? null : Components(i % 3 == 0 ? ["text", "code", "callout"] : ["text", "code"], i), i => i % 9 == 0 ? null : i % 3 == 0 ? "3 components: text, code, callout" : "2 components: text, code"));
         End(doc, true);
 
         var landing = New("landingPage", "Landing page", "page", 128, i => i switch { 3 => "Besøk øya på vårparten", 4 => "港の図書館を訪ねる", 5 => "Join the choir 🎶 this spring", _ => P(["Visit", "Join", "Support", "Discover"]) + " " + Lower(P(who)) }, "heading");
         landing.Fields.Add(new Choices("showInMenu", ColumnKind.Boolean, ["false", "true"], Make(128, i => (byte)(i % 7 == 0 ? 9 : i % 3 == 0 ? 0 : 1))));
         landing.Fields.Add(new Texts("lead", ColumnKind.Text, i => i % 4 == 0 ? null : Sentence(i)));
-        landing.Fields.Add(new Texts("sections", ColumnKind.Json, i => $"{1 + i % 6} components: hero{(i % 2 == 0 ? ", gallery" : "")}{(i % 3 == 0 ? ", quote, list" : "")}"));
+        landing.Fields.Add(new Texts("sections", ColumnKind.Json, i => Components(i % 2 == 0 ? ["hero", "gallery", "quote"] : ["hero"], i), i => i % 2 == 0 ? "3 components: hero, gallery, quote" : "1 component: hero"));
         End(landing, true);
 
         var redirect = New("redirect", "Redirect", "entry", 9_310, i => "/archive/" + (2009 + i % 14) + "/" + Heading().ToLowerInvariant().Replace(' ', '-').Replace(",", ""), "from");
@@ -213,6 +215,18 @@ public sealed class DemoContent
         End(New("siteSettings", "Site settings", "entry", 2, i => i == 0 ? "Example" : "Docs", "name"), false);
         End(New("event", "Event", "entry", 0, _ => null, "name", "Something that happens at a time and a place."), false);
 
+        // One host fails for some entries, and one makes the reading wait.
+        var recipe = New("recipe", "Recipe", "entry", 240, i => P(["Flatbread", "Fish soup", "Apple cake", "Barley salad", "Plum jam"]) + " " + (i + 1), "name", unreadable: i => i % 53 == 6);
+        recipe.Fields.Add(new Numbers("minutes", Ints(240, 10, 240)));
+        recipe.Fields.Add(new Texts("method", ColumnKind.Rich, i => Sentence(i)));
+        End(recipe, false);
+        var letter = New("letter", "Letter to the editor", "entry", 5_000, i => $"About {what[i % 16]}, {i + 1:N0}", "subject");
+        letter.Fields.Add(new Texts("text", ColumnKind.Text, i => Sentence(i * 3)));
+        letter.Fields.Add(new Numbers("likes", Ints(5_000, 0, 400)));
+        End(letter, false);
+
+        string Component(string t, int n, int i) => $$$"""{"key":"c{{{n + 1}}}","type":"{{{t}}}","sys":{"ref":null},"fields":{"heading":"{{{Topics[(i + n) % 14]}}}","text":"{{{Sentence(i + n).Trim()}}}","wide":{{{(n == 0 ? "true" : "null")}}}}}""";
+        string Components(string[] types, int i) => $"[{string.Join(',', types.Select((t, n) => Component(t, n, i)))}]";
         static string Lower(string s) => char.ToLowerInvariant(s[0]) + s[1..];
         static T[] Make<T>(int count, Func<int, T> make) { var a = new T[count]; for (var i = 0; i < count; i++) { a[i] = make(i); } return a; }
     }
@@ -256,6 +270,7 @@ public sealed class DemoContent
                 }
                 else if (!f.Has(row)) { w.WriteNull(f.Key); }
                 else if (f.Kind == ColumnKind.Number) { w.WriteNumber(f.Key, (int)f.Number(row)); }
+                else if (f.Kind == ColumnKind.Json) { w.WritePropertyName(f.Key); w.WriteRawValue(f.Text(row)!); }
                 else if (f.Kind == ColumnKind.Boolean) { w.WriteBoolean(f.Key, f.Text(row) == "true"); }
                 else { w.WriteString(f.Key, f.Text(row)); }
             }

@@ -47,6 +47,13 @@ public class Shots
         await bed.Shot("empty" + end);
         await bed.Go("landingPage");
         await bed.Shot("scripts" + end);
+        bed.Grid.Select(0, 0);
+        if (!bed.Place.DrawerOpen) { await bed.Press(PhysicalKey.Space); }
+        await bed.Until(() => bed.Drawer.Pane?.Detail is not null, "the page");
+        await bed.Press(PhysicalKey.Digit1, Bed.Ctrl);
+        await bed.Shot("components" + end);
+        await bed.Go("recipe");
+        await bed.Shot("unreadable" + end);
     }, settings: Themed(dark), size: (width, height));
 
     [Theory, InlineData(false), InlineData(true)]
@@ -60,6 +67,12 @@ public class Shots
         await bed.Press(PhysicalKey.Escape);
         await bed.Go("article");
         await bed.Shot("loading" + end);
+        await bed.Go("letter");
+        var letters = bed.Pace.Tables[1];
+        letters.Advance(5000, 1900);
+        letters.WaitUntil(DateTimeOffset.UtcNow.AddSeconds(20));
+        await bed.Until(() => bed.Place.Summary.Contains("goes on in"), "the pause");
+        await bed.Shot("waiting" + end);
     }, new HeldPace { Loads = false }, Themed(dark));
 
     [Theory, InlineData(false), InlineData(true)]

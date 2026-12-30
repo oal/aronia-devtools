@@ -77,6 +77,10 @@ public sealed class ContentPlace : IPlace, IEntries
         {
             if (!DrawerOpen) { OpenDrawer(); } else if (key == Key.Space) { CloseDrawer(); } else { _drawer.Pane?.Enter(); }
         };
+        // The host is asked for what the person looks at once the page rests, and a page that is still moving isn't looked at.
+        _rest.Tick += (_, _) => { _rest.Stop(); Prefer(); };
+        Grid.Scrolled += () => { if (Grid.ScrollY != _restedAt) { _restedAt = Grid.ScrollY; _rest.Stop(); } if (Table is not null) { _rest.Start(); } };
+        _second.Tick += (_, _) => Say();
         Grid.SortClicked += Sort;
         Grid.FacetClicked += (c, term) => Edit(c.Key, term);
         Grid.Followed += (c, row) => FollowCell(c, row);
@@ -266,6 +270,9 @@ public sealed class ContentPlace : IPlace, IEntries
         if (Table is not null && _changed is not null) { Table.Changed -= _changed; }
         (Table, _changed, _answer, _reading, _refreshing, _told) = (null, null, null, false, false, 0);
         _runner.Drop();
+        _rest.Stop();
+        _second.Stop();
+        _preferred = [];
         Grid.Clear();
         _over.IsVisible = false;
         if (_type is not null) { _drawer.Clear(); }
@@ -277,6 +284,20 @@ public sealed class ContentPlace : IPlace, IEntries
         if (table != Table) { return; }
         Ask(true);
         _frame.Update();
+    }
+
+    private readonly DispatcherTimer _rest = new() { Interval = TimeSpan.FromMilliseconds(100) }, _second = new() { Interval = TimeSpan.FromSeconds(1) };
+    private double _restedAt;
+    private int[] _preferred = [];
+
+    /// <summary>Asks for the fields of the entries on the screen before the others, when some aren't read.</summary>
+    private void Prefer()
+    {
+        if (Table is not { Loading.Complete: false } table || Grid.Table != table) { return; }
+        var rows = Grid.Unread();
+        // The rest of an earlier wish is still at the front.
+        if (rows.Length == 0 || rows.All(_preferred.Contains)) { return; }
+        table.Prefer(_preferred = rows);
     }
 
     private IReadOnlySet<string> HiddenColumns => _type is not null && _host.Columns.TryGetValue(_type.Key, out var setup) ? setup.Where(s => s.Hidden).Select(s => s.Key).ToHashSet() : new HashSet<string>();
@@ -297,7 +318,8 @@ public sealed class ContentPlace : IPlace, IEntries
         if (DrawerOpen && q.Keep) { Grid.Touched = true; }
         Grid.Show(q.Table, _type is not null ? _host.Columns.GetValueOrDefault(_type.Key) : null, answer, q.Keep);
         if (first) { Columns(); }
-        if (q.Table.Loading is { Complete: true, Truncated: false }) { _types.Count(q.Table.Type.Key, q.Table.Count); }
+        var loading = q.Table.Loading;
+        if (loading is { Complete: true, Truncated: false } || q.Table.Type.Count is null) { _types.Count(q.Table.Type.Key, q.Table.Count, !loading.Complete || loading.Truncated); }
         Empty();
         Say();
         if (DrawerOpen && Grid.SelectedEntry < 0) { _drawer.Clear(); }
@@ -312,10 +334,10 @@ public sealed class ContentPlace : IPlace, IEntries
         // The headers stay in sight, so the notice starts under them.
         _over.Margin = new(0, Grid.Head, 0, 0);
         var text = table.Loading.Complete ? null : "The entries are still being read.";
-        if (a.Query.Pending > 0) { text = $"{a.Query.Pending:N0} {(a.Query.Pending == 1 ? "entry is" : "entries are")} undecided until their fields are read."; }
+        if (a.Query.Pending > 0) { text = $"{a.Query.Pending:N0} {(a.Query.Pending == 1 ? "entry is" : "entries are")} undecided {(table.Loading.Complete ? "because their fields couldn't be read" : "until their fields are read")}."; }
         _over.Child = table.Count == 0
             ? new Notice(table.Loading.Complete ? $"There are no entries of type {table.Type.Key}" : "No entries yet", text)
-            : new Notice(a.Query.Pending > 0 ? "No match so far" : "No entry matches", text, Ui.Button("Clear the filters", () => Go(_type!.Key)));
+            : new Notice(a.Query.Pending > 0 && !table.Loading.Complete ? "No match so far" : "No entry matches", text, Ui.Button("Clear the filters", () => Go(_type!.Key)));
     }
 
     private void Failed(Exception e)
@@ -364,10 +386,12 @@ public sealed class ContentPlace : IPlace, IEntries
     {
         var error = _problem ?? _answer?.Query.Error;
         (_count.Text, _more.Text) = Counting(error);
-        (_more.Foreground, _count.Foreground) = (error is not null || Table?.Loading.Error is not null ? Ui.Bad : Ui.Ink2, Ui.Ink);
+        (_more.Foreground, _count.Foreground) = (error is not null || Table?.Loading is { Error: not null } or { Failed: > 0 } ? Ui.Bad : Ui.Ink2, Ui.Ink);
         _more.Margin = new(0, 0, 12, 0);
-        ToolTip.SetTip(_more, _more.Text);
         var loading = Table?.Loading;
+        ToolTip.SetTip(_more, _more.Text + (loading?.WaitingUntil is null ? "" : "\nReading pauses so that it doesn't use up the requests this host allows you."));
+        // The time that is left is the only thing here that changes by itself.
+        _second.IsEnabled = loading is { WaitingUntil: not null, Complete: false };
         var part = _reading || _refreshing ? 0.02 : loading is { Complete: false, Error: null } l ? Math.Max(0.02, Share(l)) : 0;
         _progress.Width = part * Math.Max(0, _work?.Bounds.Width ?? 0);
         _progress.IsVisible = part > 0;
@@ -376,14 +400,16 @@ public sealed class ContentPlace : IPlace, IEntries
     }
 
     // Listing is quick beside reading the fields, so it counts as a tenth.
-    private double Share(Loading l) => 0.1 * Math.Min(1, l.Listed / (double)Math.Max(1, Math.Max(l.Listed, _type?.Count ?? 0))) + 0.9 * l.Detailed / Math.Max(1, Math.Max(l.Listed, _type?.Count ?? 0));
+    private double Share(Loading l) => 0.1 * Math.Min(1, l.Listed / (double)Math.Max(1, Math.Max(l.Listed, _type?.Count ?? 0))) + 0.9 * (l.Detailed + l.Failed) / Math.Max(1, Math.Max(l.Listed, _type?.Count ?? 0));
 
     private (string, string) Counting(string? error)
     {
         if (_reading) { return ($"Reading {_type?.Key}", ""); }
         if (error is not null) { return ("", error + (_answer?.Query.Error is not null && _line.HasFocus && _problem is null ? ". The rows are from before" : "")); }
         if (Table is not { } table || _answer is not { } a) { return ("", ""); }
-        return (Counted(a, table), Remarks(a, table.Loading, _type?.Count, _refreshing));
+        var loading = table.Loading;
+        // Without a count from the host, nobody knows whether the list is whole until it has ended.
+        return (Counted(a, table) + (!loading.Complete && loading.Error is null && _type?.Count is null ? " so far" : ""), Remarks(a, loading, _type?.Count, _refreshing));
     }
 
     private static string Counted(Answer a, ITable t) => a.Query.Rows.Length == t.Count ? $"{t.Count:N0} {(t.Count == 1 ? "entry" : "entries")}" : $"{a.Query.Rows.Length:N0} of {t.Count:N0}";
@@ -395,15 +421,18 @@ public sealed class ContentPlace : IPlace, IEntries
         if (!l.Complete && l.Error is null)
         {
             if (l.Listed < (expected ?? 0)) { parts.Add($"still listing, {expected:N0} expected"); }
-            if (l.Detailed < l.Listed) { parts.Add($"still reading fields, {l.Detailed:N0} done"); }
+            if (l.WaitingUntil is { } until) { parts.Add($"{l.Detailed:N0} of {l.Listed:N0} read{Left(until - DateTimeOffset.UtcNow)}"); }
+            else if (l.Detailed + l.Failed < l.Listed) { parts.Add($"still reading fields, {l.Detailed:N0} done"); }
             if (parts.Count == 0) { parts.Add("still reading"); }
         }
         if (l.Error is not null) { parts.Add($"stopped after {l.Detailed:N0} with their fields: {l.Error.Message}"); }
+        if (l.Failed > 0) { parts.Add($"the fields of {l.Failed:N0} couldn't be read"); }
         if (a.Query.Pending > 0) { parts.Add($"{a.Query.Pending:N0} undecided"); }
         if (a.Query.Sort is { } s && a.Unread.Contains(true) && !l.Complete && a.Query.Rows.Any(r => s.State(r) == Cell.Pending)) { parts.Add($"the order by {s.Key} isn't final"); }
         if (l.Truncated) { parts.Add($"only the first {l.Listed:N0}{(expected > l.Listed ? $" of {expected:N0}" : "")} are read"); }
         if (refreshing) { parts.Add("refreshing"); }
         return parts.Count == 0 ? "" : ", " + string.Join(", ", parts);
+        static string Left(TimeSpan t) => t <= TimeSpan.Zero ? ", goes on now" : t.TotalSeconds > 90 ? $", goes on in {Math.Ceiling(t.TotalMinutes):N0} min" : $", goes on in {Math.Ceiling(t.TotalSeconds):N0} s";
     }
 
     // Columns and locale.
@@ -522,10 +551,12 @@ public sealed class ContentPlace : IPlace, IEntries
     {
         // A query by the title reads well, but the line has no way to write a comma or a quote in a value, and a title
         // can be shared. The ids are exact, and are used while they still fit in a line.
-        var field = from.Field.Split('.', '[')[0];
+        // A reference inside components or text isn't in its column as a title, and a system column may have the field's name.
+        var field = from.Field;
+        var column = !field.AsSpan().ContainsAny('.', '[') && field is not ("title" or "status" or "updatedAt" or "updatedBy" or "site" or "locales" or "url" or "id");
         var title = to.Title ?? Known(to.Id)?.Title;
         var byId = $"id:{string.Join(',', from.Entries.Select(e => e.Id))}";
-        Go($"{from.Type} {(title is null || title.AsSpan().ContainsAny(",\"") || from.Entries.Count <= 3 ? byId : $"{field}:{Suggest.Quoted(title)}")}");
+        Go($"{from.Type} {(!column || title is null || title.AsSpan().ContainsAny(",\"") || from.Entries.Count <= 3 ? byId : $"{field}:{Suggest.Quoted(title)}")}");
         Grid.Focus();
     }
 }

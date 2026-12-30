@@ -44,8 +44,14 @@ public sealed class TypeList : UserPanel
     public Tap? Row(string type) => _rows.TryGetValue(type, out var r) ? r.Row : null;
     public string? CountOf(string type) => _rows.TryGetValue(type, out var r) ? r.Count.Text : null;
 
-    /// <summary>A type that is read to the end is counted from its table, which is newer.</summary>
-    public void Count(string type, int count) { if (_rows.TryGetValue(type, out var r)) { r.Count.Text = count.ToString("N0"); } }
+    /// <summary>Many hosts can't say how many entries a type has, so an open table is counted, which is newer too.</summary>
+    /// <param name="more">There are at least this many, and maybe more.</param>
+    public void Count(string type, int count, bool more)
+    {
+        if (!_rows.TryGetValue(type, out var r)) { return; }
+        r.Count.Text = $"{count:N0}{(more ? "+" : "")}";
+        Avalonia.Automation.AutomationProperties.SetName(r.Row, $"{type}, {count:N0}{(more ? " or more" : "")} entries");
+    }
 
     public void Mark(string? type)
     {

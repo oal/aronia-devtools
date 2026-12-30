@@ -334,6 +334,16 @@ public sealed class GridSurface : Control
         InvalidateVisual();
     }
 
+    /// <summary>The entries on the screen that have cells which aren't read yet.</summary>
+    public int[] Unread()
+    {
+        var first = Math.Max(0, (int)(_y / RowSize));
+        var last = Math.Min(_rows.Length - 1, (int)((_y + Bounds.Height - Head) / RowSize));
+        var rows = new List<int>();
+        for (var v = first; v <= last; v++) { var row = _rows[v]; if (_lanes.Exists(l => l.Column.State(row) == Cell.Pending)) { rows.Add(row); } }
+        return [.. rows];
+    }
+
     private bool IsPicked(int view) => _picked?.Contains(_rows[view]) ?? (Selected >= 0 && view >= Math.Min(_anchor, Selected) && view <= Math.Max(_anchor, Selected));
     public int PickedCount => Selected < 0 ? 0 : _picked?.Count ?? Math.Abs(_anchor - Selected) + 1;
 
@@ -398,6 +408,7 @@ public sealed class GridSurface : Control
     {
         var lane = _lanes[index];
         var column = lane.Column;
+        var gone = Table!.Loading is { Complete: true } or { Error: not null };
         var (inner, right, status) = (lane.Width - 2 * Gap, column.Kind == ColumnKind.Number, column.Kind == ColumnKind.Status);
         using (c.PushClip(new Rect(x, Head, lane.Width, Math.Max(0, h - Head))))
         {
@@ -407,6 +418,8 @@ public sealed class GridSurface : Control
                 var state = column.State(row);
                 if (state == Cell.Pending)
                 {
+                    // Nothing more comes: the bar would promise a value.
+                    if (gone) { _cells.Label("not read", inner, 11, Mono).Draw(c, Ui.Ink3, new Point(left, y + 4)); continue; }
                     // Not read yet: a bar where the text will be. Its length varies a little, so that it doesn't look like a value.
                     var width = Math.Min(inner, 28 + row * 7 % 5 * 9);
                     c.FillRectangle(Ui.Sunken, new Rect(right ? x + lane.Width - Gap - width : left, y + 8, width, 6), 3);
@@ -684,7 +697,7 @@ public sealed class GridSurface : Control
     public string Describe()
     {
         if (SelectedEntry is not (>= 0 and var row) || SelectedColumn is not { } column) { return "No entry selected"; }
-        var value = column.State(row) switch { Cell.Pending => "not read yet", Cell.Null => "null", _ => column.Text(row) };
+        var value = column.State(row) switch { Cell.Pending => Table!.Loading.Complete ? "couldn't be read" : "not read yet", Cell.Null => "null", _ => column.Text(row) };
         return $"{Table!.Title(row)}, row {Selected + 1} of {_rows.Length}, {column.Key}: {value}";
     }
 

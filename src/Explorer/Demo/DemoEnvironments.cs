@@ -17,11 +17,14 @@ public class Pace
     {
         var total = table.Total;
         var (list, read) = (Math.Max(500, total / 8), Math.Max(slow ? 40 : 400, total / (slow ? 200 : 40)));
-        while (!table.Loading.Complete)
+        // As a host that limits requests does: so many entries, then a pause.
+        var (burst, pause) = (table.Type.Key == "letter" ? 1900 : int.MaxValue, TimeSpan.FromSeconds(20));
+        for (var since = 0; !table.Loading.Complete; since += read)
         {
+            if (since >= burst) { table.WaitUntil(DateTimeOffset.UtcNow + pause); await Task.Delay(pause, ct); table.WaitUntil(null); since = 0; }
             await Task.Delay(100, ct);
             var listed = Math.Min(total, table.Count + list);
-            table.Advance(listed, Math.Min(listed, table.Loading.Detailed + read));
+            table.Advance(listed, Math.Min(listed, table.Tried + read));
         }
     }
 }
@@ -33,8 +36,9 @@ public sealed class NoPace : Pace
     public override Task Load(DemoTable table, bool slow, CancellationToken ct) { table.Advance(table.Total, table.Total); return Task.CompletedTask; }
 }
 
+/// <param name="uncounted">Whether the hosts leave out how many entries a type has, as real ones do.</param>
 /// <summary>Made-up environments for <c>--demo</c> and the checks: one of each kind a person can meet. Nothing here uses the network.</summary>
-public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000) : IEnvironments
+public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, bool uncounted = true) : IEnvironments
 {
     public static readonly Uri Local = new("http://localhost:5180/"), Staging = new("https://staging.example.com/"), Production = new("https://admin.example.com/"),
         Partner = new("https://admin.example.org/"), Archive = new("https://old.example.net/"), Guarded = new("https://internal.example.com/");
@@ -62,13 +66,13 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000) 
         if (environment.Url == Guarded) { throw new ExplorerException(Failure.Refused, "Your account may not use the Authoring API.", "Ask an administrator of this host for the role Developer."); }
         if (environment.Url == Local || environment.Url == Staging || environment.Url == Production || environment.Url == Partner)
         {
-            return new DemoWorkspace(environment, environment.Url == Local ? "development" : environment.Url == Production ? "production" : "staging", Content, _pace);
+            return new DemoWorkspace(environment, environment.Url == Local ? "development" : environment.Url == Production ? "production" : "staging", Content, _pace, uncounted);
         }
         throw new ExplorerException(Failure.Unreachable, $"No answer from {environment.Url.Host}.", "Is the host running, and are you on the right network?");
     }
 }
 
-public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoContent content, Pace pace) : IWorkspace
+public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoContent content, Pace pace, bool uncounted) : IWorkspace
 {
     /// <summary>The staging host has more articles than are read, as a large site may.</summary>
     private const int Limit = 20_000;
@@ -82,7 +86,7 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public string HostVersion => "0.1.0";
     public string Actor => "Ines Moe";
     public IReadOnlyList<string> Locales => ["en", "nb"];
-    public IReadOnlyList<TypeInfo> Types { get; } = [.. content.Types.Select(t => t.Info)];
+    public IReadOnlyList<TypeInfo> Types { get; } = [.. content.Types.Select(t => uncounted ? t.Info with { Count = null } : t.Info)];
     public (int Requests, double LastMilliseconds) Traffic => (_requests, _last);
     public bool Closed => _closed.IsCancellationRequested;
 
@@ -101,7 +105,7 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
         lock (_tables)
         {
             if (_tables.TryGetValue((type, locale), out var open)) { return open; }
-            var table = _tables[(type, locale)] = new DemoTable(content[type], locale, kind == "staging" ? Limit : int.MaxValue);
+            var table = _tables[(type, locale)] = new DemoTable(content[type], Types.First(t => t.Key == type), locale, kind == "staging" ? Limit : int.MaxValue);
             table.Advance(Math.Min(table.Total, 200), 0);
             _ = pace.Load(table, kind == "staging", _closed.Token);
             return table;
@@ -115,17 +119,23 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public void Dispose() => _closed.Cancel();
 }
 
-/// <summary>A type's entries, of which the first ones are listed and the first of those have their fields.</summary>
+/// <summary>A type's entries, of which the first ones are listed. Their fields come from the top, after those of the preferred rows.</summary>
 public sealed class DemoTable : ITable
 {
     private readonly DemoType _type;
     private readonly bool _truncated;
-    private volatile int _listed, _detailed;
-    private volatile ExplorerException? _error;
+    private readonly Lock _lock = new();
+    private readonly bool[] _tried, _read;
+    private volatile int _listed;
+    private int _done, _failed, _next;
+    private IReadOnlyList<int> _preferred = [];
+    private DateTimeOffset? _waiting;
+    private ExplorerException? _error;
 
-    public DemoTable(DemoType type, string? locale, int limit)
+    public DemoTable(DemoType type, TypeInfo info, string? locale, int limit)
     {
-        (_type, Locale, Type, Total, _truncated) = (type, locale, type.Info, Math.Min(limit, type.Count), type.Count > limit);
+        (_type, Locale, Type, Total, _truncated) = (type, locale, info, Math.Min(limit, type.Count), type.Count > limit);
+        (_tried, _read) = (new bool[Total], new bool[Total]);
         // The title and status first, then the fields, then the rest, as the contract says.
         Columns = [.. type.Fields.Take(2).Concat(type.Fields.Skip(2).Where(f => !f.Listed)).Concat(type.Fields.Skip(2).Where(f => f.Listed)).Select(f => new DemoColumn(this, f))];
     }
@@ -135,11 +145,34 @@ public sealed class DemoTable : ITable
     public string? Locale { get; }
     public IReadOnlyList<Column> Columns { get; }
     public int Count => _listed;
-    public Loading Loading => new(_listed, _detailed, _listed == Total && _detailed == Total, _truncated, _error);
+    /// <summary>Entries that were asked for, whether their fields could be read or not.</summary>
+    public int Tried { get { lock (_lock) { return _done; } } }
+    public IReadOnlyList<int> Preferred { get { lock (_lock) { return _preferred; } } }
+    public Loading Loading { get { lock (_lock) { return new(_listed, _done - _failed, _listed == Total && _done == Total, _truncated, _error) { Failed = _failed, WaitingUntil = _waiting }; } } }
     public event Action? Changed;
 
-    public void Advance(int listed, int detailed) { (_listed, _detailed) = (listed, detailed); Changed?.Invoke(); }
-    public void Fail(ExplorerException error) { _error = error; Changed?.Invoke(); }
+    /// <param name="tried">How many entries have been asked for their fields in all.</param>
+    public void Advance(int listed, int tried)
+    {
+        lock (_lock)
+        {
+            _listed = listed;
+            foreach (var row in _preferred) { if (_done < tried && row < listed) { Read(row); } }
+            while (_done < tried && _next < listed) { Read(_next++); }
+        }
+        Changed?.Invoke();
+        void Read(int row)
+        {
+            if (_tried[row]) { return; }
+            _tried[row] = true;
+            _done++;
+            if (_type.Unreadable(row)) { _failed++; } else { _read[row] = true; }
+        }
+    }
+
+    public void Fail(ExplorerException error) { lock (_lock) { _error = error; } Changed?.Invoke(); }
+    public void WaitUntil(DateTimeOffset? until) { lock (_lock) { _waiting = until; } Changed?.Invoke(); }
+    public void Prefer(IReadOnlyList<int> rows) { lock (_lock) { _preferred = rows; } }
 
     public Guid Id(int row) => _type.Id(row);
     public string Title(int row) => _type.Title(row);
@@ -148,7 +181,7 @@ public sealed class DemoTable : ITable
 
     private sealed class DemoColumn(DemoTable table, Values values) : Column(values.Key, values.Kind)
     {
-        private bool Read(int row) => values.Listed || row < table._detailed;
+        private bool Read(int row) => values.Listed || table._read[row];
         public override Cell State(int row) => !Read(row) ? Cell.Pending : values.Has(row) ? Cell.Value : Cell.Null;
         public override string? Text(int row) => Read(row) ? values.Line(row) : null;
         public override double Number(int row) => Read(row) ? values.Number(row) : double.NaN;
