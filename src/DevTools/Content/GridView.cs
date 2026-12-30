@@ -12,15 +12,26 @@ using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools;
 
+/// <summary>What a list of records knows of its cells that a type's column doesn't: each one's tone, and whether it leads somewhere.</summary>
+public interface IRecordCells
+{
+    Tone Tone(int row);
+    bool Leads(int row);
+    /// <summary>A width that fits the values of the first page.</summary>
+    double Usual { get; }
+}
+
 /// <summary>The grid with its scroll bars.</summary>
 public sealed class GridView : Panel
 {
     private readonly ScrollBar _v = new() { Orientation = Orientation.Vertical, AllowAutoHide = false }, _h = new() { Orientation = Orientation.Horizontal, AllowAutoHide = false };
     private bool _syncing;
-    public GridSurface Surface { get; } = new();
+    public GridSurface Surface { get; }
 
-    public GridView()
+    /// <param name="records">A list of records: no facets, no row selected until a person chooses one, and every cell marks what matches.</param>
+    public GridView(bool records = false)
     {
+        Surface = new(records);
         ClipToBounds = true;
         Children.AddRange([Surface, _v, _h]);
         _v.ValueChanged += (_, e) => { if (!_syncing) { Surface.ScrollTo(Surface.ScrollX, e.NewValue); } };
@@ -71,6 +82,7 @@ public sealed class GridSurface : Control
     private static readonly Typeface Mono = new(Ui.Mono), MonoMedium = new(Ui.Mono, FontStyle.Normal, FontWeight.Medium);
     private static readonly Pen RowPen = new(Ui.Row), LinePen = new(Ui.Line), StrongPen = new(Ui.LineStrong), FocusPen = new(Ui.Accent, 2), RestPen = new(Ui.Ink3, 1), ArrowPen = new(Ui.Accent, 1.4), DropPen = new(Ui.Accent, 2);
     private static readonly Dictionary<string, Pen> DotPens = new[] { "published", "changed", "draft", "scheduled" }.ToDictionary(s => s, s => new Pen(Ui.Status(s), 1.4));
+    private static readonly Pen[] TonePens = [.. Enum.GetValues<Tone>().Select(t => new Pen(Ui.Of(t), 1.4))];
 
     private readonly CellCache _cells = new();
     private readonly Stopwatch _watch = new();
@@ -97,7 +109,7 @@ public sealed class GridSurface : Control
     public double ScrollX => _x;
     public double ScrollY => _y;
     public double RowHeight => RowSize;
-    public double Head => HeaderSize + FacetSize;
+    public double Head { get; }
     public double MaxY => Math.Max(0, _rows.Length * RowSize - (Bounds.Height - Head) + End);
     public double MaxX => _lanes.Count == 0 ? 0 : Math.Max(0, _lanes[^1].X + _lanes[^1].Width + End - Bounds.Width);
     public int Count => _rows.Length;
@@ -121,8 +133,11 @@ public sealed class GridSurface : Control
     public event Action? ColumnsChanged;
     public event Action<string, string>? Copied;
 
-    public GridSurface()
+    private readonly bool _records;
+
+    public GridSurface(bool records = false)
     {
+        (_records, Head) = (records, HeaderSize + (records ? 0 : FacetSize));
         Focusable = true;
         ClipToBounds = true;
         AutomationProperties.SetName(this, "Entries");
@@ -162,7 +177,7 @@ public sealed class GridSurface : Control
         else
         {
             (_rows, _picked, _y, Touched) = (answer.Query.Rows, null, 0, false);
-            Selected = _anchor = _rows.Length == 0 ? -1 : 0;
+            Selected = _anchor = _rows.Length == 0 || _records ? -1 : 0;
         }
         ScrollTo(_x, _y);
         if (before != SelectedEntry || !keep) { SelectionChanged?.Invoke(); }
@@ -185,7 +200,8 @@ public sealed class GridSurface : Control
         var anchor = _anchor >= 0 && _anchor < _rows.Length ? _rows[_anchor] : -1;
         _rows = rows;
         int Find(int entry, int near) => entry < 0 ? -1 : Array.IndexOf(rows, entry) is >= 0 and var at ? at : Math.Min(near, rows.Length - 1);
-        Selected = selected < 0 ? rows.Length > 0 ? 0 : -1 : Find(selected, Selected);
+        int Chosen() => _records && Array.IndexOf(rows, selected) < 0 ? -1 : Find(selected, Selected);
+        Selected = selected < 0 ? rows.Length > 0 && !_records ? 0 : -1 : Chosen();
         _anchor = anchor < 0 ? Selected : Find(anchor, Selected);
         if (_picked is not null && (Math.Abs(_anchor - Selected) + 1 == _picked.Count || _picked.Count < 2)) { _picked = null; }
         if (held >= 0 && _y > 0 | seen) { _y = Math.Max(0, Find(held, hold) * RowSize - offset); }
@@ -217,7 +233,7 @@ public sealed class GridSurface : Control
         foreach (var (index, s) in order)
         {
             var column = table.Columns[index];
-            var width = s is { Width: > 0 } ? Math.Max(48, s.Width) : UsualWidth(column, index == 0);
+            var width = s is { Width: > 0 } ? Math.Max(48, s.Width) : (column as IRecordCells)?.Usual ?? UsualWidth(column, index == 0);
             if (s is { Hidden: true }) { _hidden.Add(s); continue; }
             var lane = new Lane(column, index, width);
             if (facets.TryGetValue(index, out var f)) { (lane.Facet, lane.Unread) = f; }
@@ -355,6 +371,9 @@ public sealed class GridSurface : Control
         return [.. rows];
     }
 
+    /// <summary>Leaves every row unselected, as a list of records starts.</summary>
+    public void Unselect() { (Selected, _anchor, _picked) = (-1, -1, null); Announce(); InvalidateVisual(); }
+
     private bool IsPicked(int view) => _picked?.Contains(_rows[view]) ?? (Selected >= 0 && view >= Math.Min(_anchor, Selected) && view <= Math.Max(_anchor, Selected));
     public int PickedCount => Selected < 0 ? 0 : _picked?.Count ?? Math.Abs(_anchor - Selected) + 1;
 
@@ -420,6 +439,7 @@ public sealed class GridSurface : Control
     {
         var lane = _lanes[index];
         var column = lane.Column;
+        var cells = column as IRecordCells;
         var gone = Table!.Loading is { Complete: true } or { Error: not null };
         var (inner, right, status) = (lane.Width - 2 * Gap, column.Kind == ColumnKind.Number, column.Kind == ColumnKind.Status);
         using (c.PushClip(new Rect(x, Head, lane.Width, Math.Max(0, h - Head))))
@@ -439,8 +459,8 @@ public sealed class GridSurface : Control
                 }
                 if (status) { left += 15; }
                 var text = _cells.Get(column, row, lane.Index, state, inner - (left - x - Gap), Mono);
-                if (state == Cell.Value && status && DotPens.TryGetValue(text.Source ?? "", out var pen)) { c.DrawEllipse(text.Source == "draft" ? null : pen.Brush, pen, new Point(x + Gap + 4, y + RowSize / 2), 3, 3); }
-                IBrush ink = state == Cell.Null ? Ui.Ink3 : column.Kind switch
+                if (state == Cell.Value && status && (cells is not null ? TonePens[(int)cells.Tone(row)] : DotPens.GetValueOrDefault(text.Source ?? "")) is { } pen) { c.DrawEllipse(text.Source == "draft" || cells?.Tone(row) == Tone.Quiet ? null : pen.Brush, pen, new Point(x + Gap + 4, y + RowSize / 2), 3, 3); }
+                IBrush ink = state == Cell.Null ? Ui.Ink3 : cells is not null ? Ui.Of(cells.Tone(row), cells.Leads(row), index == 0) : column.Kind switch
                 {
                     ColumnKind.Status => DotPens.TryGetValue(text.Source ?? "", out var p) ? p.Brush! : Ui.Ink2,
                     ColumnKind.Ref or ColumnKind.Refs => Ui.Accent,
@@ -450,7 +470,7 @@ public sealed class GridSurface : Control
                 };
                 if (right) { left = x + lane.Width - Gap - text.Text.Width; }
                 var top = y + Math.Round((RowSize - text.Text.Height) / 2);
-                if (lane.Index == 0 && Highlight.Count > 0 && text.Source is not null) { Marks(c, text, left, top); }
+                if ((lane.Index == 0 || _records) && Highlight.Count > 0 && text.Source is not null) { Marks(c, text, left, top); }
                 text.Text.Draw(c, ink, new Point(left, top));
             }
             if (SelectedLane == index && Selected >= first && Selected <= last)
@@ -669,7 +689,7 @@ public sealed class GridSurface : Control
             case Key.Left: Select(Selected, SelectedLane - 1, shift); break;
             case Key.Right: Select(Selected, SelectedLane + 1, shift); break;
             case Key.A when command: Select(0); Select(_rows.Length - 1, null, true); break;
-            case Key.Enter or Key.Space when plain: if (Selected >= 0) { Opened?.Invoke(e.Key); } break;
+            case Key.Enter or Key.Space when plain: if (Selected >= 0 || _records) { Opened?.Invoke(e.Key); } break;
             case Key.C when command: Copy(); break;
             default: e.Handled = false; break;
         }
@@ -708,7 +728,7 @@ public sealed class GridSurface : Control
 
     public string Describe()
     {
-        if (SelectedEntry is not (>= 0 and var row) || SelectedColumn is not { } column) { return "No entry selected"; }
+        if (SelectedEntry is not (>= 0 and var row) || SelectedColumn is not { } column) { return _records ? "Nothing selected" : "No entry selected"; }
         var value = column.State(row) switch { Cell.Pending => Table!.Loading.Complete ? "couldn't be read" : "not read yet", Cell.Null => "null", _ => column.Text(row) };
         return $"{Table!.Title(row)}, row {Selected + 1} of {_rows.Length}, {column.Key}: {value}";
     }

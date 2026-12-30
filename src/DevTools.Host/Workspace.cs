@@ -18,11 +18,13 @@ public sealed class Workspace : IWorkspace
     private readonly Dictionary<string, string[]> _enums = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string? Locale), EntryTable> _tables = [];
     private readonly object _tableLock = new();
+    private readonly IReadOnlyList<Listing> _listings;
+    private readonly Dictionary<string, string> _siteNames;
     private int _selectSupport;
     private int _disposed;
 
     private Workspace(EnvironmentRef environment, HostSession session, MetaInfo meta, List<SchemaTypeInfo> schema,
-        Dictionary<string, string[]> enums, IReadOnlyList<string> locales)
+        Dictionary<string, string[]> enums, IReadOnlyList<string> locales, Dictionary<string, string> siteNames)
     {
         Environment = environment;
         _session = session;
@@ -35,9 +37,19 @@ public sealed class Workspace : IWorkspace
             _schemaTypes[type.Key] = type;
         }
         Locales = locales;
+        _siteNames = siteNames;
+        SiteIds = [.. siteNames.Keys];
         Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null,
             [.. t.Fields.Select(f => new FieldInfo(f.Key, f.Kind, f.Localized, f.Required))]))];
+        _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
     }
+
+    /// <summary>A site's display name, or its id when the host gives no name.</summary>
+    /// <summary>The sites this host serves, in its own order.</summary>
+    internal List<string> SiteIds { get; }
+
+    internal string SiteName(string id) =>
+        _siteNames.TryGetValue(id, out var label) && label.Length > 0 ? label : id;
 
     internal HostSession Session => _session;
 
@@ -80,7 +92,8 @@ public sealed class Workspace : IWorkspace
         var sitesTask = ReadAsync(session, "api/authoring/v1/sites", ParseSites, ct);
         await Task.WhenAll(metaTask, schemaTask, sitesTask).ConfigureAwait(false);
         var (enums, types) = await schemaTask.ConfigureAwait(false);
-        return new Workspace(environment, session, await metaTask.ConfigureAwait(false), types, enums, await sitesTask.ConfigureAwait(false));
+        var (locales, siteNames) = await sitesTask.ConfigureAwait(false);
+        return new Workspace(environment, session, await metaTask.ConfigureAwait(false), types, enums, locales, siteNames);
     }
 
     private static async Task<T> ReadAsync<T>(HostSession session, string path, Func<JsonElement, T> parse, CancellationToken ct, bool meta = false)
@@ -119,7 +132,24 @@ public sealed class Workspace : IWorkspace
         var name = JsonValues.String(actor, "name") ?? JsonValues.String(actor, "id") ?? "";
         var client = JsonValues.String(actor, "client");
         var label = client is { Length: > 0 } ? $"{name} ({client})" : name;
-        return new MetaInfo(version, environment, label);
+        return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"));
+    }
+
+    private static IReadOnlyList<string>? StringList(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var array) || array.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+        var list = new List<string>();
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } text)
+            {
+                list.Add(text);
+            }
+        }
+        return list;
     }
 
     private static (Dictionary<string, string[]> Enums, List<SchemaTypeInfo> Types) ParseSchema(JsonElement root)
@@ -183,14 +213,19 @@ public sealed class Workspace : IWorkspace
         return (enums, types);
     }
 
-    private static IReadOnlyList<string> ParseSites(JsonElement root)
+    private static (IReadOnlyList<string> Locales, Dictionary<string, string> SiteNames) ParseSites(JsonElement root)
     {
         var locales = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var siteNames = new Dictionary<string, string>(StringComparer.Ordinal);
         if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
         {
             foreach (var site in items.EnumerateArray())
             {
+                if (site.ValueKind == JsonValueKind.Object && JsonValues.String(site, "id") is { Length: > 0 } siteId)
+                {
+                    siteNames[siteId] = JsonValues.String(site, "label") ?? "";
+                }
                 if (!site.TryGetProperty("locales", out var list) || list.ValueKind != JsonValueKind.Array)
                 {
                     continue;
@@ -204,7 +239,7 @@ public sealed class Workspace : IWorkspace
                 }
             }
         }
-        return locales;
+        return (locales, siteNames);
     }
 
     public async Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct)
@@ -456,6 +491,29 @@ public sealed class Workspace : IWorkspace
             }
         }
         return [.. groups.Select(g => new Incoming(g.Type, g.Field, entries[g]))];
+    }
+
+    public IReadOnlyList<Listing> Listings => _listings;
+
+    public Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ct.ThrowIfCancellationRequested();
+        return Places.ListAsync(this, listing, after, ct);
+    }
+
+    public Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ct.ThrowIfCancellationRequested();
+        return Places.RecordAsync(this, listing, id, ct);
+    }
+
+    public Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ct.ThrowIfCancellationRequested();
+        return Places.MoreAsync(this, listing, id, section, after, ct);
     }
 
     public async Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct)

@@ -13,6 +13,24 @@ public sealed class ColumnSetup
     public bool Hidden { get; set; }
 }
 
+/// <summary>Where a place's drawer is, and whether it is open.</summary>
+public interface IDrawerState
+{
+    bool Open { get; set; }
+    bool Right { get; set; }
+    double Height { get; set; }
+    double Width { get; set; }
+}
+
+/// <summary>The drawer of the lists of records. It starts open, because it tells of the whole list until a record is chosen.</summary>
+public sealed class RecordDrawerState : IDrawerState
+{
+    public bool Open { get; set; } = true;
+    public bool Right { get; set; } = true;
+    public double Height { get; set; } = 380;
+    public double Width { get; set; } = 620;
+}
+
 /// <summary>What is remembered of one host.</summary>
 public sealed class HostSettings
 {
@@ -21,7 +39,7 @@ public sealed class HostSettings
 }
 
 /// <summary>What the app remembers between two starts. A file that is missing or can't be read gives the defaults.</summary>
-public sealed class Settings
+public sealed class Settings : IDrawerState
 {
     public const int MostRecent = 50;
     public double Width { get; set; } = 1440;
@@ -34,6 +52,12 @@ public sealed class Settings
     public bool DrawerRight { get; set; }
     public double DrawerHeight { get; set; } = 320;
     public double DrawerWidth { get; set; } = 460;
+    /// <summary>The drawer beside changesets, jobs and the other lists. The entry's own is the four above.</summary>
+    public RecordDrawerState Records { get; set; } = new();
+    bool IDrawerState.Open { get => Drawer; set => Drawer = value; }
+    bool IDrawerState.Right { get => DrawerRight; set => DrawerRight = value; }
+    double IDrawerState.Height { get => DrawerHeight; set => DrawerHeight = value; }
+    double IDrawerState.Width { get => DrawerWidth; set => DrawerWidth = value; }
     public ThemeChoice Theme { get; set; }
     public string? Environment { get; set; }
     public Dictionary<string, HostSettings> Hosts { get; set; } = [];
@@ -63,6 +87,8 @@ public sealed class Settings
         static double Sane(double v, double low, double high, double otherwise) => double.IsFinite(v) && v >= low && v <= high ? v : otherwise;
         (Width, Height) = (Sane(Width, 400, 16_000, 1440), Sane(Height, 300, 16_000, 900));
         (DrawerHeight, DrawerWidth) = (Sane(DrawerHeight, 120, 8_000, 320), Sane(DrawerWidth, 280, 8_000, 460));
+        Records ??= new();
+        (Records.Height, Records.Width) = (Sane(Records.Height, 120, 8_000, 380), Sane(Records.Width, 280, 8_000, 620));
         if (!Enum.IsDefined(Theme)) { Theme = ThemeChoice.System; }
         Hosts ??= [];
         foreach (var key in Hosts.Keys.ToList())

@@ -56,6 +56,91 @@ public class Shots
         await bed.Shot("unreadable" + end);
     }, settings: Themed(dark), size: (width, height));
 
+    [Theory]
+    [InlineData(1440, 900, false), InlineData(1440, 900, true), InlineData(1024, 700, false), InlineData(1024, 700, true), InlineData(760, 480, false)]
+    public Task TheLists(int width, int height, bool dark) => TestApp.Run(async bed =>
+    {
+        var end = $"-{width}{(dark ? "-dark" : "")}";
+        async Task Detail(int row) { bed.List.Grid.Focus(); bed.List.Grid.Select(row); await bed.Record(); }
+        await bed.Ready();
+        await bed.Open("Changesets");
+        await bed.Shot("list-changesets" + end);
+        await Detail(0);
+        await bed.Shot("list-changeset" + end);
+        await bed.Press(PhysicalKey.F8);
+        await bed.Shot("list-conflict" + end);
+        bed.Sheet.ScrollTo(bed.Sheet.Blocks.Last(b => b.Marked));
+        bed.Sheet.ScrollBy(-260);
+        await bed.Shot("list-locales" + end);
+        bed.Sheet.ScrollTo(0);
+        await bed.Press(PhysicalKey.F8);
+        await bed.Press(PhysicalKey.D, Bed.Ctrl | Bed.Shift);
+        await bed.Shot("list-below" + end);
+        await bed.Press(PhysicalKey.D, Bed.Ctrl | Bed.Shift);
+        await bed.Press(PhysicalKey.Digit2, Bed.Ctrl);
+        await bed.Shot("list-json" + end);
+        await bed.Press(PhysicalKey.Digit1, Bed.Ctrl);
+        await bed.Press(PhysicalKey.L, Bed.Ctrl);
+        await bed.Type("harbour");
+        await bed.Shot("list-filter" + end);
+        await bed.Open("Schema");
+        await bed.Shot("list-schema" + end);
+        bed.Sheet.ScrollTo(300);
+        await bed.Shot("list-plan" + end);
+        await Detail(3);
+        await bed.Shot("list-type" + end);
+        await bed.Open("Jobs");
+        await bed.Shot("list-jobs" + end);
+        bed.List.Drawer.Follow(new RecordTarget("jobs", "run:b1"), null);
+        await bed.Until(() => bed.List.Drawer.Pane is { Detail.Id: "b1" }, "the run");
+        await bed.Shot("list-run" + end);
+        await Detail(6);
+        await bed.Shot("list-job" + end);
+        await bed.Open("Handlers");
+        await bed.Shot("list-handlers" + end);
+        await Detail(2);
+        await bed.Shot("list-handler" + end);
+        bed.Sheet.ScrollTo(1e9);
+        await bed.Shot("list-handler-end" + end);
+        await Detail(4);
+        bed.Sheet.ScrollTo(1e9);
+        await bed.Shot("list-section-failed" + end);
+        await bed.Open("Webhooks");
+        await Detail(1);
+        await bed.Press(PhysicalKey.Enter);
+        await bed.Press(PhysicalKey.Space);
+        await bed.Shot("list-webhook" + end);
+        await bed.Press(PhysicalKey.Enter);
+        await bed.Until(() => bed.List.Drawer is { At: 1, Pane.Detail: not null }, "the job");
+        await bed.Shot("list-trail" + end);
+        await bed.Open("Redirects");
+        await bed.Shot("list-redirects" + end);
+        await bed.Press(PhysicalKey.F1);
+        await bed.Shot("list-shortcuts" + end);
+        await bed.Press(PhysicalKey.Escape);
+        await bed.Open("Changesets");
+        bed.Window.Run("Clear the filter");
+        await Detail(0);
+        await bed.Press(PhysicalKey.F8);
+        await bed.Press(PhysicalKey.Enter);
+        await bed.Until(() => bed.Window.Place == bed.Place && bed.Drawer.Pane?.Detail is not null, "the entry");
+        await bed.Shot("list-visit" + end);
+    }, settings: Themed(dark), environment: width == 1440 ? DemoEnvironments.Local : DemoEnvironments.Production, size: (width, height));
+
+    [Fact]
+    public Task ListsThatFail() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        await bed.Open("Jobs");
+        await bed.Shot("list-refused-1440");
+        await bed.Open("Webhooks");
+        await bed.Shot("list-empty-1440");
+        await bed.Open("Changesets");
+        await bed.Press(PhysicalKey.L, Bed.Ctrl);
+        await bed.Type("cs-1100");
+        await bed.Shot("list-no-match-1440");
+    }, settings: Themed(false), environment: DemoEnvironments.Staging);
+
     [Theory, InlineData(false), InlineData(true)]
     public Task Loading(bool dark) => TestApp.Run(async bed =>
     {

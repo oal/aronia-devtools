@@ -31,7 +31,8 @@ public static class Theme
             Children =
             {
                 new Border { [!Border.BackgroundProperty] = new TemplateBinding(TemplatedControl.BackgroundProperty) },
-                new VisualLayerManager { Child = Content(scope) },
+                // The window finds it by this name, and has nowhere to put a tip or a menu without it when the platform has no windows for them.
+                new VisualLayerManager { Name = "PART_VisualLayerManager", Child = Content(scope) }.RegisterInNameScope(scope),
             },
         }, new Setter(TemplatedControl.FontFamilyProperty, Ui.Sans), new Setter(TemplatedControl.FontSizeProperty, 13.0), new Setter(TemplatedControl.ForegroundProperty, Ui.Ink));
         Add<PopupRoot>((_, scope) => new VisualLayerManager { Child = Content(scope) }, new Setter(TemplatedControl.FontFamilyProperty, Ui.Sans), new Setter(TopLevel.BackgroundProperty, Brushes.Transparent));

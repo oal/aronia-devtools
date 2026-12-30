@@ -2,7 +2,9 @@ using Aronia.DevTools.Core;
 using Aronia.DevTools.Demo;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.VisualTree;
 using Xunit;
 
 namespace Aronia.DevTools.Checks;
@@ -29,6 +31,46 @@ public class DrawerChecks
         Assert.True(bed.Grid.IsFocused);
         await bed.Press(PhysicalKey.Escape);
         Assert.False(bed.Place.DrawerOpen);
+    });
+
+    /// <summary>Both panes make their rows again while the pointer rests on one with a tip.</summary>
+    [Theory, InlineData("plantRecord"), InlineData("Changesets")]
+    public Task A_tip_shows_and_goes_with_its_control(string where) => TestApp.Run(async bed =>
+    {
+        var content = where == "plantRecord";
+        await bed.Ready();
+        if (content) { await bed.Go(where + " "); await bed.Press(PhysicalKey.Space); } else { await bed.Open(where); await bed.Press(PhysicalKey.ArrowDown); }
+        IEnumerable<Control> Rows() => content ? bed.Drawer.Pane!.Rows : bed.Sheet.Shown;
+        Task Shown() => content ? Read(bed) : bed.Record();
+        string? Tip() => bed.Window.GetVisualDescendants().OfType<ToolTip>().SingleOrDefault()?.Content as string;
+        Control Tipped() => Rows().SelectMany(r => r.GetVisualDescendants()).OfType<TextBlock>().First(t => ToolTip.GetTip(t) is not null);
+        await Shown();
+        Tipped().BringIntoView();
+        await bed.Settle();
+
+        // It waits to show, and its control goes.
+        var first = Tipped();
+        await bed.Hover(first);
+        Assert.True(first.IsPointerOver);
+        Assert.Null(Tip());
+        await bed.Press(PhysicalKey.ArrowDown);
+        await Shown();
+        Assert.False(first.IsAttachedToVisualTree());
+        await bed.Rest(ToolTip.GetShowDelay(first) + 200);
+        Assert.False(ToolTip.GetIsOpen(first));
+
+        // It shows, and its control goes.
+        Tipped().BringIntoView();
+        await bed.Settle();
+        var second = Tipped();
+        bed.Window.MouseMove(new(700, 10));
+        await bed.Hover(second);
+        await bed.Until(() => Tip() is not null, "the tip");
+        Assert.Equal(ToolTip.GetTip(second), Tip());
+        await bed.Press(PhysicalKey.ArrowDown);
+        await Shown();
+        Assert.False(second.IsAttachedToVisualTree());
+        Assert.NotEqual(ToolTip.GetTip(second), Tip() ?? "");
     });
 
     [Fact]

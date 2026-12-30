@@ -56,6 +56,17 @@ public interface IWorkspace : IDisposable
     Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct);
     Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct);
 
+    /// <summary>What the host has besides content, in the order to show it: changesets, the schema, jobs and so on. Only what this host and this person can read.</summary>
+    IReadOnlyList<Listing> Listings => [];
+
+    /// <summary>A page of a listing, from the start or from <see cref="RecordList.Next"/>.</summary>
+    Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct) => throw new DevToolsException(Failure.NotFound, $"There is no listing '{listing}'.");
+
+    Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct) => throw new DevToolsException(Failure.NotFound, $"There is no listing '{listing}'.");
+
+    /// <summary>The next page of a section, from its <see cref="Section.Next"/>. It has the same <see cref="Section.Key"/> and only the new rows.</summary>
+    Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct) => throw new DevToolsException(Failure.NotFound, $"There is no listing '{listing}'.");
+
     /// <summary>How long the latest answers from the host took, and how many there were, for the status line.</summary>
     (int Requests, double LastMilliseconds) Traffic { get; }
 }
@@ -155,3 +166,63 @@ public sealed record HistoryItem(string? Version, DateTimeOffset At, string? By,
 public sealed record QueryResult(int[] Rows, IReadOnlyList<string> Words, Column? Sort, bool Descending, string? Error, int Pending, double Milliseconds);
 public sealed record Bucket(string Label, int Count, string? Term);
 public sealed record Facet(IReadOnlyList<Bucket> Buckets, bool Histogram);
+
+// Everything but content has one shape: a list of records, and a record's detail made of facts and sections. The host side says what they hold and
+// the UI draws them, so another listing needs no screen of its own.
+
+/// <summary>A list the host has. <see cref="Key"/> is the CLI's word for it (<c>changesets</c>, <c>jobs</c>).</summary>
+public sealed record Listing(string Key, string Label, string Description);
+
+/// <summary>
+/// One page of records. <see cref="Next"/> is null on the last page. <see cref="About"/> is what there is to say of the whole, shown while no record is
+/// chosen (the schema's state and plan, whether the scheduler runs). Null on later pages.
+/// </summary>
+public sealed record RecordList(IReadOnlyList<RecordColumn> Columns, IReadOnlyList<Record> Records, string? Next, RecordDetail? About = null);
+
+public sealed record RecordColumn(string Key, ColumnKind Kind);
+
+/// <summary>A record with a cell for each column. <see cref="Id"/> is null for a row without a detail.</summary>
+public sealed record Record(string? Id, IReadOnlyList<Value> Cells);
+
+/// <summary>What a value means, for its colour. The text always says it too.</summary>
+public enum Tone { Plain, Quiet, Good, Attention, Bad }
+
+/// <summary>A value to show. <see cref="Number"/> is what to sort by: a number, or a date as UTC ticks. <see cref="Target"/> is what it leads to.</summary>
+public sealed record Value(string? Text, double Number = double.NaN, Tone Tone = Tone.Plain, Target? Target = null);
+
+/// <summary>An entry or another record. <see cref="Changeset"/> is the one an entry's change is in.</summary>
+public abstract record Target;
+public sealed record EntryTarget(EntryRef Entry, string? Locale = null, string? Changeset = null) : Target;
+public sealed record RecordTarget(string Listing, string Id) : Target;
+
+/// <summary>A record read whole. <see cref="Json"/> is the host's own answer, indented.</summary>
+public sealed record RecordDetail(string Id, string Title, Value? State, IReadOnlyList<Fact> Facts, IReadOnlyList<Section> Sections, string Json);
+
+public sealed record Fact(string Label, Value Value);
+
+/// <summary>A part of a detail. <see cref="Total"/> is how many rows it has in all, when the host said.</summary>
+public abstract record Section(string Key, string Title)
+{
+    public string? Next { get; init; }
+    public int? Total { get; init; }
+
+    /// <summary>What to say in its place when it has no rows, or could not be read.</summary>
+    public string? Note { get; init; }
+
+    /// <summary>What the note means: <see cref="Tone.Bad"/> for a section that could not be read, so that it doesn't look like an empty one.</summary>
+    public Tone NoteTone { get; init; } = Tone.Quiet;
+}
+
+public sealed record RecordsSection(string Key, string Title, IReadOnlyList<RecordColumn> Columns, IReadOnlyList<Record> Records) : Section(Key, Title);
+
+/// <summary>What is changed, entry by entry (a changeset's diff) or type by type (a schema plan).</summary>
+public sealed record ChangesSection(string Key, string Title, IReadOnlyList<Change> Changes) : Section(Key, Title);
+
+public sealed record TextSection(string Key, string Title, string Text) : Section(Key, Title);
+
+/// <summary>One changed thing. <see cref="Action"/> is what happens to it (<c>update</c>, <c>create</c>, <c>unpublish</c>).</summary>
+public sealed record Change(string Title, Value Action, Target? Target, IReadOnlyList<FieldChange> Fields)
+{
+    /// <summary>What stands in the way or needs attention: conflicts, warnings, data that would be lost.</summary>
+    public IReadOnlyList<Value> Notes { get; init; } = [];
+}

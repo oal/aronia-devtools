@@ -28,6 +28,7 @@ public sealed class Drawer : UserPanel
     private readonly Tap _back, _forward;
     private readonly ScrollViewer _crumbView;
     private int _at;
+    private string _heading = "Entry";
     private Tab _tab;
 
     public IReadOnlyList<Step> Trail => _steps;
@@ -36,6 +37,8 @@ public sealed class Drawer : UserPanel
     public Step? Current => _at < _steps.Count ? _steps[_at] : null;
     public int Beside => _row.Children.Count;
     public Tab Tab => _tab;
+    /// <summary>What a trail of one says of its entry.</summary>
+    public string Heading { get => _heading; set { if (_heading != value) { _heading = value; Trail_(); } } }
     public IEnumerable<Control> Actions => _acts.Children;
 
     public Drawer(IEntries entries, IReadOnlyList<EntryAction> actions, Action turn, Action close)
@@ -138,7 +141,7 @@ public sealed class Drawer : UserPanel
         _crumbs.Children.Clear();
         // The entry's own title is right below, so a trail of one says nothing.
         (_back.IsVisible, _forward.IsVisible) = (_steps.Count > 1, _steps.Count > 1);
-        if (_steps.Count == 1) { _crumbs.Children.Add(Ui.Text("Entry", 12.5, Ui.Ink2, FontWeight.SemiBold).Margin(5, 4)); }
+        if (_steps.Count == 1) { _crumbs.Children.Add(Ui.Text(_heading, 12.5, Ui.Ink2, FontWeight.SemiBold).Margin(5, 4)); }
         for (var i = 0; i < _steps.Count && _steps.Count > 1; i++)
         {
             if (i > 0) { _crumbs.Children.Add(Ui.Icon(Ui.Right, size: 11)); }

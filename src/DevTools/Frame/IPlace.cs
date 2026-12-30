@@ -16,6 +16,9 @@ public interface IPlace
     /// <summary>What the place can do now. Read again each time, since it may depend on what is open.</summary>
     IEnumerable<Command> Commands { get; }
 
+    /// <summary>Whether Back goes back inside the place, and not to the place before it.</summary>
+    bool CanGoBack { get; }
+
     /// <summary>What is open here, for the window's title.</summary>
     string? Subject { get; }
 
@@ -31,6 +34,12 @@ public interface IFrame
 {
     Settings Settings { get; }
     Overlays Overlays { get; }
+
+    /// <summary>Shows a place, as a person who chose it. The place before it keeps its state.</summary>
+    void Go(IPlace place);
+
+    /// <summary>Goes to an entry or a record in the place where it belongs. Back leads here again.</summary>
+    void Follow(Target target, string? title);
 
     /// <summary>The place's subject or the host's traffic changed.</summary>
     void Update();
