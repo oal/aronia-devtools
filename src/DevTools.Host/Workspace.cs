@@ -40,19 +40,15 @@ public sealed class Workspace : IWorkspace
         }
         Locales = locales;
         _siteNames = siteNames;
-        SiteIds = [.. siteNames.Keys];
         Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null,
             [.. t.Fields.Select(f => new FieldInfo(f.Key, f.Kind, f.Localized, f.Required))]))];
         _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
-        Sites = [.. SiteIds.Select(id => new Site(id, SiteName(id)))];
+        Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
         _catalog = new OperationCatalog(session);
         _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync);
     }
 
     /// <summary>A site's display name, or its id when the host gives no name.</summary>
-    /// <summary>The sites this host serves, in its own order.</summary>
-    internal List<string> SiteIds { get; }
-
     internal string SiteName(string id) =>
         _siteNames.TryGetValue(id, out var label) && label.Length > 0 ? label : id;
 
