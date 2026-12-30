@@ -29,10 +29,13 @@ internal static class SchemaListing
         new("description", ColumnKind.Text),
     ];
 
-    private sealed record PlanRead(bool? UpToDate, string? PlanHash, bool? Approved, int? Revision, ChangesSection Section, bool Failed);
+    private sealed record PlanRead(bool? UpToDate, string? PlanHash, bool? Approved, int? Revision, ChangesSection Section, bool Failed,
+        JsonElement? Root = null);
 
     public static async Task<RecordList> ListAsync(Workspace workspace, CancellationToken ct)
     {
+        // The catalog is read beside the schema and its plan, and a failed one leaves the plan without buttons.
+        var catalogTask = workspace.OperationsAsync(ct);
         var schemaTask = RecordReader.GetAsync(workspace, "api/authoring/v1/schema", ct);
         var planTask = ReadPlanAsync(workspace, ct);
         await Task.WhenAll(schemaTask, planTask).ConfigureAwait(false);
@@ -58,7 +61,17 @@ internal static class SchemaListing
                 RecordReader.Text(JsonValues.String(type, "description")),
             ]));
         }
-        return new RecordList(Columns, records, null, About(root, plan));
+        var about = About(root, plan);
+        if (plan.Root is { } planRoot)
+        {
+            var actions = await DetailActions.ForSchemaAsync(workspace.Session.BaseUrl, catalogTask, planRoot,
+                workspace.EnvironmentKind, ct).ConfigureAwait(false);
+            if (actions.Count > 0)
+            {
+                about = about with { Actions = actions };
+            }
+        }
+        return new RecordList(Columns, records, null, about);
     }
 
     private static async Task<PlanRead> ReadPlanAsync(Workspace workspace, CancellationToken ct)
@@ -66,7 +79,7 @@ internal static class SchemaListing
         try
         {
             using var doc = await RecordReader.GetAsync(workspace, "api/authoring/v1/schema/plan", ct).ConfigureAwait(false);
-            return ParsePlan(doc.RootElement);
+            return ParsePlan(doc.RootElement.Clone());
         }
         catch (OperationCanceledException)
         {
@@ -146,7 +159,7 @@ internal static class SchemaListing
             Total = changes.Count,
             Note = changes.Count == 0 ? (upToDate == true ? "Up to date: nothing to apply." : "No pending steps.") : null,
         };
-        return new PlanRead(upToDate, planHash, approved, revision, section, false);
+        return new PlanRead(upToDate, planHash, approved, revision, section, false, root);
     }
 
     private static string? StepTarget(JsonElement step)

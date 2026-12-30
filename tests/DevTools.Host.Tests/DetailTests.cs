@@ -61,7 +61,7 @@ public class DetailTests
         Assert.Equal(new FieldChange("body", null, "new"), detail.Changes[1]);
         Assert.Contains("\n  \"id\"", detail.Json);
         Assert.All(handler.Requests, r => Assert.Equal("GET", r.Method));
-        Assert.Equal(5, handler.Requests.Count);
+        Assert.Equal(7, handler.Requests.Count);
         Assert.All(handler.Requests.Where(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries/", StringComparison.Ordinal)),
             r => Assert.Equal("nb", UrlQuery.Value(new Uri("https://example.com" + r.PathAndQuery), "locale")));
     }
@@ -88,7 +88,7 @@ public class DetailTests
         Assert.Equal("published", detail.Status);
         Assert.Empty(detail.Changes);
         Assert.DoesNotContain(handler.Requests, r => r.PathAndQuery.Contains("/diff", StringComparison.Ordinal));
-        Assert.Equal(4, handler.Requests.Count);
+        Assert.Equal(6, handler.Requests.Count);
     }
 
     [Fact(Timeout = 20000)]

@@ -310,6 +310,8 @@ public sealed class Workspace : IWorkspace
 
     public async Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct)
     {
+        // The catalog is read beside the entry itself, and a failed one leaves the entry without buttons.
+        var catalogTask = _catalog.ListAsync(ct);
         var path = $"api/authoring/v1/entries/{id}" + (locale is null ? "" : $"?locale={Uri.EscapeDataString(locale)}");
         using var doc = await _session.GetJsonAsync(path, ct).ConfigureAwait(false);
         var root = doc.RootElement;
@@ -382,7 +384,9 @@ public sealed class Workspace : IWorkspace
             }
         }
 
-        return new EntryDetail(id, typeKey, entryLocale ?? locale, title, status, url, locales, fields, changes, JsonValues.Pretty(root));
+        var detail = new EntryDetail(id, typeKey, entryLocale ?? locale, title, status, url, locales, fields, changes, JsonValues.Pretty(root));
+        var actions = await DetailActions.ForEntryAsync(catalogTask, detail, root, ct).ConfigureAwait(false);
+        return actions.Count == 0 ? detail : detail with { Actions = actions };
     }
 
     private static string? DetailText(JsonElement value, string fieldKind)
@@ -516,11 +520,19 @@ public sealed class Workspace : IWorkspace
         return Places.ListAsync(this, listing, after, ct);
     }
 
-    public Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct)
+    public async Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
-        return Places.RecordAsync(this, listing, id, ct);
+        var hasActions = listing is "changesets" or "jobs" or "webhooks" or "handlers";
+        var catalogTask = hasActions ? _catalog.ListAsync(ct) : null;
+        var detail = await Places.RecordAsync(this, listing, id, ct).ConfigureAwait(false);
+        if (catalogTask is null)
+        {
+            return detail;
+        }
+        var actions = await DetailActions.ForRecordAsync(_catalog, _session.BaseUrl, catalogTask, listing, id, detail, ct).ConfigureAwait(false);
+        return actions.Count == 0 ? detail : detail with { Actions = actions };
     }
 
     public Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct)

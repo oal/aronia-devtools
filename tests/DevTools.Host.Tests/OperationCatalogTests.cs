@@ -77,7 +77,7 @@ public class OperationCatalogTests
 
         Assert.Equal(1, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/operations"));
         Assert.Equal(1, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/access"));
-        Assert.All(results, list => Assert.Equal(16, list.Count));
+        Assert.All(results, list => Assert.Equal(32, list.Count));
         Assert.All(results, list => Assert.Equal(list.Select(o => o.Name).Order(StringComparer.Ordinal), list.Select(o => o.Name)));
         Assert.All(results, list => Assert.Equal(results[0], list));
 
@@ -143,7 +143,7 @@ public class OperationCatalogTests
         Assert.Equal(1, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/access"));
 
         var list = await catalog.ListAsync(CancellationToken.None);
-        Assert.Equal(16, list.Count);
+        Assert.Equal(32, list.Count);
         Assert.Equal(2, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/operations"));
         Assert.Equal(2, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/access"));
     }
@@ -183,7 +183,7 @@ public class OperationCatalogTests
 
         var first = await Assert.ThrowsAsync<DevToolsException>(() => catalog.ListAsync(CancellationToken.None));
         Assert.Equal(Failure.Unreachable, first.Failure);
-        Assert.Equal(16, (await catalog.ListAsync(CancellationToken.None)).Count);
+        Assert.Equal(32, (await catalog.ListAsync(CancellationToken.None)).Count);
         Assert.Equal(2, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/operations"));
         Assert.Equal(2, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/access"));
     }
