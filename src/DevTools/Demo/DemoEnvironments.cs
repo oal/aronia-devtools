@@ -57,7 +57,7 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, 
         ];
     }
 
-    public async Task SignInAsync(EnvironmentRef environment, CancellationToken ct) { await _pace.Wait("signin", environment.Name, ct); _signedIn = true; }
+    public async Task SignInAsync(EnvironmentRef environment, bool admin, CancellationToken ct) { await _pace.Wait("signin", environment.Name, ct); _signedIn = true; }
 
     public async Task<IWorkspace> OpenAsync(EnvironmentRef environment, CancellationToken ct)
     {
@@ -87,6 +87,7 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public string Actor => "Ines Moe";
     public IReadOnlyList<string> Locales => ["en", "nb"];
     public IReadOnlyList<TypeInfo> Types { get; } = [.. content.Types.Select(t => uncounted ? t.Info with { Count = null } : t.Info)];
+    public IReadOnlyList<Site> Sites => [new("main", "Main"), new("docs", "Docs")];
     public (int Requests, double LastMilliseconds) Traffic => (_requests, _last);
     public bool Closed => _closed.IsCancellationRequested;
 
@@ -122,6 +123,16 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public async Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct) { await Ask("listing", listing, ct); return _listings.Value.List(listing, after); }
     public async Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct) { await Ask("record", id, ct); return _listings.Value.Record(listing, id); }
     public async Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct) { await Ask("more", section, ct); return _listings.Value.More(listing, id, section, after); }
+
+    // Not there yet: made-up operations.
+    public Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct) => NotYet<FoundEntries>();
+    public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => NotYet<IReadOnlyList<Operation>>();
+    public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => NotYet<Operation>();
+    public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => NotYet<RecordDetail>();
+    public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => NotYet<Review>();
+    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct) => NotYet<Outcome>();
+    private static Task<T> NotYet<T>() => Task.FromException<T>(new DevToolsException(Failure.Unexpected, "The demo has no operations yet."));
+
     public void Dispose() => _closed.Cancel();
 }
 

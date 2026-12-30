@@ -197,7 +197,7 @@ public class EnvironmentTests
         });
         var context = TestCli.Make(config, work, handler: () => handler);
         var environments = new Environments(context);
-        await environments.SignInAsync(new EnvironmentRef("local", new Uri("http://localhost:5180/"), null, false), CancellationToken.None);
+        await environments.SignInAsync(new EnvironmentRef("local", new Uri("http://localhost:5180/"), null, false), admin: false, CancellationToken.None);
         using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(config, "credentials.json")));
         var host = doc.RootElement.GetProperty("hosts").GetProperty("http://localhost:5180/");
         Assert.Equal("local-secret", host.GetProperty("user").GetProperty("token").GetString());

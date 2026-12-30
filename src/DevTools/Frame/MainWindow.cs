@@ -235,7 +235,7 @@ public sealed class MainWindow : Window, IFrame
         Wait($"Signing in to {environment.Name}", "Finish signing in in your browser. This window goes on by itself when you are done.", mine);
         try
         {
-            await Task.Run(() => _environments.SignInAsync(environment, ct), CancellationToken.None).WaitAsync(ct);
+            await Task.Run(() => _environments.SignInAsync(environment, admin: false, ct), CancellationToken.None).WaitAsync(ct);
             if (mine == _opening) { Activate(); Open(environment with { SignedIn = true }); }
         }
         catch (Exception e) { if (mine == _opening) { Fail(e as DevToolsException ?? new(Failure.Unexpected, e.Message)); } }

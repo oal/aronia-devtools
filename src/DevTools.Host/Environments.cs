@@ -137,8 +137,13 @@ public sealed class Environments : IEnvironments
     }
 
     /// <summary>Signs a person in through the browser (or the local developer on loopback) and stores the user's token as the CLI does.</summary>
-    public async Task SignInAsync(EnvironmentRef environment, CancellationToken ct)
+    public async Task SignInAsync(EnvironmentRef environment, bool admin, CancellationToken ct)
     {
+        if (admin)
+        {
+            throw new DevToolsException(Failure.Unexpected, "Signing in with admin rights isn't there yet.",
+                $"Run aronia login --admin --env {environment.Name}");
+        }
         var url = environment.Url;
         var store = new CredentialStore(_context);
         try

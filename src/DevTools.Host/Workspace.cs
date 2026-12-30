@@ -20,6 +20,8 @@ public sealed class Workspace : IWorkspace
     private readonly object _tableLock = new();
     private readonly IReadOnlyList<Listing> _listings;
     private readonly Dictionary<string, string> _siteNames;
+    private readonly OperationCatalog _catalog;
+    private readonly Writer _writer;
     private int _selectSupport;
     private int _disposed;
 
@@ -42,6 +44,9 @@ public sealed class Workspace : IWorkspace
         Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null,
             [.. t.Fields.Select(f => new FieldInfo(f.Key, f.Kind, f.Localized, f.Required))]))];
         _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
+        Sites = [.. SiteIds.Select(id => new Site(id, SiteName(id)))];
+        _catalog = new OperationCatalog(session);
+        _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync);
     }
 
     /// <summary>A site's display name, or its id when the host gives no name.</summary>
@@ -82,6 +87,7 @@ public sealed class Workspace : IWorkspace
     public string Actor { get; }
     public IReadOnlyList<string> Locales { get; }
     public IReadOnlyList<TypeInfo> Types { get; }
+    public IReadOnlyList<Site> Sites { get; }
 
     public (int Requests, double LastMilliseconds) Traffic => _session.Traffic;
 
@@ -492,6 +498,18 @@ public sealed class Workspace : IWorkspace
         }
         return [.. groups.Select(g => new Incoming(g.Type, g.Field, entries[g]))];
     }
+
+    public Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct) => EntrySearch.FindAsync(this, text, type, after, ct);
+
+    public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => _catalog.ListAsync(ct);
+
+    public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => _catalog.ForAsync(call, ct);
+
+    public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => _writer.ReadAsync(call, ct);
+
+    public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => _writer.CheckAsync(call, ct);
+
+    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct) => _writer.RunAsync(review, typedName, ct);
 
     public IReadOnlyList<Listing> Listings => _listings;
 

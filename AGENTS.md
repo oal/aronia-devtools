@@ -1,9 +1,9 @@
 # Notes for coding agents
 
 Aronia DevTools: a desktop tool in which developers do much of what the `aronia` CLI does. **[docs/plan.md](docs/plan.md) has the goal, the decisions and the
-order of work. Read it before you add anything**, and change it in the same commit when a decision changes. `src/DevTools.Core` is the contract (`Contracts.cs`), the query
-line and the facets. `src/DevTools.Host` talks to the host and holds the data. `src/DevTools` is the Avalonia UI. The UI and the host side know only Core, except for
-the one line that starts the app with the real environments. Change `Contracts.cs` on purpose, and say so.
+order of work. Read it before you add anything**, and change it in the same commit when a decision changes. `src/DevTools.Core` is the contract (`Contracts.cs`,
+and `Operations.cs` for what writes), the query line and the facets. `src/DevTools.Host` talks to the host and holds the data. `src/DevTools` is the Avalonia UI.
+The UI and the host side know only Core, except for the one line that starts the app with the real environments. Change the contract on purpose, and say so.
 
 - **It only reads, for now** ([the rules for later](docs/plan.md#rules-for-writing-from-step-3-on)). No request that changes anything on a host, except signing in. `HostSession` refuses any other method than GET.
 - **Fast and small is the feature.** No control per row or cell, no work on the UI thread that grows with the network, no polling. Every project stays safe for
