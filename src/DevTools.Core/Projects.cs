@@ -24,7 +24,28 @@ public sealed record Project(string Folder, string Name, IReadOnlyList<Environme
 
     /// <summary>Why `aronia dev` can't start here (no host project, no local environment), as a sentence. Null when it can.</summary>
     public string? DevProblem { get; init; }
+
+    /// <summary>The seed plan's real path, or null when the file isn't there.</summary>
+    public string? Seed { get; init; }
 }
+
+/// <summary>What can be done with the content of a project's own environment, from its files or into them.</summary>
+public enum ProjectWork
+{
+    /// <summary>Apply a plan. The seed is a plan as any other.</summary>
+    ApplyPlan,
+
+    /// <summary>Delete all content and apply the seed.</summary>
+    Reset,
+
+    /// <summary>Write the environment's content into the seed's files. It changes nothing on the host.</summary>
+    WriteSeed,
+}
+
+/// <summary>Where a real run has come to.</summary>
+/// <param name="Doing">What it does now, as a sentence.</param>
+/// <param name="IfStopped">What stopping it now would mean, as a sentence.</param>
+public sealed record WorkStep(string Doing, string IfStopped);
 
 public interface IProjects
 {
@@ -42,6 +63,25 @@ public interface IProjects
 
     /// <summary>Runs `aronia doctor` for one environment of the project. It signs in there as the CLI does, and changes nothing else.</summary>
     Task<SetupReport> CheckSetupAsync(Project project, EnvironmentRef environment, CancellationToken ct);
+
+    /// <summary>Why this can't be done now, as a sentence. Null when it can. Asks no host and starts nothing.</summary>
+    string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work);
+
+    /// <summary>
+    /// Tries the work without keeping any of it, except that trying a plan uploads its files. A plan with errors throws <see cref="DevToolsException"/>
+    /// with its <see cref="DevToolsException.Errors"/>, whose pointers are into the plan. Every review it gives must go to <see cref="Leave"/> in the end.
+    /// </summary>
+    /// <param name="plan">Only for <see cref="ProjectWork.ApplyPlan"/>: the project's seed, or another plan in the project's folder.</param>
+    Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct);
+
+    /// <summary>
+    /// Does what a review of <see cref="CheckAsync"/> showed. Cancelling stops the waiting, and between two steps it stops the work. The outcome then says
+    /// how far it came, so this doesn't throw for it. After <see cref="Outcome.Unknown"/> the same review can be run again, until it is left.
+    /// </summary>
+    Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null);
+
+    /// <summary>The review was left, or is done with. Its copy of the plan is deleted. A second call does nothing.</summary>
+    void Leave(Review review);
 }
 
 public enum DevPhase

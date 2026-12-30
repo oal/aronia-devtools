@@ -102,6 +102,7 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
                 Sqlite: false,
                 DemoEnvironments.Local,
                 new Uri("http://localhost:5181/")),
+            Seed = Path.Combine(full, "seed", "plan.yaml"),
         };
         return kind switch
         {
@@ -134,6 +135,21 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
     }
 
     public IDevRun Dev(Project project) => new DemoDevRun(project, _pace, UntilSaved);
+
+    private const string NotYet = "The demo can't do this yet.";
+
+    public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) => NotYet;
+
+    public Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct) =>
+        Task.FromException<Review>(new DevToolsException(Failure.Refused, NotYet));
+
+    public Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null) =>
+        Task.FromResult<Outcome>(new Outcome.Refused(new DevToolsException(Failure.Refused, NotYet)));
+
+    public void Leave(Review review)
+    {
+        // The demo makes no review of a project's work yet.
+    }
 
     public async Task<SetupReport> CheckSetupAsync(Project project, EnvironmentRef environment, CancellationToken ct)
     {

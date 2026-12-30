@@ -57,6 +57,10 @@ public class ProjectChecks
         public void Trust(Project project) => Trusted.Add(project.Folder);
         public IDevRun Dev(Project project) => inner.Dev(project);
         public Task<SetupReport> CheckSetupAsync(Project project, EnvironmentRef environment, CancellationToken ct) => inner.CheckSetupAsync(project, environment, ct);
+        public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) => inner.WhyNot(project, workspace, work);
+        public Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct) => inner.CheckAsync(project, workspace, work, plan, ct);
+        public Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null) => inner.RunAsync(review, ct, progress);
+        public void Leave(Review review) => inner.Leave(review);
     }
 
     // The table of states.

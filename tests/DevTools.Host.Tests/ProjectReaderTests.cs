@@ -269,4 +269,44 @@ public class ProjectReaderTests
 
         Assert.Equal(100, read.Name.Length);
     }
+
+    [Fact]
+    public void TheSeedIsTheOneAroniaJsonNamesOrTheUsualOne()
+    {
+        using var temp = new TempDirectory();
+        var usual = Path.Combine(temp.Path, "usual");
+        WriteProject(usual, "{}");
+        Assert.Null(ProjectReader.Read(usual, Context(temp.Path)).Seed);
+        Directory.CreateDirectory(Path.Combine(usual, "seed", "plan.yaml"));
+        Assert.Null(ProjectReader.Read(usual, Context(temp.Path)).Seed);
+        Directory.Delete(Path.Combine(usual, "seed", "plan.yaml"));
+        File.WriteAllText(Path.Combine(usual, "seed", "plan.yaml"), "version: 1");
+        Assert.Equal(Path.Combine(ProjectReader.RealPath(usual), "seed", "plan.yaml"), ProjectReader.Read(usual, Context(temp.Path)).Seed);
+
+        var named = Path.Combine(temp.Path, "named");
+        WriteProject(named, """{"seed":"content/start.json"}""");
+        Directory.CreateDirectory(Path.Combine(named, "content"));
+        File.WriteAllText(Path.Combine(named, "content", "start.json"), "{}");
+        Assert.Equal(Path.Combine(ProjectReader.RealPath(named), "content", "start.json"), ProjectReader.Read(named, Context(temp.Path)).Seed);
+    }
+
+    [Fact]
+    public void TheSeedsPathHasNoLinksInIt()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        using var temp = new TempDirectory();
+        var project = Path.Combine(temp.Path, "site");
+        WriteProject(project, "{}");
+        var shared = Directory.CreateDirectory(Path.Combine(temp.Path, "shared")).FullName;
+        File.WriteAllText(Path.Combine(shared, "plan.yaml"), "version: 1");
+        Directory.CreateSymbolicLink(Path.Combine(project, "seed"), shared);
+        Assert.Equal(Path.Combine(ProjectReader.RealPath(shared), "plan.yaml"), ProjectReader.Read(project, Context(temp.Path)).Seed);
+
+        Directory.Delete(Path.Combine(project, "seed"));
+        Directory.CreateSymbolicLink(Path.Combine(project, "seed"), Path.Combine(project, "seed"));
+        Assert.Null(ProjectReader.Read(project, Context(temp.Path)).Seed);
+    }
 }
