@@ -287,6 +287,5 @@ public sealed class HostSession : IDisposable
             return;
         }
         _http.Dispose();
-        _gate.Dispose();
     }
 }

@@ -102,8 +102,15 @@ public sealed class Environments : IEnvironments
         try
         {
             var stored = store.Get(url, agent);
-            return stored is not null
-                && (stored.RefreshToken is not null || stored.ExpiresAt is null || stored.ExpiresAt > DateTimeOffset.UtcNow);
+            if (stored is null)
+            {
+                return false;
+            }
+            if (stored.RefreshToken is not null)
+            {
+                return true;
+            }
+            return !string.IsNullOrEmpty(stored.Token) && (stored.ExpiresAt is null || stored.ExpiresAt > DateTimeOffset.UtcNow);
         }
         catch (CliProblemException)
         {

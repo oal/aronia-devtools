@@ -40,6 +40,7 @@ try
     var firstPage = Stopwatch.StartNew();
     var table = await workspace.OpenAsync(type, null, ct);
     var firstMs = firstPage.Elapsed.TotalMilliseconds;
+    var firstTotalMs = start.Elapsed.TotalMilliseconds;
     var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     void CheckComplete()
     {
@@ -60,9 +61,10 @@ try
 
     Console.WriteLine($"type: {table.Type.Key} ({table.Type.Label}, {table.Type.Kind})  fields: {table.Type.Fields.Count}  columns: {table.Columns.Count}");
     Console.WriteLine($"rows: listed={loading.Listed} detailed={loading.Detailed} complete={loading.Complete} truncated={loading.Truncated} error={loading.Error?.Message ?? "none"}");
-    Console.WriteLine($"times: open={openMs:0.0} ms  first-page={firstMs:0.0} ms  complete={totalMs:0.0} ms");
+    Console.WriteLine($"times: open={openMs:0.0} ms  first-page={firstMs:0.0} ms  first-page-total={firstTotalMs:0.0} ms  complete={totalMs:0.0} ms");
     Console.WriteLine($"memory: {memory / 1024.0 / 1024.0:0.0} MB");
     Console.WriteLine($"traffic: {traffic.Requests} requests, last {traffic.LastMilliseconds:0.0} ms");
+    Console.WriteLine("columns: " + string.Join(", ", table.Columns.Select(c => $"{c.Key}:{c.Kind}")));
 
     if (query is not null)
     {
@@ -70,15 +72,6 @@ try
         Console.WriteLine($"query: {query}");
         Console.WriteLine($"query rows: {result.Rows.Length}  pending: {result.Pending}  error: {result.Error ?? "none"}  time: {result.Milliseconds:0.00} ms");
         foreach (var row in result.Rows.Take(10))
-        {
-            var cells = table.Columns.Select(c => $"{c.Key}={c.Text(row) ?? ""}");
-            Console.WriteLine($"  {table.Id(row)}  {string.Join(" | ", cells)}");
-        }
-    }
-    else
-    {
-        Console.WriteLine("columns: " + string.Join(", ", table.Columns.Select(c => $"{c.Key}:{c.Kind}")));
-        for (var row = 0; row < Math.Min(10, table.Count); row++)
         {
             var cells = table.Columns.Select(c => $"{c.Key}={c.Text(row) ?? ""}");
             Console.WriteLine($"  {table.Id(row)}  {string.Join(" | ", cells)}");

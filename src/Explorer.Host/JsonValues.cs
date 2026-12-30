@@ -177,7 +177,7 @@ internal static class JsonValues
                     {
                         types.Add(String(item, "type") ?? "component");
                     }
-                    return $"{types.Count} components: {string.Join(", ", types)}";
+                    return $"{types.Count} component{(types.Count == 1 ? "" : "s")}: {string.Join(", ", types)}";
                 }
                 return "0 components";
             case "objects":

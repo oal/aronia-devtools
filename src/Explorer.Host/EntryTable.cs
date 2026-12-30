@@ -60,6 +60,7 @@ internal sealed class EntryTable : ITable, IDisposable
     private readonly int _urlColumn;
     private readonly int _idColumn;
     private readonly TaskCompletionSource _firstPage = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ConcurrentDictionary<string, string> _titles = new(StringComparer.Ordinal);
     private readonly object _changeLock = new();
     private TableState _state;
     private CancellationTokenSource? _cts;
@@ -181,7 +182,7 @@ internal sealed class EntryTable : ITable, IDisposable
                     first = false;
                     _firstPage.TrySetResult();
                 }
-                else if (added > 0)
+                if (added > 0)
                 {
                     SignalChanged();
                 }
@@ -192,6 +193,11 @@ internal sealed class EntryTable : ITable, IDisposable
                 cursor = root.TryGetProperty("next", out var next) && next.ValueKind == JsonValueKind.String ? next.GetString() : null;
                 if (string.IsNullOrEmpty(cursor))
                 {
+                    break;
+                }
+                if (Current.Count >= MaxRows)
+                {
+                    Volatile.Write(ref _truncated, 1);
                     break;
                 }
             }
@@ -370,9 +376,11 @@ internal sealed class EntryTable : ITable, IDisposable
             switch (data)
             {
                 case TextData text:
-                    text.Set(row, field.Kind == "richText"
+                    var cell = field.Kind == "richText"
                         ? JsonValues.RichText(value, MaxRichText)
-                        : JsonValues.Summary(value, field.Kind));
+                        : JsonValues.Summary(value, field.Kind);
+                    // A cell is one line: block breaks in rich text become spaces.
+                    text.Set(row, cell?.ReplaceLineEndings(" "));
                     break;
                 case NumberData number:
                     if (JsonValues.Number(value) is { } n)
@@ -401,11 +409,11 @@ internal sealed class EntryTable : ITable, IDisposable
                 case RefData reference:
                     if (JsonValues.DirectRef(value) is { } target)
                     {
-                        reference.Set(row, target);
+                        reference.Set(row, InternRef(target));
                     }
                     break;
                 case RefsData references:
-                    references.Set(row, [.. JsonValues.RefArray(value)]);
+                    references.Set(row, [.. JsonValues.RefArray(value).Select(InternRef)]);
                     break;
             }
             if (data is not RefData and not RefsData)
@@ -415,12 +423,15 @@ internal sealed class EntryTable : ITable, IDisposable
                 {
                     if (data is FieldColumnData fieldData)
                     {
-                        fieldData.SetRefs(row, [.. refs]);
+                        fieldData.SetRefs(row, [.. refs.Select(InternRef)]);
                     }
                 }
             }
         }
     }
+
+    private EntryRef InternRef(EntryRef reference) =>
+        reference.Title is null ? reference : reference with { Title = _titles.GetOrAdd(reference.Title, static t => t) };
 
     private TableState CreateState(int capacity, TableState? seedFrom = null)
     {
@@ -455,8 +466,7 @@ internal sealed class EntryTable : ITable, IDisposable
                     state.Columns[index] = new RefsData(state.Detailed, capacity);
                     break;
                 default:
-                    var text = new TextData(state.Detailed, capacity, refs: true);
-                    state.Columns[index] = text;
+                    state.Columns[index] = new TextData(state.Detailed, capacity, refs: true);
                     break;
             }
         }
@@ -585,10 +595,16 @@ internal sealed class EntryTable : ITable, IDisposable
         SignalChanged(force: true);
     }
 
-    /// <summary>Raises Changed at most ten times a second, and always when forced at the end.</summary>
+    /// <summary>
+    /// Raises Changed at most ten times a second, and always when forced at the end.
+    /// The handler runs under the change lock so two raises can never overlap or run out of order.
+    /// </summary>
     private void SignalChanged(bool force = false)
     {
-        var raise = false;
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
         lock (_changeLock)
         {
             if (Changed is null)
@@ -601,38 +617,27 @@ internal sealed class EntryTable : ITable, IDisposable
             {
                 _lastChange = now;
                 _changePending = false;
-                raise = true;
+                Changed.Invoke();
+                return;
             }
-            else
+            _changePending = true;
+            if (_changeTimer is null)
             {
-                _changePending = true;
-                if (_changeTimer is null)
+                var wait = TimeSpan.FromMilliseconds(Math.Max(1, 100 - since));
+                _changeTimer = new Timer(_ =>
                 {
-                    var wait = TimeSpan.FromMilliseconds(Math.Max(1, 100 - since));
-                    _changeTimer = new Timer(_ =>
+                    lock (_changeLock)
                     {
-                        var fire = false;
-                        lock (_changeLock)
+                        _changeTimer = null;
+                        if (_changePending && Volatile.Read(ref _disposed) == 0)
                         {
-                            _changeTimer = null;
-                            if (_changePending && Volatile.Read(ref _disposed) == 0)
-                            {
-                                _changePending = false;
-                                _lastChange = Stopwatch.GetTimestamp();
-                                fire = true;
-                            }
-                        }
-                        if (fire)
-                        {
+                            _changePending = false;
+                            _lastChange = Stopwatch.GetTimestamp();
                             Changed?.Invoke();
                         }
-                    }, null, wait, Timeout.InfiniteTimeSpan);
-                }
+                    }
+                }, null, wait, Timeout.InfiniteTimeSpan);
             }
-        }
-        if (raise)
-        {
-            Changed?.Invoke();
         }
     }
 
