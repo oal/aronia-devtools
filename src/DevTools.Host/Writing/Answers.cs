@@ -141,7 +141,7 @@ internal static class Answers
             if (item.ValueKind == JsonValueKind.Object && JsonValues.String(item, "path") is { } path
                 && (item.TryGetProperty("before", out _) || item.TryGetProperty("after", out _)))
             {
-                fields.Add(new FieldChange(path, Side(item, "before"), Side(item, "after")));
+                fields.Add(new FieldChange(JsonValues.String(item, "locale") is { Length: > 0 } locale ? $"[{locale}] {path}" : path, Side(item, "before"), Side(item, "after")));
                 continue;
             }
             var title = First(item, "title", "name", "path", "key", "type", "entry", "id") ?? JsonValues.Compact(item, 200);

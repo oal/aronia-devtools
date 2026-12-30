@@ -8,7 +8,8 @@ namespace Aronia.DevTools.Host;
 /// Every call of an operation: reads, dry runs and the calls a person agreed to. Nothing else may write to a host
 /// (docs/plan.md, "Rules for writing"). All that writes goes through <see cref="SendAsync"/> below.
 /// </summary>
-internal sealed class Writer(EnvironmentRef environment, string environmentKind, HostSession session, Func<string, CancellationToken, Task<HostOperation>> find)
+internal sealed class Writer(EnvironmentRef environment, string environmentKind, HostSession session, Func<string, CancellationToken, Task<HostOperation>> find,
+    Func<OperationCall, CancellationToken, Task<Section?>>? contents = null)
 {
     private const int MaxWaits = 3;
 
@@ -98,17 +99,23 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         }
         using var json = HostSession.Json(answer) ?? throw HostSession.NotJson(request.Url);
         var token = answer.Header("Aronia-Confirm-Token");
+        var made = session.Elapsed;
+        var preview = Answers.Read(call.Operation, json.RootElement);
+        if (contents is not null && await contents(call, ct).ConfigureAwait(false) is { } carried)
+        {
+            preview = preview with { Sections = [.. preview.Sections.Where(s => s.Key == "warnings"), carried, .. preview.Sections.Where(s => s.Key != "warnings")] };
+        }
         return new Checked
         {
             Maker = this,
             Request = request,
             ConfirmToken = string.IsNullOrEmpty(token) ? null : token,
-            Made = session.Elapsed,
+            Made = made,
             Environment = environment,
             EnvironmentKind = environmentKind,
             Operation = operation,
             Call = call,
-            Preview = Answers.Read(call.Operation, json.RootElement),
+            Preview = preview,
             Consent = Consents.For(environmentKind, environment.Url, operation),
             Until = !string.IsNullOrEmpty(token) && DateTimeOffset.TryParse(answer.Header("Aronia-Confirm-Token-Expires"), CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var expires) ? expires : session.Now + ReviewLifetime,
