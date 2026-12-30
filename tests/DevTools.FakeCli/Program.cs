@@ -19,6 +19,13 @@ using System.Text.Json;
 //   imitate    the host writes dev's own lines
 //   elsewhere, port, restore, broken, crash, container, outside, unbegun      the ways to end that DevRunTests has
 //   hang, large, quiet, noise      for doctor
+//
+// apply and export are called check, try, apply and export here, and are told what to do by files in the folder:
+//   calls              gets a line for each call: its name and arguments as JSON
+//   <name>.<n>.json    the answer to the nth call of that name, else <name>.json. {plan} is the plan's path. An empty one is no answer.
+//   hold-<name>        makes it wait for go-<name>, after it has written at-<name>
+//   export/            what export writes beside the plan
+//   seen-<name>        gets the plan as the command read it
 
 var words = args[0].Split(',');
 var folder = args[1];
@@ -41,7 +48,61 @@ if (Is("ischild"))
     }
     return 0;
 }
-return args.Contains("doctor") ? Doctor() : Dev();
+return args.Contains("doctor") ? Doctor() : args.Contains("apply") || args.Contains("export") ? Plan() : Dev();
+
+int Plan()
+{
+    var name = args.Contains("export") ? "export" : args.Contains("--check") ? "check" : args.Contains("--dry-run") ? "try" : "apply";
+    var given = args[Array.FindIndex(args, a => a is "apply" or "export")..];
+    var plan = name == "export" ? given[2] : given[1];
+    using (var bytes = new MemoryStream())
+    {
+        using (var writer = new Utf8JsonWriter(bytes))
+        {
+            writer.WriteStartArray();
+            writer.WriteStringValue(name);
+            foreach (var argument in given)
+            {
+                writer.WriteStringValue(argument);
+            }
+            writer.WriteEndArray();
+        }
+        File.AppendAllText(Path.Combine(folder, "calls"), Encoding.UTF8.GetString(bytes.ToArray()) + "\n");
+    }
+    var count = File.ReadLines(Path.Combine(folder, "calls")).Count(l => l.StartsWith($"[\"{name}\"", StringComparison.Ordinal));
+    if (File.Exists(plan))
+    {
+        File.Copy(plan, Path.Combine(folder, "seen-" + name), overwrite: true);
+    }
+    if (File.Exists(Path.Combine(folder, "hold-" + name)))
+    {
+        File.WriteAllText(Path.Combine(folder, "at-" + name), "");
+        while (!File.Exists(Path.Combine(folder, "go-" + name)))
+        {
+            Thread.Sleep(10);
+        }
+    }
+    var from = Path.Combine(folder, "export");
+    if (name == "export" && Directory.Exists(from))
+    {
+        foreach (var file in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
+        {
+            var to = Path.Combine(Path.GetDirectoryName(plan)!, Path.GetRelativePath(from, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(file, to, overwrite: true);
+        }
+    }
+    var answer = Path.Combine(folder, $"{name}.{count}.json");
+    answer = File.Exists(answer) ? answer : Path.Combine(folder, name + ".json");
+    var text = File.Exists(answer) ? File.ReadAllText(answer).Replace("{plan}", JsonEncodedText.Encode(plan).ToString(), StringComparison.Ordinal) : "";
+    if (text.Length == 0)
+    {
+        Console.Error.WriteLine("The CLI broke at " + plan);
+        return 1;
+    }
+    Console.Out.WriteLine(text);
+    return text.Contains("\"ok\":true", StringComparison.Ordinal) && !text.Contains("\"valid\":false", StringComparison.Ordinal) ? 0 : 5;
+}
 
 int Dev()
 {

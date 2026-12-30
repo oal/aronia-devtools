@@ -21,7 +21,7 @@ internal sealed class FakeProject : IAsyncDisposable
 
     /// <param name="folder">A folder that another process made, which is then left as it is.</param>
     public FakeProject(string words, string[]? arguments = null, bool windows = false, string? folder = null, string name = "site",
-        ToolSource source = ToolSource.DotnetTool, string? version = "1.0.0", TimeSpan? doctorLimit = null)
+        ToolSource source = ToolSource.DotnetTool, string? version = "1.0.0", TimeSpan? doctorLimit = null, TimeSpan? planLimit = null)
     {
         _keep = folder is not null;
         Folder = folder ?? Directory.CreateDirectory(Path.Combine(_root.Path, "cli")).FullName;
@@ -36,7 +36,7 @@ internal sealed class FakeProject : IAsyncDisposable
             Finds++;
             return Problem is null ? (new ToolFinder.Found(Project.Tool!, Program, first), null) : (null, Problem);
         })
-        { Windows = windows, DoctorLimit = doctorLimit ?? TimeSpan.FromMinutes(2) };
+        { Windows = windows, DoctorLimit = doctorLimit ?? TimeSpan.FromMinutes(2), PlanLimit = planLimit ?? TimeSpan.FromMinutes(5) };
     }
 
     /// <summary>The <c>dotnet</c> that runs these tests.</summary>
@@ -302,6 +302,62 @@ public class CliRunnerTests
         {
             Assert.Contains("too long", (await Assert.ThrowsAsync<DevToolsException>(() => doctor)).Message, StringComparison.Ordinal);
         }
+        await fake.AllEndedAsync();
+    }
+
+    [Fact]
+    public async Task TheCommandsForPlansGetExactlyTheseArguments()
+    {
+        await using var fake = new FakeProject("plain");
+        fake.Runner.Trust(fake.Project);
+        var plan = Path.Combine(fake.Root, "a plan; $(touch x).yaml");
+        string[] address = ["--json", "--env", "http://localhost:5180/"];
+        (await fake.Runner.CheckPlanAsync(fake.Project, Local, plan, default)).Dispose();
+        (await fake.Runner.TryPlanAsync(fake.Project, Local, plan, default)).Dispose();
+        (await fake.Runner.ApplyPlanAsync(fake.Project, Local, plan, "a-key", null)).Dispose();
+        (await fake.Runner.ApplyPlanAsync(fake.Project, Local, plan, "a-key", "a-token")).Dispose();
+        (await fake.Runner.ExportIntoAsync(fake.Project, Local, plan, default)).Dispose();
+        string[][] expected =
+        [
+            ["check", "apply", plan, "--check", .. address],
+            ["try", "apply", plan, "--dry-run", .. address],
+            ["apply", "apply", plan, "--no-wait", "--idempotency-key", "a-key", .. address],
+            ["apply", "apply", plan, "--no-wait", "--idempotency-key", "a-key", "--confirm", "a-token", .. address],
+            ["export", "export", "--into", plan, .. address],
+        ];
+        Assert.Equal(expected, File.ReadLines(Path.Combine(fake.Folder, "calls")).Select(l => JsonDocument.Parse(l).RootElement.EnumerateArray().Select(a => a.GetString()!).ToArray()));
+    }
+
+    [Fact]
+    public async Task PlansNeedTrustAProjectsAddressAndAWholePath()
+    {
+        await using var fake = new FakeProject("plain");
+        var plan = Path.Combine(fake.Root, "plan.yaml");
+        await RefusedAsync(() => fake.Runner.ApplyPlanAsync(fake.Project, Local, plan, "a-key", null));
+        await RefusedAsync(() => fake.Runner.ExportIntoAsync(fake.Project, Local, plan, default));
+        fake.Runner.Trust(fake.Project);
+        await RefusedAsync(() => fake.Runner.ApplyPlanAsync(fake.Project, new("https://example.org/"), plan, "a-key", null));
+        await Assert.ThrowsAsync<ArgumentException>(() => fake.Runner.TryPlanAsync(fake.Project, Local, "--dry-run", default));
+        Assert.Equal(0, fake.Begun("cli"));
+    }
+
+    [Fact]
+    public async Task ACheckThatTakesTooLongEndsAndARealCallDoesNot()
+    {
+        await using var fake = new FakeProject("plain", planLimit: TimeSpan.FromSeconds(2));
+        fake.Runner.Trust(fake.Project);
+        var plan = Path.Combine(fake.Root, "plan.yaml");
+        foreach (var name in new[] { "try", "apply" })
+        {
+            File.WriteAllText(Path.Combine(fake.Folder, "hold-" + name), "");
+        }
+        var apply = fake.Runner.ApplyPlanAsync(fake.Project, Local, plan, "a-key", null);
+        await fake.UntilAsync(() => fake.Has("at-apply"));
+        var problem = await Assert.ThrowsAsync<DevToolsException>(() => fake.Runner.TryPlanAsync(fake.Project, Local, plan, default));
+        Assert.Contains("aronia apply took too long", problem.Message, StringComparison.Ordinal);
+        Assert.False(apply.IsCompleted);
+        fake.Go("apply");
+        (await apply).Dispose();
         await fake.AllEndedAsync();
     }
 

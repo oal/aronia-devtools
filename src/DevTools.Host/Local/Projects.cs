@@ -3,17 +3,22 @@ using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools.Host;
 
-/// <summary>The project on this machine. It only joins the parts: reading, finding the CLI, and running it.</summary>
+/// <summary>The project on this machine. It only joins the parts: reading, finding the CLI, running it, and its plans.</summary>
 public sealed class LocalProjects : IProjects
 {
     private readonly CliContext _context;
     private readonly CliRunner _runner;
+    private readonly PlanWork _plans;
 
-    public LocalProjects() : this(CliContext.FromConsole())
+    public LocalProjects() : this(CliContext.FromConsole()) =>
+        // What a crash left. It isn't waited for.
+        Task.Run(() => PlanCopy.DeleteLeftOvers(new PlanCopy.Rules().Root, DateTime.UtcNow));
+
+    internal LocalProjects(CliContext context)
     {
+        (_context, _runner) = (context, new CliRunner(context));
+        _plans = new PlanWork(_runner, new PlanCopy.Rules());
     }
-
-    internal LocalProjects(CliContext context) => (_context, _runner) = (context, new CliRunner(context));
 
     public Task<Project> OpenAsync(string folder, CancellationToken ct) => Task.Run(() =>
     {
@@ -33,18 +38,11 @@ public sealed class LocalProjects : IProjects
         return SetupCheck.Read(answer);
     }
 
-    private const string NotYet = "This version of DevTools can't do this yet.";
+    public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) => PlanWork.WhyNot(project, workspace, work);
 
-    public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) => NotYet;
+    public Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct) => _plans.CheckAsync(project, workspace, work, plan, ct);
 
-    public Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct) =>
-        Task.FromException<Review>(new DevToolsException(Failure.Refused, NotYet));
+    public Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null) => _plans.RunAsync(review, ct, progress);
 
-    public Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null) =>
-        Task.FromResult<Outcome>(new Outcome.Refused(new DevToolsException(Failure.Refused, NotYet)));
-
-    public void Leave(Review review)
-    {
-        // No review is made yet, so there is no copy to delete.
-    }
+    public void Leave(Review review) => _plans.Leave(review);
 }
