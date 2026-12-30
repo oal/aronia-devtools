@@ -177,6 +177,22 @@ public static class Menu
     };
 }
 
+/// <summary>A question over the window: what is asked, why, and the buttons that answer it.</summary>
+public sealed class QuestionCard : UserPanel
+{
+    public string Heading { get; }
+    public QuestionCard(string heading, string? text, params Control[] buttons)
+    {
+        Heading = heading;
+        var stack = Ui.Down(8, Ui.Text(heading, 17, weight: FontWeight.SemiBold, wrap: true));
+        if (!string.IsNullOrEmpty(text)) { stack.Children.Add(Ui.Selectable(text, 14, Ui.Ink2)); }
+        if (buttons.Length > 0) { stack.Children.Add(Ui.Across(8, buttons).Margin(0, 8, 0, 0)); }
+        stack.Margin = new(20, 18, 20, 18);
+        Content = stack;
+        this.Named(heading);
+    }
+}
+
 /// <summary>A message in the middle of an empty area: what happened, what to do about it, and the buttons for that.</summary>
 public sealed class Notice : UserPanel
 {

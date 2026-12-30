@@ -350,7 +350,10 @@ public sealed class ContentPlace : IPlace, IEntries
         var known = e as DevToolsException;
         if (known?.Failure == Failure.NotSignedIn) { _frame.SignedOut(known); return; }
         _over.Margin = default;
-        _over.Child = new Notice($"{_type?.Key} can't be read", known?.Hint is { } hint ? $"{e.Message}\n{hint}" : e.Message, Ui.Button("Try again", Refresh, true));
+        var text = known?.Hint is { } hint ? $"{e.Message}\n{hint}" : e.Message;
+        _over.Child = known is { NeedsAdmin: true }
+            ? new Notice($"{_type?.Key} can't be read", text, Ui.Button("Sign in with admin rights", _frame.SignInWithAdmin, true), Ui.Button("Try again", Refresh))
+            : new Notice($"{_type?.Key} can't be read", text, Ui.Button("Try again", Refresh, true));
         _over.IsVisible = true;
         Say();
     }
