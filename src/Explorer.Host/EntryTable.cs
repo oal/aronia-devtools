@@ -173,6 +173,8 @@ internal sealed class EntryTable : ITable, IDisposable
     private Task? _refreshTask;
     private TableState _state;
     private CancellationTokenSource? _lifeCts;
+    // The first load alone: a lost connection stops it, and a refresh must still be possible after that.
+    private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _firstPageCts;
     private Task? _loadTask;
     private int _firstPageWaiters;
@@ -344,7 +346,8 @@ internal sealed class EntryTable : ITable, IDisposable
     public void Start()
     {
         _lifeCts = new CancellationTokenSource();
-        _firstPageCts = CancellationTokenSource.CreateLinkedTokenSource(_lifeCts.Token);
+        _loadCts = CancellationTokenSource.CreateLinkedTokenSource(_lifeCts.Token);
+        _firstPageCts = CancellationTokenSource.CreateLinkedTokenSource(_loadCts.Token);
         _loadTask = Task.Run(LoadAsync, CancellationToken.None);
     }
 
@@ -409,7 +412,7 @@ internal sealed class EntryTable : ITable, IDisposable
 
     private async Task LoadAsync()
     {
-        var ct = _lifeCts!.Token;
+        var ct = _loadCts!.Token;
         var state = Current;
         var initial = new DetailRun(state, live: true, canRetry: true, () => PreferredSnapshot(), ct);
         Volatile.Write(ref _activeQueue, initial.Queue);
@@ -521,7 +524,8 @@ internal sealed class EntryTable : ITable, IDisposable
                 Volatile.Write(ref _truncated, 1);
                 break;
             }
-            if (ParseSummary(item) is not { } summary)
+            // An entry that is edited while the pages are read can come twice.
+            if (ParseSummary(item) is not { } summary || state.Rows.ContainsKey(summary.Id))
             {
                 continue;
             }
@@ -617,7 +621,7 @@ internal sealed class EntryTable : ITable, IDisposable
                     Interlocked.CompareExchange(ref _error, e, null);
                     try
                     {
-                        _lifeCts?.Cancel();
+                        _loadCts?.Cancel();
                     }
                     catch (ObjectDisposedException)
                     {
@@ -663,7 +667,7 @@ internal sealed class EntryTable : ITable, IDisposable
         }
         if (!first.Retries.IsEmpty)
         {
-            var retry = new DetailRun(state, live, canRetry: false, () => PreferredSnapshot(), _lifeCts!.Token);
+            var retry = new DetailRun(state, live, canRetry: false, () => PreferredSnapshot(), (live ? _loadCts : _lifeCts)!.Token);
             foreach (var row in first.Retries)
             {
                 state.Claimed.Set(row, 0);
@@ -691,7 +695,7 @@ internal sealed class EntryTable : ITable, IDisposable
             {
                 return totals;
             }
-            var run = new DetailRun(state, live, canRetry: false, () => PreferredSnapshot(), _lifeCts!.Token);
+            var run = new DetailRun(state, live, canRetry: false, () => PreferredSnapshot(), (live ? _loadCts : _lifeCts)!.Token);
             while (pending.TryDequeue(out var row))
             {
                 state.Claimed.Set(row, 0);
@@ -708,6 +712,12 @@ internal sealed class EntryTable : ITable, IDisposable
                 return totals;
             }
             pending = run.RateLimited;
+        }
+        // Still refused after all that: say so, rather than let the table look whole.
+        totals.Failed += pending.Count;
+        if (live && !pending.IsEmpty)
+        {
+            Interlocked.Add(ref _failed, pending.Count);
         }
         return totals;
     }
@@ -914,6 +924,7 @@ internal sealed class EntryTable : ITable, IDisposable
         }
         var ct = _lifeCts?.Token ?? CancellationToken.None;
         var listed = new List<RowSummary>();
+        var seen = new HashSet<Guid>();
         string? cursor = null;
         var truncated = false;
         while (true)
@@ -931,7 +942,7 @@ internal sealed class EntryTable : ITable, IDisposable
                     truncated = true;
                     break;
                 }
-                if (ParseSummary(item) is { } summary)
+                if (ParseSummary(item) is { } summary && seen.Add(summary.Id))
                 {
                     listed.Add(summary);
                 }
