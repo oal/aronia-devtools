@@ -127,6 +127,24 @@ public class Shots
         await bed.Shot("list-visit" + end);
     }, settings: Themed(dark), environment: width == 1440 ? DemoEnvironments.Local : DemoEnvironments.Production, size: (width, height));
 
+    [Theory, InlineData(false), InlineData(true)]
+    public Task AdminSignIn(bool dark)
+    {
+        var pace = new HeldPace();
+        pace.Throw["listing"] = new DevToolsException(Failure.Refused,
+            "Admin rights are missing for production: 'jobs.list' needs the scope 'admin', which this token doesn't carry.",
+            "Sign in with admin rights for production.") { NeedsAdmin = true };
+        return TestApp.Run(async bed =>
+        {
+            var end = dark ? "-1440-dark" : "-1440";
+            await bed.Ready();
+            await bed.Open("Jobs");
+            await bed.Shot("admin-button" + end);
+            await bed.Click(bed.Button("Sign in with admin rights"));
+            await bed.Shot("admin-question" + end);
+        }, pace, Themed(dark), DemoEnvironments.Production, size: (1440, 900));
+    }
+
     [Fact]
     public Task ListsThatFail() => TestApp.Run(async bed =>
     {

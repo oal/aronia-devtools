@@ -17,8 +17,8 @@ internal static class RecordReader
 
     /// <summary>
     /// GETs a listing that needs the admin scope. When the host refuses because this sign-in lacks that scope, the
-    /// refusal says so and names <c>aronia login --admin</c> for this environment; a role's missing permission keeps
-    /// the host's own words.
+    /// refusal says so and marks <see cref="DevToolsException.NeedsAdmin"/> for this environment; a role's missing
+    /// permission keeps the host's own words.
     /// </summary>
     public static async Task<JsonDocument> GetAdminAsync(Workspace workspace, string path, CancellationToken ct)
     {
@@ -31,7 +31,7 @@ internal static class RecordReader
             var environment = workspace.Environment.Name;
             throw new DevToolsException(Failure.Refused,
                 $"Admin rights are missing for {environment}: {e.Message}",
-                $"Sign in with admin rights for {environment}: aronia login --admin --env {environment}", e);
+                $"Sign in with admin rights for {environment}.", e) { NeedsAdmin = true };
         }
     }
 

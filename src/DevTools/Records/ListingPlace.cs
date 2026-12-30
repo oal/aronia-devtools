@@ -185,7 +185,10 @@ public sealed class ListingPlace : IPlace, IRecords
             if (ct.IsCancellationRequested || Lost(e)) { return; }
             (_reading, _failure) = (false, e);
             _over.Margin = default;
-            _over.Child = new Notice($"{Listing.Label} can't be read", e is DevToolsException { Hint: { } hint } && hint != e.Message ? $"{e.Message}\n{hint}" : e.Message, Ui.Button("Try again", Refresh, true));
+            var text = e is DevToolsException { Hint: { } hint } && hint != e.Message ? $"{e.Message}\n{hint}" : e.Message;
+            _over.Child = e is DevToolsException { NeedsAdmin: true }
+                ? new Notice($"{Listing.Label} can't be read", text, Ui.Button("Sign in with admin rights", _frame.SignInWithAdmin, true), Ui.Button("Try again", Refresh))
+                : new Notice($"{Listing.Label} can't be read", text, Ui.Button("Try again", Refresh, true));
             _over.IsVisible = true;
             Say();
         }

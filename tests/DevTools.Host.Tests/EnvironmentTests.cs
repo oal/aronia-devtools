@@ -1,4 +1,5 @@
 #pragma warning disable xUnit1051
+using Aronia.Cli.Host;
 using Aronia.DevTools.Core;
 using Aronia.DevTools.Host;
 using Xunit;
@@ -177,6 +178,171 @@ public class EnvironmentTests
             Assert.Equal("aronia-agent", agentHandler.Requests[0].Client);
             Assert.Equal("true", agentHandler.Requests[0].Agent);
         }
+    }
+
+    private const string OldCredentials =
+        """{"version":1,"hosts":{"https://example.com/":{"user":{"token":"old-token","expiresAt":"2099-01-01T00:00:00Z","savedAt":"2026-01-01T00:00:00Z"}}},"targets":{}}""";
+
+    /// <summary>Answers the browser's redirect to the loopback port that the browser sign-in is waiting on.</summary>
+    private static bool FinishInBrowser(string url)
+    {
+        var asked = new Uri(url);
+        var state = UrlQuery.Value(asked, "state") ?? throw new InvalidOperationException("The sign-in URL has no state.");
+        var redirect = UrlQuery.Value(asked, "redirect_uri") ?? throw new InvalidOperationException("The sign-in URL has no redirect.");
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var answer = client.GetAsync($"{redirect}?code=test-code&state={Uri.EscapeDataString(state)}").GetAwaiter().GetResult();
+        return answer.IsSuccessStatusCode;
+    }
+
+    /// <summary>A host that serves OAuth discovery, the token exchange and the actor lookup.</summary>
+    private static FakeHandler OAuthHost(string origin, Func<HttpRequestMessage, HttpResponseMessage?>? handle = null)
+    {
+        var root = origin.TrimEnd('/');
+        return new FakeHandler((request, _) =>
+        {
+            if (handle?.Invoke(request) is { } handled)
+            {
+                return handled;
+            }
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/.well-known/oauth-protected-resource/api/authoring/v1")
+            {
+                return Reply.Json($$"""{"resource":"{{root}}/api/authoring/v1","authorization_servers":["{{root}}"]}""");
+            }
+            if (path == "/.well-known/oauth-authorization-server")
+            {
+                return Reply.Json($$"""{"issuer":"{{root}}","authorization_endpoint":"{{root}}/oauth/authorize","token_endpoint":"{{root}}/oauth/token","code_challenge_methods_supported":["S256"]}""");
+            }
+            if (request.Method == HttpMethod.Post && path == "/oauth/token")
+            {
+                return Reply.Json("""{"access_token":"fresh-token","refresh_token":"fresh-refresh","expires_in":3600}""");
+            }
+            if (path == "/api/authoring/v1/meta")
+            {
+                return Reply.Json("""{"actor":{"id":"u1","token":"t1"}}""");
+            }
+            return Reply.Problem(404, "not found");
+        });
+    }
+
+    [Theory(Timeout = 20000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SignInAsksForTheAdminScopeOnlyWhenChosen(bool admin)
+    {
+        using var temp = new TempDirectory();
+        var config = Path.Combine(temp.Path, "config");
+        var work = Path.Combine(temp.Path, "work");
+        Directory.CreateDirectory(config);
+        Directory.CreateDirectory(work);
+        var scopes = new List<string>();
+        var handler = OAuthHost("https://example.com");
+        var context = TestCli.Make(config, work, handler: () => handler, openBrowser: url =>
+        {
+            scopes.Add(UrlQuery.Value(new Uri(url), "scope") ?? "");
+            _ = Task.Run(() => FinishInBrowser(url));
+            return true;
+        });
+        await new Environments(context).SignInAsync(new EnvironmentRef("prod", new Uri("https://example.com/"), null, false), admin, CancellationToken.None);
+
+        Assert.Equal([admin ? BrowserSignIn.Scope + " admin" : BrowserSignIn.Scope], scopes);
+        var stored = new CredentialStore(context).Get(new Uri("https://example.com/"), agent: false);
+        Assert.NotNull(stored);
+        Assert.Equal("fresh-token", stored.Token);
+        Assert.Equal("fresh-refresh", stored.RefreshToken);
+        Assert.Equal("u1", stored.Actor);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task LocalSignInStaysLocalWhenAdminIsChosen()
+    {
+        using var temp = new TempDirectory();
+        var config = Path.Combine(temp.Path, "config");
+        var work = Path.Combine(temp.Path, "work");
+        Directory.CreateDirectory(config);
+        Directory.CreateDirectory(work);
+        var handler = new FakeHandler((request, _) =>
+        {
+            if (request.Method.Method == "POST" && request.RequestUri!.AbsolutePath == "/api/authoring/v1/auth/local")
+            {
+                return Reply.Json("""{"secret":"local-secret","token":{"id":"t1","user":"local-developer","expiresAt":"2099-01-01T00:00:00Z"}}""");
+            }
+            return Reply.Problem(404, "not found");
+        });
+        var context = TestCli.Make(config, work, handler: () => handler, openBrowser: url => throw new InvalidOperationException("No browser expected."));
+        await new Environments(context).SignInAsync(new EnvironmentRef("local", new Uri("http://localhost:5180/"), null, false), admin: true, CancellationToken.None);
+
+        Assert.Single(handler.Requests);
+        Assert.Equal("local-secret", new CredentialStore(context).Get(new Uri("http://localhost:5180/"), agent: false)!.Token);
+    }
+
+    [Theory(Timeout = 20000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocalSignInFallsBackToTheBrowserWithTheChosenScope(bool admin)
+    {
+        using var temp = new TempDirectory();
+        var config = Path.Combine(temp.Path, "config");
+        var work = Path.Combine(temp.Path, "work");
+        Directory.CreateDirectory(config);
+        Directory.CreateDirectory(work);
+        var scopes = new List<string>();
+        var handler = OAuthHost("http://localhost:5180", request =>
+            request.Method.Method == "POST" && request.RequestUri!.AbsolutePath == "/api/authoring/v1/auth/local"
+                ? Reply.Json("""{"type":"urn:aronia:problem:refused","title":"Refused","status":403,"code":"refused","reason":"localIdentityNotAllowed","detail":"Only a development environment, over loopback, issues the local developer identity."}""", 403)
+                : null);
+        var context = TestCli.Make(config, work, handler: () => handler, openBrowser: url =>
+        {
+            scopes.Add(UrlQuery.Value(new Uri(url), "scope") ?? "");
+            _ = Task.Run(() => FinishInBrowser(url));
+            return true;
+        });
+        await new Environments(context).SignInAsync(new EnvironmentRef("local", new Uri("http://localhost:5180/"), null, false), admin, CancellationToken.None);
+
+        Assert.Equal(1, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/auth/local"));
+        Assert.Equal([admin ? BrowserSignIn.Scope + " admin" : BrowserSignIn.Scope], scopes);
+        Assert.Equal("fresh-token", new CredentialStore(context).Get(new Uri("http://localhost:5180/"), agent: false)!.Token);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AFailedSignInKeepsTheStoredToken()
+    {
+        using var temp = new TempDirectory();
+        var config = Path.Combine(temp.Path, "config");
+        var work = Path.Combine(temp.Path, "work");
+        Directory.CreateDirectory(config);
+        Directory.CreateDirectory(work);
+        var credentials = Path.Combine(config, "credentials.json");
+        File.WriteAllText(credentials, OldCredentials);
+        var handler = OAuthHost("https://example.com", request =>
+            request.RequestUri!.AbsolutePath == "/oauth/token" ? Reply.Json("""{"error":"access_denied","error_description":"The person declined."}""", 400) : null);
+        var context = TestCli.Make(config, work, handler: () => handler, openBrowser: url => { _ = Task.Run(() => FinishInBrowser(url)); return true; });
+        var error = await Assert.ThrowsAsync<DevToolsException>(() =>
+            new Environments(context).SignInAsync(new EnvironmentRef("prod", new Uri("https://example.com/"), null, false), admin: true, CancellationToken.None));
+
+        Assert.Equal(Failure.NotSignedIn, error.Failure);
+        Assert.Equal(OldCredentials, File.ReadAllText(credentials));
+        Assert.Equal("old-token", new CredentialStore(context).Get(new Uri("https://example.com/"), agent: false)!.Token);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task ACancelledSignInKeepsTheStoredToken()
+    {
+        using var temp = new TempDirectory();
+        var config = Path.Combine(temp.Path, "config");
+        var work = Path.Combine(temp.Path, "work");
+        Directory.CreateDirectory(config);
+        Directory.CreateDirectory(work);
+        var credentials = Path.Combine(config, "credentials.json");
+        File.WriteAllText(credentials, OldCredentials);
+        using var stop = new CancellationTokenSource();
+        var handler = OAuthHost("https://example.com");
+        var context = TestCli.Make(config, work, handler: () => handler, openBrowser: url => { stop.Cancel(); return true; });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new Environments(context).SignInAsync(new EnvironmentRef("prod", new Uri("https://example.com/"), null, false), admin: true, stop.Token));
+
+        Assert.Equal(OldCredentials, File.ReadAllText(credentials));
+        Assert.Equal("old-token", new CredentialStore(context).Get(new Uri("https://example.com/"), agent: false)!.Token);
     }
 
     [Fact(Timeout = 20000)]

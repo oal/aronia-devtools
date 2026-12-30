@@ -50,7 +50,8 @@ The top bar leads to them, and all work alike. The line over the list finds word
 | Webhooks | the address, the filters and the deliveries |
 
 A redirect opens the entry it leads to. An entry opened from a changeset is shown as it is outside the changeset. Jobs, handlers and webhooks need a sign-in
-with admin rights: `aronia login --admin`.
+with admin rights. When a listing says they are missing, choose "Sign in with admin rights" and continue in the question. The token can manage users,
+tokens, webhooks and jobs, and the `aronia` CLI on this machine gets the same rights.
 
 ## What is read, and when
 

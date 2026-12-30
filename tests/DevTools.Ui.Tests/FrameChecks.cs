@@ -10,6 +10,22 @@ public class FrameChecks
     private static string? Heading(Bed bed) => (bed.Window.State as Notice)?.Heading;
     private static async Task Choose(Bed bed, string name) { await bed.Press(PhysicalKey.O, Bed.Ctrl); await bed.Type(name); await bed.Press(PhysicalKey.Enter); }
 
+    private static DevToolsException MissingAdmin() =>
+        new(Failure.Refused, "Admin rights are missing for local: 'jobs.list' needs the scope 'admin', which this token doesn't carry.",
+            "Sign in with admin rights for local.") { NeedsAdmin = true };
+
+    private sealed class RecordingEnvironments(IEnvironments inner) : IEnvironments
+    {
+        public List<(string Name, bool Admin)> SignIns { get; } = [];
+        public Task<IReadOnlyList<EnvironmentRef>> ListAsync(CancellationToken ct) => inner.ListAsync(ct);
+        public Task<IWorkspace> OpenAsync(EnvironmentRef environment, CancellationToken ct) => inner.OpenAsync(environment, ct);
+        public Task SignInAsync(EnvironmentRef environment, bool admin, CancellationToken ct)
+        {
+            SignIns.Add((environment.Name, admin));
+            return inner.SignInAsync(environment, admin, ct);
+        }
+    }
+
     [Fact]
     public Task The_first_start_offers_the_environments() => TestApp.Run(async bed =>
     {
@@ -56,6 +72,83 @@ public class FrameChecks
         if (bed.Window.Workspace is null) { await bed.Click(bed.Button("Sign in")); }
         await bed.Ready();
     }, environment: DemoEnvironments.Partner);
+
+    [Fact]
+    public Task Ordinary_sign_in_never_asks_for_admin_rights()
+    {
+        var pace = new HeldPace();
+        var environments = new RecordingEnvironments(new DemoEnvironments(pace, 3000, false));
+        return TestApp.Run(async bed =>
+        {
+            await bed.Until(() => Heading(bed) == "You are not signed in to partner", "the question");
+            Assert.False(bed.Window.Overlays.Open);
+            await bed.Click(bed.Button("Sign in"));
+            await bed.Until(() => environments.SignIns.Count == 1, "the sign-in");
+            Assert.Equal([("partner", false)], environments.SignIns);
+            Assert.False(bed.Window.Overlays.Open);
+            await bed.Ready();
+        }, pace, environment: DemoEnvironments.Partner, environments: environments);
+    }
+
+    [Fact]
+    public Task Needs_admin_offers_sign_in_and_asks_before_it_starts()
+    {
+        var pace = new HeldPace();
+        pace.Throw["listing"] = MissingAdmin();
+        var environments = new RecordingEnvironments(new DemoEnvironments(pace, 3000, false));
+        return TestApp.Run(async bed =>
+        {
+            await bed.Ready();
+            await bed.Open("Jobs");
+            Assert.Equal("Jobs can't be read", bed.List.Notice!.Heading);
+            Assert.Contains("Admin rights are missing", bed.Texts(bed.List.Notice));
+            Assert.DoesNotContain("aronia login --admin", bed.Texts(bed.List.Notice));
+            Assert.Contains(bed.Window.Commands, c => c.Title == "Sign in with admin rights" && c.CanRun);
+            await bed.Click(bed.Button("Sign in with admin rights"));
+            Assert.True(bed.Window.Overlays.Open);
+            var question = bed.Texts(bed.Window.Overlays);
+            Assert.Contains("The token can manage users, tokens, webhooks and jobs", question);
+            Assert.Contains("aronia CLI on this machine gets the same rights", question);
+            Assert.Empty(environments.SignIns);
+            await bed.Click(bed.Button("Cancel"));
+            await bed.Settle();
+            Assert.False(bed.Window.Overlays.Open);
+            Assert.Empty(environments.SignIns);
+            Assert.Equal("jobs", bed.List.Listing.Key);
+            await bed.Click(bed.Button("Sign in with admin rights"));
+            pace.Throw.Clear();
+            await bed.Click(bed.Button("Continue"));
+            await bed.Until(() => environments.SignIns.Count == 1, "the sign-in");
+            Assert.Equal([("local", true)], environments.SignIns);
+            await bed.Until(() => bed.Window.Workspace is not null && bed.Window.Place is ListingPlace { Listing.Key: "jobs", Reading: false } && bed.List.Table is not null, "jobs again");
+            Assert.Equal("jobs", bed.List.Listing.Key);
+        }, pace, environments: environments);
+    }
+
+    [Fact]
+    public Task Admin_sign_in_reopens_the_same_place_and_record()
+    {
+        var pace = new HeldPace();
+        var environments = new RecordingEnvironments(new DemoEnvironments(pace, 3000, false));
+        return TestApp.Run(async bed =>
+        {
+            await bed.Ready();
+            await bed.Open("Changesets");
+            await bed.Press(PhysicalKey.ArrowDown);
+            await bed.Record();
+            var id = bed.List.Drawer.Current!.Id;
+            Assert.NotNull(id);
+            Assert.Contains(bed.Window.Commands, c => c.Title == "Sign in with admin rights" && c.CanRun);
+            bed.Window.Run("Sign in with admin rights");
+            await bed.Settle();
+            Assert.True(bed.Window.Overlays.Open);
+            await bed.Click(bed.Button("Continue"));
+            await bed.Until(() => environments.SignIns.Count == 1, "the sign-in");
+            Assert.Equal([("local", true)], environments.SignIns);
+            await bed.Until(() => bed.Window.Place is ListingPlace { Listing.Key: "changesets", Reading: false } && ((ListingPlace)bed.Window.Place).Drawer.Current?.Id == id && ((ListingPlace)bed.Window.Place).Drawer.Pane?.Detail is not null, "the same record");
+            Assert.Equal(id, bed.List.Drawer.Current!.Id);
+        }, pace, environments: environments);
+    }
 
     [Theory]
     [InlineData("archive", "archive can't be reached", "No answer from old.example.net.")]
