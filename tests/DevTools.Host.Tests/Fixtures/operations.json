@@ -1447,6 +1447,943 @@
           }
         }
       ]
+    },
+    {
+      "name": "changesets.abandon",
+      "effect": "write",
+      "scope": "content:write",
+      "summary": "Abandon a changeset: its drafts are discarded and entries created in it removed, which can't be undone. Nothing published changes. A scheduled changeset must be unscheduled first. Confirmed with the token from a dry run.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/changesets/{changeset}/abandon",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "changeset": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The changeset's id."
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "changeset"
+        ]
+      },
+      "permissions": [
+        "content.write"
+      ],
+      "destructive": true,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Abandon a changeset",
+          "input": {
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "changesets.publish",
+      "effect": "publish",
+      "scope": "content:publish",
+      "summary": "Publish a changeset atomically: validate its whole future published state, then publish every draft and structural change, or nothing. With contentHash, refused when the content changed since.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/changesets/{changeset}/publish",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "changeset": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The changeset's id."
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "contentHash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "changeset"
+        ]
+      },
+      "permissions": [
+        "content.publish"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Publish what was reviewed",
+          "input": {
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01",
+            "contentHash": "sha256:0f1e2d",
+            "version": 4
+          }
+        }
+      ]
+    },
+    {
+      "name": "changesets.requestReview",
+      "effect": "write",
+      "scope": "content:write",
+      "summary": "Ask for the changeset to be reviewed: it is validated as publishing would, a checkpoint (reason review) is kept of each of its drafts, and it moves to in_review. A person then approves it (changesets.approve, on the approval page) or rejects it.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/changesets/{changeset}/request-review",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "changeset": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The changeset's id."
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "changeset"
+        ]
+      },
+      "permissions": [
+        "content.write"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Ask for a review",
+          "input": {
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01",
+            "comment": "Ready for Monday's launch"
+          }
+        }
+      ]
+    },
+    {
+      "name": "changesets.schedule",
+      "effect": "publish",
+      "scope": "content:publish",
+      "summary": "Schedule a changeset to publish at publishAt. It is validated against the future published state at that time (including earlier scheduled changesets), and refused if it would break a later one.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/changesets/{changeset}/schedule",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "changeset": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The changeset's id."
+          },
+          "publishAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "contentHash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "changeset",
+          "publishAt"
+        ]
+      },
+      "permissions": [
+        "content.publish"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Publish on Monday morning",
+          "input": {
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01",
+            "publishAt": "2027-03-08T07:00:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "name": "changesets.unschedule",
+      "effect": "publish",
+      "scope": "content:publish",
+      "summary": "Take a scheduled (or failed) changeset back to open, so it can be edited. Refused if a later scheduled changeset relies on it.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/changesets/{changeset}/unschedule",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "changeset": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The changeset's id."
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "changeset"
+        ]
+      },
+      "permissions": [
+        "content.publish"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Reopen a scheduled changeset",
+          "input": {
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "changesets.validate",
+      "effect": "read",
+      "scope": "content:read",
+      "summary": "Validate the changeset's whole future published state now, as publishing would: field rules, conflicts, publishing order, required references, uniqueness, routes and scheduled changesets.",
+      "idempotent": false,
+      "dryRun": false,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/changesets/{changeset}/validate",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "changeset": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The changeset's id."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "changeset"
+        ]
+      },
+      "permissions": [
+        "content.read"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Would it publish?",
+          "input": {
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "entries.duplicate",
+      "effect": "write",
+      "scope": "content:write",
+      "summary": "Copy an entry, every part as the layer has it (the shared draft, or a changeset's), into a new entry written as a draft, never published. A page gets a slug no page uses ({slug}-copy, then -copy-2, …) and goes right after the original. Other unique fields ([Unique]) are left empty in the copy (a uniqueCleared warning names each), to be filled in before it publishes.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/entries/{entry}/duplicate",
+        "successStatus": 201
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "entry": {
+            "type": "string",
+            "description": "An entry reference: an entry id (UUID), optionally followed by @version (a version id) or :locale; or the path or full URL of a published page.",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(@[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|:[A-Za-z0-9-]+)?|/.*|[A-Za-z][A-Za-z0-9_-]*:/.*)$",
+            "examples": [
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90:nb",
+              "/docs/routes"
+            ],
+            "x-aronia-reason": "badRef"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "changeset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "entry"
+        ]
+      },
+      "permissions": [
+        "content.write"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Duplicate a page in the shared drafts",
+          "input": {
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        },
+        {
+          "summary": "Duplicate it in a changeset",
+          "input": {
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "entries.restore",
+      "effect": "write",
+      "scope": "content:delete",
+      "summary": "Restore a deleted entry, with its drafts. It stays unpublished until it is published again.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/entries/{entry}/restore",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "entry": {
+            "type": "string",
+            "description": "An entry reference: an entry id (UUID), optionally followed by @version (a version id) or :locale; or the path or full URL of a published page.",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(@[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|:[A-Za-z0-9-]+)?|/.*|[A-Za-z][A-Za-z0-9_-]*:/.*)$",
+            "examples": [
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90:nb",
+              "/docs/routes"
+            ],
+            "x-aronia-reason": "badRef"
+          },
+          "changeset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "entry"
+        ]
+      },
+      "permissions": [
+        "content.delete"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Restore a deleted entry",
+          "input": {
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        }
+      ]
+    },
+    {
+      "name": "entries.unpublish",
+      "effect": "publish",
+      "scope": "content:publish",
+      "summary": "Unpublish an entry, or some of its variants. Refused while published content requires it (a required reference), or while a tree page has live children. The content stays as a shared draft.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/entries/{entry}/unpublish",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "entry": {
+            "type": "string",
+            "description": "An entry reference: an entry id (UUID), optionally followed by @version (a version id) or :locale; or the path or full URL of a published page.",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(@[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|:[A-Za-z0-9-]+)?|/.*|[A-Za-z][A-Za-z0-9_-]*:/.*)$",
+            "examples": [
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90:nb",
+              "/docs/routes"
+            ],
+            "x-aronia-reason": "badRef"
+          },
+          "locales": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "changeset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "entry"
+        ]
+      },
+      "permissions": [
+        "content.publish"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Unpublish everywhere",
+          "input": {
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        },
+        {
+          "summary": "Unpublish nb, in a changeset",
+          "input": {
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+            "locales": [
+              "nb"
+            ],
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "handlers.forget",
+      "effect": "write",
+      "scope": "admin",
+      "summary": "Remove the cursor and the parked events of an event handler that is no longer declared (a renamed or removed handler). A declared handler can't be forgotten.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/handlers/{handler}/forget",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "handler": {
+            "type": "string",
+            "description": "The event handler's name."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handler"
+        ]
+      },
+      "permissions": [
+        "handlers.manage"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Forget a removed handler",
+          "input": {
+            "handler": "search.mirror"
+          }
+        }
+      ]
+    },
+    {
+      "name": "handlers.replay",
+      "effect": "write",
+      "scope": "admin",
+      "summary": "Replay a handler's parked events (one, or all of them): the worker handles them again, before the events at its cursor, and a replay that fails is parked again with its new error.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/handlers/{handler}/replay",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "handler": {
+            "type": "string",
+            "description": "The event handler's name."
+          },
+          "event": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handler"
+        ]
+      },
+      "permissions": [
+        "handlers.manage"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Replay every parked event of a handler",
+          "input": {
+            "handler": "search.mirror"
+          }
+        },
+        {
+          "summary": "Replay one parked event",
+          "input": {
+            "handler": "search.mirror",
+            "event": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        }
+      ]
+    },
+    {
+      "name": "handlers.skip",
+      "effect": "write",
+      "scope": "admin",
+      "summary": "Move a handler past the event it is waiting on (one it keeps failing on, a blocking handler's above all, or one whose handling keeps waiting for another operation): the event is parked, so it can still be replayed, and the handler goes on with the next. Needs the confirm token from a dry run.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/handlers/{handler}/skip",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "handler": {
+            "type": "string",
+            "description": "The event handler's name."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handler"
+        ]
+      },
+      "permissions": [
+        "handlers.manage"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Skip the event a handler is stuck on",
+          "input": {
+            "handler": "search.mirror"
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema.apply",
+      "effect": "write",
+      "scope": "schema:apply",
+      "summary": "Apply the schema plan: run its data actions (indexes, renamed type keys, recomputed routes, rebuilt documents, prunes) and record the code's manifest as applied. Unsupported steps are refused with the step named; destructive ones need allowDestructive and, outside development, a person's approval of the plan (schema.approve).",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/schema/apply",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "expectedHash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "allowDestructive": {
+            "type": "boolean"
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "permissions": [
+        "schema.apply"
+      ],
+      "destructive": true,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Apply the plan that was reviewed",
+          "input": {
+            "expectedHash": "sha256:4be1"
+          }
+        },
+        {
+          "summary": "Apply with prunes",
+          "input": {
+            "allowDestructive": true
+          }
+        },
+        {
+          "summary": "Apply an approved plan with prunes",
+          "input": {
+            "allowDestructive": true,
+            "plan": "sha256:9c0d"
+          }
+        }
+      ]
+    },
+    {
+      "name": "webhooks.delete",
+      "effect": "write",
+      "scope": "admin",
+      "summary": "Remove a webhook and its deliveries. Webhooks from configuration are removed there.",
+      "idempotent": true,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/webhooks/{webhook}/delete",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "webhook": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The webhook's id."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "webhook"
+        ]
+      },
+      "permissions": [
+        "webhooks.manage"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Remove a webhook",
+          "input": {
+            "webhook": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f91"
+          }
+        }
+      ]
+    },
+    {
+      "name": "webhooks.test",
+      "effect": "external",
+      "scope": "admin",
+      "summary": "Send a signed webhook.test message to a webhook now and return the delivery with the receiver's response (aronia webhooks test).",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/webhooks/{webhook}/test",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "webhook": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The webhook's id."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "webhook"
+        ]
+      },
+      "permissions": [
+        "webhooks.manage"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Ping a webhook",
+          "input": {
+            "webhook": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f91"
+          }
+        }
+      ]
+    },
+    {
+      "name": "webhooks.update",
+      "effect": "write",
+      "scope": "admin",
+      "summary": "Change a webhook: its URL, events, filters, headers or secret, or enable it again (which resets its failure count). Webhooks from configuration are changed there.",
+      "idempotent": true,
+      "dryRun": true,
+      "http": {
+        "method": "PATCH",
+        "path": "/api/authoring/v1/webhooks/{webhook}",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "webhook": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The webhook's id."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "events": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "sites": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "types": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "locales": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "secret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "include": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "where": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "select": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visibility": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "webhook"
+        ]
+      },
+      "permissions": [
+        "webhooks.manage"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Enable a disabled webhook",
+          "input": {
+            "webhook": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f91",
+            "enabled": true
+          }
+        },
+        {
+          "summary": "Carry drafts of one type",
+          "input": {
+            "webhook": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f91",
+            "events": [
+              "entry.draftSaved"
+            ],
+            "types": [
+              "article"
+            ],
+            "include": "document",
+            "select": "title"
+          }
+        }
+      ]
     }
   ],
   "access": {
@@ -1472,7 +2409,17 @@
       "redirects.list",
       "statistics.bots",
       "uploads.create",
-      "uploads.file"
+      "uploads.file",
+      "entries.unpublish",
+      "entries.duplicate",
+      "entries.restore",
+      "changesets.publish",
+      "changesets.schedule",
+      "changesets.unschedule",
+      "changesets.requestReview",
+      "changesets.validate",
+      "changesets.abandon",
+      "schema.apply"
     ]
   },
   "accessWithAdmin": {
@@ -1502,7 +2449,23 @@
       "system.reset",
       "uploads.create",
       "uploads.file",
-      "webhooks.redeliver"
+      "webhooks.redeliver",
+      "entries.unpublish",
+      "entries.duplicate",
+      "entries.restore",
+      "changesets.publish",
+      "changesets.schedule",
+      "changesets.unschedule",
+      "changesets.requestReview",
+      "changesets.validate",
+      "changesets.abandon",
+      "schema.apply",
+      "webhooks.test",
+      "webhooks.update",
+      "webhooks.delete",
+      "handlers.replay",
+      "handlers.skip",
+      "handlers.forget"
     ]
   },
   "job": {
