@@ -1,7 +1,8 @@
 # Aronia DevTools
 
 A desktop app for developers to look through an Aronia host: every type and entry, with its fields, JSON, references and history, and the
-host's changesets, schema, jobs, event handlers, webhooks and redirects. It only reads. It is written in C# with Avalonia, without XAML, and compiles to a native program.
+host's changesets, schema, jobs, event handlers, webhooks and redirects. It also runs any of the host's operations from a form, and nothing is written before you have agreed to a
+review of it. It is written in C# with Avalonia, without XAML, and compiles to a native program.
 
 ```sh
 dotnet run -c Release --project src/DevTools                  # the environments the Aronia CLI knows
@@ -57,6 +58,28 @@ A redirect opens the entry it leads to. An entry opened from a changeset is show
 with admin rights. When a listing says they are missing, choose "Sign in with admin rights" and continue in the question. The token can manage users,
 tokens, webhooks and jobs, and the `aronia` CLI on this machine gets the same rights.
 
+## Running an operation
+
+"Operations" in the top bar, or Alt+0, lists every operation the host has. Type to find one by its name or by what it does. Ctrl+P finds them too. An operation that
+can't be run from here is listed with the reason. A button on an entry or a record, or Ctrl+Shift+A, opens an operation with its form filled in.
+
+The form shows what is required first. An optional input is a name to press, and is left out of the call until you do. Left out, `null` and an empty text are
+three different things, and the menu beside an input chooses between them. Ctrl+E fills in one of the host's examples, and Ctrl+J shows the whole input as JSON.
+What you typed is kept while the app is open, until you change environment.
+
+Ctrl+Enter goes on. An operation that only reads gives its answer at once. Any other is tried by the host without changing anything, and a review shows the
+environment, where it writes, what would change, and what the host couldn't try. A review holds for some minutes, and changing the input ends it. How you agree depends
+on the environment:
+
+| Environment | To agree |
+|---|---|
+| Development or test, on this machine | Enter or a click. Only a click when the operation can delete |
+| Development, test or staging elsewhere | a click |
+| Production, or a kind the app doesn't know | type the environment's name, then click |
+
+When no answer comes, the call may have been carried out. "Ask again" sends the same call with the same key, so the host doesn't do it twice. A new review is a new
+call, and says so. A secret, such as a new token, is shown once, with a button that copies it.
+
 ## What is read, and when
 
 A host that supports `select` on `entries.find` gives a page's fields with its list. Older hosts give the fields of one entry for each request, and allow a
@@ -83,8 +106,8 @@ configuration folder. The demo has a `demo.json` of its own. A missing or broken
 ## The code
 
 - `src/DevTools.Core` has the contract between the app and a host, the queries and the facets.
-- `src/DevTools.Host` signs in and reads from a host.
-- `src/DevTools` is the app. `Frame` has the window, the environments, the commands and the overlays. `Content` and `Records` are the places in it, and `Demo` the made-up content.
+- `src/DevTools.Host` signs in, reads from a host and sends what a person agreed to.
+- `src/DevTools` is the app. `Frame` has the window, the environments, the commands and the overlays. `Content`, `Records` and `Operations` are the places in it, and `Demo` the made-up content.
 - `tests/DevTools.Ui.Tests` drives the real window without a screen, and takes pictures of it.
 
 A new place implements `IPlace` and gives its commands. The shortcuts overlay and the command palette are drawn from those.

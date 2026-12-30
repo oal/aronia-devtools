@@ -51,7 +51,14 @@ public sealed class RecordPane : UserPanel
     public RecordDetail? Detail { get; private set; }
     public Exception? Error { get; private set; }
 
-    public RecordPane(IRecords records, Action<Target, string?> follow, Action<RecordTab> tabbed)
+    /// <summary>What stands before the record on its page.</summary>
+    public IReadOnlyList<Block> Lead { get; init; } = [];
+
+    /// <summary>For something to agree to: warnings come before everything else, and what changes before the single facts.</summary>
+    public bool Weighed { get; init; }
+
+    /// <param name="headed">Whether it has the record's title over it. A page that says what it is about has its own.</param>
+    public RecordPane(IRecords records, Action<Target, string?> follow, Action<RecordTab> tabbed, bool headed = true)
     {
         (_records, _follow, _tabbed) = (records, follow, tabbed);
         var copy = Ui.Button("Copy", () => { if (Detail is { } d) { _records.Copy(d.Json, "the JSON"); } }).Named("Copy the JSON");
@@ -67,6 +74,7 @@ public sealed class RecordPane : UserPanel
             _tabs.Children.Add(head);
         }
         var head_ = Ui.Cells("*,Auto", "Auto", _title.At(), _state.Margin(12).At(1)).Margin(Side, 8, Side);
+        head_.IsVisible = headed;
         Content = Ui.Box(Ui.Cells("*", "Auto,Auto,*", head_.At(), _tabs.Margin(10, 5, 10, 5).At(0, 1), Ui.Box(_body, border: new(0, 1, 0, 0)).At(0, 2)), Ui.Surface);
         KeyDown += (_, e) =>
         {
@@ -165,12 +173,28 @@ public sealed class RecordPane : UserPanel
 
     private List<Block> Blocks(RecordDetail detail)
     {
-        List<Block> blocks = [new(6, (_, _) => new Border { Height = 6 }), .. Facts(detail.Facts)];
-        foreach (var section in detail.Sections) { blocks.AddRange(Part(detail, section)); }
-        if (blocks.Count == 1) { blocks.Add(Words("The host says nothing more of this.", Ui.Ink3)); }
+        List<Block> blocks = [new(6, (_, _) => new Border { Height = 6 }), .. Lead];
+        var before = blocks.Count;
+        var (first, rest) = Weighed ? (detail.Facts.Where(f => Needs(f.Value.Tone)).ToList(), detail.Facts.Where(f => !Needs(f.Value.Tone)).ToList()) : ([.. detail.Facts], []);
+        blocks.AddRange(Facts(first));
+        foreach (var section in detail.Sections.Where(s => Weighed && Weighs(s)).OrderBy(s => s is ChangesSection)) { blocks.AddRange(Part(detail, section)); }
+        blocks.AddRange(Facts(rest));
+        foreach (var section in Weighed ? detail.Sections.Where(s => !Weighs(s)) : detail.Sections) { blocks.AddRange(Part(detail, section)); }
+        if (blocks.Count == before) { blocks.Add(Words("The host says nothing more of this.", Ui.Ink3)); }
         blocks.Add(new(20, (_, _) => new Border { Height = 20 }));
         return blocks;
     }
+
+    /// <summary>Warnings and changes. A list whose rows ask for attention is a warning, whatever it is called.</summary>
+    private static bool Weighs(Section s) => s is ChangesSection || Loud(s);
+
+    /// <summary>Whether a section says something to notice before anything else.</summary>
+    public static bool Loud(Section s) => Needs(s.NoteTone) || s switch
+    {
+        RecordsSection r => r.Records.Any(x => x.Cells.Any(v => Needs(v.Tone))),
+        ChangesSection c => c.Changes.Any(Needs),
+        _ => false,
+    };
 
     private IEnumerable<Block> Facts(IReadOnlyList<Fact> facts)
     {

@@ -120,6 +120,33 @@ public sealed class Bed(MainWindow window, HeldPace pace)
         await Until(() => window.Place is ListingPlace { Reading: false, Busy: false }, listing);
     }
 
+    public OperationsPlace Ops => window.Operations;
+
+    /// <summary>Goes to the operations.</summary>
+    public async Task Operations()
+    {
+        await Ready();
+        await Press(PhysicalKey.Digit0, Alt);
+        await Until(() => window.Place == Ops && Ops.All.Count > 0, "the operations");
+    }
+
+    /// <summary>Opens an operation with this input, as a button elsewhere does.</summary>
+    /// <param name="go">Whether one that only reads runs at once.</param>
+    public async Task Form(string operation, string json, bool go = true)
+    {
+        if (go) { window.Run(new OperationCall(operation, json)); } else { Ops.Open(new OperationCall(operation, json), form: true); }
+        await Until(() => Ops.Work?.Operation.Name == operation, operation);
+    }
+
+    public Task Check() => Press(PhysicalKey.Enter, Ctrl);
+
+    public async Task Reviewed(string operation, string json)
+    {
+        await Form(operation, json);
+        await Check();
+        await Until(() => Ops.Review is not null, "the review");
+    }
+
     /// <summary>Waits for the chosen record.</summary>
     public Task Record() => Until(() => List.Drawer is { Current.Id: not null, Pane.Detail: not null }, "the record");
 

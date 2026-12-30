@@ -16,6 +16,7 @@ public sealed class RecordDrawer : UserPanel
     private readonly IRecords _records;
     private readonly Listing _listing;
     private readonly Action<Target, string?> _leave;
+    private readonly Func<IReadOnlyList<DetailAction>, Tap?> _offer;
     private readonly List<(RecordStep Step, RecordPane Pane)> _steps = [];
     private readonly StackPanel _crumbs = Ui.Across(1), _acts = Ui.Across(2);
     private readonly Decorator _body = new();
@@ -35,9 +36,10 @@ public sealed class RecordDrawer : UserPanel
 
     /// <param name="leave">Goes to what belongs in another place.</param>
     /// <param name="about">Leaves the record that is chosen.</param>
-    public RecordDrawer(IRecords records, Listing listing, Action<Target, string?> leave, Action about, Action turn, Action close)
+    /// <param name="offer">Makes the button for what can be done with a record.</param>
+    public RecordDrawer(IRecords records, Listing listing, Action<Target, string?> leave, Action about, Action turn, Action close, Func<IReadOnlyList<DetailAction>, Tap?> offer)
     {
-        (_records, _listing, _leave) = (records, listing, leave);
+        (_records, _listing, _leave, _offer) = (records, listing, leave, offer);
         _back = Ui.IconButton(Ui.Left, "Back along the trail", () => Go(-1), "Alt+Left");
         _forward = Ui.IconButton(Ui.Right, "Forward along the trail", () => Go(1), "Alt+Right");
         _aboutTap = Ui.IconButton(Ui.Info, "About the list", about, "Ctrl+0");
@@ -155,6 +157,7 @@ public sealed class RecordDrawer : UserPanel
             if (on) { Dispatcher.UIThread.Post(() => crumb.BringIntoView()); }
         }
         _acts.Children.Clear();
+        if (Pane?.Detail is { } detail && _offer(detail.Actions) is { } offered) { _acts.Children.Add(offered); }
         if (Current is not { Id: { } id } step) { return; }
         if (step.Listing != _listing.Key) { _acts.Children.Add(Act("Show in its list", () => _leave(new RecordTarget(step.Listing, id), step.Title))); }
         _acts.Children.Add(Act("Copy id", () => _records.Copy(Pane?.Detail?.Id ?? id, "the id")));

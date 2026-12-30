@@ -5,7 +5,7 @@ using Avalonia.Media.TextFormatting;
 namespace Aronia.DevTools;
 
 /// <summary>
-/// One line of text in the monospaced font, cut to a width. Text the font covers becomes a glyph run without shaping; anything else (other scripts, emoji) falls back to a TextLayout with its font fallback.
+/// One line of text, cut to a width. Text that the monospaced font covers becomes a glyph run without shaping; anything else (other scripts, emoji) falls back to a TextLayout with its font fallback.
 /// </summary>
 public sealed class CellText : IDisposable
 {
@@ -18,7 +18,8 @@ public sealed class CellText : IDisposable
     public double Height { get; }
 
     /// <param name="ink">Only the fallback needs it here. The glyph run takes its ink when it is drawn.</param>
-    public CellText(string text, Typeface typeface, double size, double max, IBrush ink)
+    /// <param name="even">Whether every letter of the font is as wide as the next. Other fonts are shaped.</param>
+    public CellText(string text, Typeface typeface, double size, double max, IBrush ink, bool even = true)
     {
         var face = typeface.GlyphTypeface;
         var scale = size / face.Metrics.DesignEmHeight;
@@ -29,7 +30,13 @@ public sealed class CellText : IDisposable
             var end = (int)(max / 2) + 2;
             text = text[..(char.IsHighSurrogate(text[end - 1]) ? end - 1 : end)];
         }
-        // Every letter of the font is as wide as the next, so a glyph is its number alone.
+        if (!even)
+        {
+            _layout = new TextLayout(text, typeface, size, ink, textTrimming: TextTrimming.CharacterEllipsis, maxWidth: Math.Max(1, max), maxLines: 1);
+            Width = _layout.WidthIncludingTrailingWhitespace;
+            return;
+        }
+        // Every letter is as wide as the next, so a glyph is its number alone.
         var advance = Advance(face, scale);
         var room = (int)((max + 0.01) / advance);
         var cut = text.Length > room;
