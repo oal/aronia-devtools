@@ -6,10 +6,17 @@ namespace Aronia.DevTools.Host;
 /// <summary>
 /// Draws the answer of any operation as a record: warnings first, then <c>changes</c> and <c>items</c>, then every other list and object under its own
 /// name. Single values are facts under the names they have in the JSON. What isn't drawn is in <see cref="RecordDetail.Json"/>, which has the whole answer.
+/// Public for the demo, which draws its made-up answers the same way.
 /// </summary>
-internal static class Answers
+public static class Answers
 {
     private const string More = "This is one page, and the host has more. Its 'next' is the cursor for the next call.";
+
+    public static RecordDetail Read(string title, string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return Read(title, document.RootElement);
+    }
 
     public static RecordDetail Read(string title, JsonElement answer)
     {

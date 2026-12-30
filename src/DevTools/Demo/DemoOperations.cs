@@ -158,7 +158,7 @@ public sealed class DemoOperations
         var number = Interlocked.Increment(ref _reviewCounter);
         var previewJson = BuildJson(operation, doc.RootElement, number, dryRun: true, secret: true);
         using var previewDoc = JsonDocument.Parse(previewJson);
-        return new DemoReview(this, operation, call, DemoAnswers.Read(operation.Name, previewDoc.RootElement),
+        return new DemoReview(this, operation, call, Host.Answers.Read(operation.Name, previewDoc.RootElement),
             Consents.For(_kind, _environment.Url, operation), _now().AddMinutes(10), number)
         {
             Destination = DestinationOf(operation, doc.RootElement),
@@ -244,7 +244,7 @@ public sealed class DemoOperations
                 _changesetTitles[ChangesetIdOf(review.Number)] = title;
             }
         }
-        return new Outcome.Done(DemoAnswers.Read(operation.Name, json), Repeated: repeated,
+        return new Outcome.Done(Host.Answers.Read(operation.Name, json), Repeated: repeated,
             Run: operation.Name == "jobs.run" ? RunIdOf(review.Number) : null);
     }
 
@@ -820,7 +820,7 @@ public sealed class DemoOperations
     private RecordDetail ReadEntries(JsonElement input)
     {
         var json = EntriesFindJson(input, out var first);
-        var detail = DemoAnswers.Read("entries.find", json);
+        var detail = Host.Answers.Read("entries.find", json);
         return first is { } id
             ? detail with { Actions = [new OperationAction("Read the first entry", new OperationCall("entries.get", $"{{\"entry\":\"{id}\"}}"))] }
             : detail;
@@ -877,7 +877,7 @@ public sealed class DemoOperations
     {
         var json = EntriesGetJson(input);
         var detail = _content.Detail(Guid.Parse(Str(input, "entry")!), Str(input, "locale"));
-        return DemoAnswers.Read("entries.get", json) with { Actions = detail.Actions };
+        return Host.Answers.Read("entries.get", json) with { Actions = detail.Actions };
     }
 
     private string StatisticsJson(JsonElement input)
@@ -931,7 +931,7 @@ public sealed class DemoOperations
         });
     }
 
-    private RecordDetail ReadStatistics(JsonElement input) => DemoAnswers.Read("statistics.pages", StatisticsJson(input));
+    private RecordDetail ReadStatistics(JsonElement input) => Host.Answers.Read("statistics.pages", StatisticsJson(input));
 
     private (DemoType Type, int Row, Guid Id, string Title, string Status, string? Url, string Locale) Resolve(JsonElement input, string kind)
     {

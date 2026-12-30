@@ -3,7 +3,8 @@
 Aronia DevTools: a desktop tool in which developers do much of what the `aronia` CLI does. **[docs/plan.md](docs/plan.md) has the goal, the decisions and the
 order of work. Read it before you add anything**, and change it in the same commit when a decision changes. `src/DevTools.Core` is the contract (`Contracts.cs`,
 and `Operations.cs` for what writes), the query line and the facets. `src/DevTools.Host` talks to the host and holds the data. `src/DevTools` is the Avalonia UI.
-The UI and the host side know only Core, except for the one line that starts the app with the real environments. Change the contract on purpose, and say so.
+The UI and the host side know only Core, except for the one line that starts the app with the real environments and the
+demo, which draws its answers with `Answers`. Change the contract on purpose, and say so.
 
 - **Nothing is written without a review** that the host answered as a dry run and a person agreed to ([the rules](docs/plan.md#rules-for-writing-from-step-3-on)). Only `Writer` sends such calls,
   and everything else is a GET. `Writer` and `TokenSource` have attack tests: change them with a test that failed first, and have someone else review it.
