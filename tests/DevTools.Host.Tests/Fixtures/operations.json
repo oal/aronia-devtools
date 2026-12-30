@@ -10,7 +10,7 @@
       "dryRun": false,
       "http": {
         "method": "GET",
-        "path": "access",
+        "path": "/api/authoring/v1/access",
         "successStatus": 200
       },
       "input": {
@@ -39,7 +39,7 @@
       "dryRun": false,
       "http": {
         "method": "GET",
-        "path": "entries",
+        "path": "/api/authoring/v1/entries",
         "successStatus": 200
       },
       "input": {
@@ -209,7 +209,7 @@
       "dryRun": true,
       "http": {
         "method": "POST",
-        "path": "entries",
+        "path": "/api/authoring/v1/entries",
         "successStatus": 201
       },
       "input": {
@@ -393,7 +393,7 @@
       "dryRun": true,
       "http": {
         "method": "PATCH",
-        "path": "entries/{entry}",
+        "path": "/api/authoring/v1/entries/{entry}",
         "successStatus": 200
       },
       "input": {
@@ -573,7 +573,7 @@
       "dryRun": true,
       "http": {
         "method": "POST",
-        "path": "entries/{entry}/conflicts",
+        "path": "/api/authoring/v1/entries/{entry}/conflicts",
         "successStatus": 200
       },
       "input": {
@@ -674,7 +674,7 @@
       "dryRun": false,
       "http": {
         "method": "GET",
-        "path": "statistics/bots",
+        "path": "/api/authoring/v1/statistics/bots",
         "successStatus": 200
       },
       "input": {
@@ -727,7 +727,7 @@
       "dryRun": false,
       "http": {
         "method": "GET",
-        "path": "redirects",
+        "path": "/api/authoring/v1/redirects",
         "successStatus": 200
       },
       "input": {
@@ -847,7 +847,7 @@
       "dryRun": true,
       "http": {
         "method": "POST",
-        "path": "plans/apply",
+        "path": "/api/authoring/v1/plans/apply",
         "successStatus": 200
       },
       "input": {
@@ -1024,7 +1024,7 @@
       "dryRun": true,
       "http": {
         "method": "POST",
-        "path": "entries/{entry}/publish",
+        "path": "/api/authoring/v1/entries/{entry}/publish",
         "successStatus": 200
       },
       "input": {
@@ -1102,7 +1102,7 @@
       "dryRun": true,
       "http": {
         "method": "POST",
-        "path": "entries/{entry}/delete",
+        "path": "/api/authoring/v1/entries/{entry}/delete",
         "successStatus": 200
       },
       "input": {
@@ -1162,7 +1162,7 @@
       "dryRun": true,
       "http": {
         "method": "POST",
-        "path": "system/reset",
+        "path": "/api/authoring/v1/system/reset",
         "successStatus": 200
       },
       "input": {
@@ -1192,7 +1192,7 @@
       "dryRun": true,
       "http": {
         "method": "POST",
-        "path": "webhooks/deliveries/{delivery}/redeliver",
+        "path": "/api/authoring/v1/webhooks/deliveries/{delivery}/redeliver",
         "successStatus": 200
       },
       "input": {
@@ -1232,7 +1232,7 @@
       "dryRun": true,
       "http": {
         "method": "POST",
-        "path": "jobs/{job}/run",
+        "path": "/api/authoring/v1/jobs/{job}/run",
         "successStatus": 202
       },
       "input": {
@@ -1275,7 +1275,7 @@
       "dryRun": true,
       "http": {
         "method": "POST",
-        "path": "uploads",
+        "path": "/api/authoring/v1/uploads",
         "successStatus": 201
       },
       "input": {
@@ -1300,7 +1300,7 @@
       "dryRun": false,
       "http": {
         "method": "GET",
-        "path": "uploads/{sha256}/file",
+        "path": "/api/authoring/v1/uploads/{sha256}/file",
         "successStatus": 200
       },
       "input": {
@@ -1371,7 +1371,7 @@
       "dryRun": false,
       "http": {
         "method": "GET",
-        "path": "example/tree",
+        "path": "/api/authoring/v1/example/tree",
         "successStatus": 200
       },
       "input": {

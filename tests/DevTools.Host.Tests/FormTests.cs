@@ -168,7 +168,7 @@ public class FormTests
         Assert.Equal("entry", form.Find("/entry")?.Key);
         Assert.Null(form.Find("/nope"));
         Assert.Null(form.Find(""));
-        Assert.Equal("op", form.InputAt("/ops/0/op")?.Key);
+        Assert.Equal("op", form.Find("/ops/0/op")?.Key);
 
         var plans = await OperationAsync("plans.apply");
         var planForm = new Form(plans);

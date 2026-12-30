@@ -97,9 +97,9 @@ public class OperationCatalogTests
             {
                 if (UrlQuery.Value(request.RequestUri, "cursor") == "page-2")
                 {
-                    return Reply.Json("""{"items":[{"name":"zm.one","effect":"read","scope":"content:read","summary":"","http":{"method":"GET","path":"zm/one"},"input":{"type":"object"}}],"next":null}""");
+                    return Reply.Json("""{"items":[{"name":"zm.one","effect":"read","scope":"content:read","summary":"","http":{"method":"GET","path":"/api/authoring/v1/zm/one"},"input":{"type":"object"}}],"next":null}""");
                 }
-                return Reply.Json("""{"items":[{"name":"am.one","effect":"read","scope":"content:read","summary":"","http":{"method":"GET","path":"am/one"},"input":{"type":"object"}}],"next":"page-2"}""");
+                return Reply.Json("""{"items":[{"name":"am.one","effect":"read","scope":"content:read","summary":"","http":{"method":"GET","path":"/api/authoring/v1/am/one"},"input":{"type":"object"}}],"next":"page-2"}""");
             }
             if (path == "/api/authoring/v1/access")
             {
@@ -145,12 +145,24 @@ public class OperationCatalogTests
         var list = await catalog.ListAsync(CancellationToken.None);
         Assert.Equal(16, list.Count);
         Assert.Equal(2, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/operations"));
-        // The access read that worked is kept.
-        Assert.Equal(1, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/access"));
+        Assert.Equal(2, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/access"));
     }
 
     [Fact(Timeout = 20000)]
-    public async Task AFailedAccessReadIsNotKeptAndOperationsAreKept()
+    public async Task EveryScopeIncludesAdmin()
+    {
+        var handler = new FakeHandler((request, _) => Reply.Json(request.RequestUri!.AbsolutePath.EndsWith("/access", StringComparison.Ordinal)
+            ? """{"scopes":["*"],"operations":["jobs.list"]}"""
+            : """{"items":[{"name":"jobs.list","effect":"read","scope":"admin","http":{"method":"GET","path":"/api/authoring/v1/jobs"},"input":{"type":"object"}}]}"""));
+        using var session = Session(handler);
+        var found = (await new OperationCatalog(session).GetAsync("jobs.list", CancellationToken.None));
+        Assert.Null(found.Operation.Blocked);
+        Assert.False(found.Operation.NeedsAdmin);
+        Assert.Equal("jobs", found.Path);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AFailedAccessReadIsNotKept()
     {
         var failures = 1;
         var handler = new FakeHandler((request, _) =>
@@ -172,7 +184,7 @@ public class OperationCatalogTests
         var first = await Assert.ThrowsAsync<DevToolsException>(() => catalog.ListAsync(CancellationToken.None));
         Assert.Equal(Failure.Unreachable, first.Failure);
         Assert.Equal(16, (await catalog.ListAsync(CancellationToken.None)).Count);
-        Assert.Equal(1, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/operations"));
+        Assert.Equal(2, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/operations"));
         Assert.Equal(2, handler.Requests.Count(r => r.PathAndQuery == "/api/authoring/v1/access"));
     }
 
@@ -253,15 +265,15 @@ public class OperationCatalogTests
             {
               "items": [
                 { "name": "example.noRoute", "effect": "mystery", "scope": "content:read", "summary": "", "http": null, "input": { "type": "object" } },
-                { "name": "example.unknownEffect", "effect": "mystery", "scope": "content:read", "summary": "", "dryRun": true, "http": { "method": "GET", "path": "example/unknown" }, "input": { "type": "object" } },
-                { "name": "example.noDryRun", "effect": "write", "scope": "content:write", "summary": "", "dryRun": false, "http": { "method": "POST", "path": "example/write" }, "input": { "type": "object" } },
-                { "name": "example.absolute", "effect": "read", "scope": "content:read", "summary": "", "http": { "method": "GET", "path": "/api/authoring/v1/steal" }, "input": { "type": "object" } },
-                { "name": "example.escape", "effect": "read", "scope": "content:read", "summary": "", "http": { "method": "GET", "path": "../elsewhere" }, "input": { "type": "object" } },
+                { "name": "example.unknownEffect", "effect": "mystery", "scope": "content:read", "summary": "", "dryRun": true, "http": { "method": "GET", "path": "/api/authoring/v1/example/unknown" }, "input": { "type": "object" } },
+                { "name": "example.noDryRun", "effect": "write", "scope": "content:write", "summary": "", "dryRun": false, "http": { "method": "POST", "path": "/api/authoring/v1/example/write" }, "input": { "type": "object" } },
+                { "name": "example.absolute", "effect": "read", "scope": "content:read", "summary": "", "http": { "method": "GET", "path": "/api/query/v1/steal" }, "input": { "type": "object" } },
+                { "name": "example.escape", "effect": "read", "scope": "content:read", "summary": "", "http": { "method": "GET", "path": "/api/authoring/v1/../elsewhere" }, "input": { "type": "object" } },
                 { "name": "example.remote", "effect": "read", "scope": "content:read", "summary": "", "http": { "method": "GET", "path": "https://elsewhere.example.com/steal" }, "input": { "type": "object" } },
-                { "name": "example.query", "effect": "read", "scope": "content:read", "summary": "", "http": { "method": "GET", "path": "example/tree?x=1" }, "input": { "type": "object" } },
-                { "name": "uploads.create", "effect": "mystery", "scope": "content:write", "summary": "", "dryRun": true, "http": { "method": "POST", "path": "uploads" }, "input": { "type": "object" } },
-                { "name": "example.notAllowed", "effect": "read", "scope": "content:read", "summary": "", "http": { "method": "GET", "path": "example/allowed" }, "input": { "type": "object" } },
-                { "name": "example.changesetOnly", "effect": "write", "scope": "content:write", "summary": "", "dryRun": true, "http": { "method": "POST", "path": "example/change" }, "input": { "type": "object", "properties": { "changeset": { "type": "string" } } } }
+                { "name": "example.query", "effect": "read", "scope": "content:read", "summary": "", "http": { "method": "GET", "path": "/api/authoring/v1/example/tree?x=1" }, "input": { "type": "object" } },
+                { "name": "uploads.create", "effect": "mystery", "scope": "content:write", "summary": "", "dryRun": true, "http": { "method": "POST", "path": "/api/authoring/v1/uploads" }, "input": { "type": "object" } },
+                { "name": "example.notAllowed", "effect": "read", "scope": "content:read", "summary": "", "http": { "method": "GET", "path": "/api/authoring/v1/example/allowed" }, "input": { "type": "object" } },
+                { "name": "example.changesetOnly", "effect": "write", "scope": "content:write", "summary": "", "dryRun": true, "http": { "method": "POST", "path": "/api/authoring/v1/example/change" }, "input": { "type": "object", "properties": { "changeset": { "type": "string" } } } }
               ],
               "next": null
             }
@@ -281,10 +293,10 @@ public class OperationCatalogTests
         Assert.Contains("effect", byName["example.unknownEffect"].Blocked, StringComparison.OrdinalIgnoreCase);
 
         Assert.Contains("dry run", byName["example.noDryRun"].Blocked, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("path", byName["example.absolute"].Blocked, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("path", byName["example.escape"].Blocked, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("path", byName["example.remote"].Blocked, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("path", byName["example.query"].Blocked, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("address", byName["example.absolute"].Blocked, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("address", byName["example.escape"].Blocked, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("address", byName["example.remote"].Blocked, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("address", byName["example.query"].Blocked, StringComparison.OrdinalIgnoreCase);
 
         // An earlier reason wins over a later one.
         Assert.Contains("effect", byName["uploads.create"].Blocked, StringComparison.OrdinalIgnoreCase);

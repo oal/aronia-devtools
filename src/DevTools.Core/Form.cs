@@ -109,8 +109,6 @@ public sealed class Form
             : new FormValue(FormState.Value, value);
     }
 
-    public FormValue this[string key] => Get(key);
-
     public bool Has(string key) => _values.ContainsKey(key);
 
     /// <summary>Sets a JSON value. <see cref="JsonElement.ValueKind.Undefined"/> leaves the property out.</summary>
@@ -149,8 +147,6 @@ public sealed class Form
         }
     }
 
-    public bool SetJson(string key, string? json) => Set(key, json);
-
     /// <summary>Sets the property to JSON null.</summary>
     public void SetNull(string key) => Store(key, NullElement);
 
@@ -172,8 +168,6 @@ public sealed class Form
         _unreadable.Remove(key);
         _order.Remove(key);
     }
-
-    public void Clear(string key) => Remove(key);
 
     /// <summary>
     /// The input a JSON Pointer names, or the nearest parent input when the pointer is deeper than the schema or names
@@ -229,10 +223,8 @@ public sealed class Form
         return found;
     }
 
-    public Input? InputAt(string pointer) => Find(pointer);
-
     /// <summary>Checks required inputs and whether each value can be read as its input's kind, at every depth.</summary>
-    public IReadOnlyList<InputError> Validate()
+    private List<InputError> Validate()
     {
         var errors = new List<InputError>();
         if (_startError is not null)

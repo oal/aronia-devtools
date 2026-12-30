@@ -10,23 +10,20 @@ internal sealed record HostOperation(Operation Operation, string Method, string 
 /// <summary>The operations a host describes (<c>GET operations</c>), and which of them this person may run (<c>GET access</c>).</summary>
 internal sealed class OperationCatalog(HostSession session)
 {
+    private const string Api = "/api/authoring/v1/";
     private const string OperationsPath = "api/authoring/v1/operations";
     private const string AccessPath = "api/authoring/v1/access";
     private const string NoRoute = "This operation has no HTTP route.";
     private const string UnknownEffect = "This operation has an effect this version doesn't know.";
     private const string NoDryRun = "This operation writes, but it has no dry run.";
     private const string FilesLater = "This operation needs files, which come later.";
-    private const string BadPath = "This operation's path isn't a relative path below the Authoring API.";
+    private const string BadPath = "This operation's address isn't in the Authoring API.";
     private const string NotAllowed = "You are not allowed to run this operation.";
     private const string NeedAdmin = "Sign in again with admin rights to run this operation.";
 
     private readonly HostSession _session = session;
-    private readonly object _gate = new();
-    private IReadOnlyList<DescribedOperation>? _described;
-    private Task<IReadOnlyList<DescribedOperation>>? _describedTask;
-    private AccessInfo? _access;
-    private Task<AccessInfo>? _accessTask;
-    private Snapshot? _snapshot;
+    private readonly Lock _gate = new();
+    private Task<Snapshot>? _snapshot;
 
     private sealed record DescribedOperation(
         string Name,
@@ -111,108 +108,25 @@ internal sealed class OperationCatalog(HostSession session)
         return operation with { Inputs = inputs };
     }
 
-    private async Task<Snapshot> SnapshotAsync(CancellationToken ct)
+    /// <summary>Everyone who asks at the same time waits for one reading. A failed one isn't kept.</summary>
+    private Task<Snapshot> SnapshotAsync(CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
         lock (_gate)
         {
-            if (_snapshot is not null)
+            if (_snapshot is null or { IsFaulted: true } or { IsCanceled: true })
             {
-                return _snapshot;
+                _snapshot = Task.Run(ReadAsync, CancellationToken.None);
             }
-        }
-        var operationsTask = SharedOperationsAsync();
-        var accessTask = SharedAccessAsync();
-        var all = Task.WhenAll(operationsTask, accessTask);
-        try
-        {
-            await all.WaitAsync(ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!all.IsCompleted)
-        {
-            _ = all.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
-            throw;
-        }
-        var described = await operationsTask.ConfigureAwait(false);
-        var access = await accessTask.ConfigureAwait(false);
-        lock (_gate)
-        {
-            return _snapshot ??= Combine(described, access);
+            return _snapshot.WaitAsync(ct);
         }
     }
 
-    private async Task<IReadOnlyList<DescribedOperation>> SharedOperationsAsync()
+    private async Task<Snapshot> ReadAsync()
     {
-        Task<IReadOnlyList<DescribedOperation>> task;
-        lock (_gate)
-        {
-            if (_described is { } loaded)
-            {
-                return loaded;
-            }
-            task = _describedTask ??= ReadOperationsAsync();
-        }
-        try
-        {
-            var described = await task.ConfigureAwait(false);
-            lock (_gate)
-            {
-                _described = described;
-                if (ReferenceEquals(_describedTask, task))
-                {
-                    _describedTask = null;
-                }
-            }
-            return described;
-        }
-        catch
-        {
-            lock (_gate)
-            {
-                if (ReferenceEquals(_describedTask, task))
-                {
-                    _describedTask = null;
-                }
-            }
-            throw;
-        }
-    }
-
-    private async Task<AccessInfo> SharedAccessAsync()
-    {
-        Task<AccessInfo> task;
-        lock (_gate)
-        {
-            if (_access is { } loaded)
-            {
-                return loaded;
-            }
-            task = _accessTask ??= ReadAccessAsync();
-        }
-        try
-        {
-            var access = await task.ConfigureAwait(false);
-            lock (_gate)
-            {
-                _access = access;
-                if (ReferenceEquals(_accessTask, task))
-                {
-                    _accessTask = null;
-                }
-            }
-            return access;
-        }
-        catch
-        {
-            lock (_gate)
-            {
-                if (ReferenceEquals(_accessTask, task))
-                {
-                    _accessTask = null;
-                }
-            }
-            throw;
-        }
+        var described = ReadOperationsAsync();
+        var access = ReadAccessAsync();
+        await Task.WhenAll(described, access).ConfigureAwait(false);
+        return Combine(await described.ConfigureAwait(false), await access.ConfigureAwait(false));
     }
 
     private async Task<IReadOnlyList<DescribedOperation>> ReadOperationsAsync()
@@ -285,12 +199,12 @@ internal sealed class OperationCatalog(HostSession session)
     private static DevToolsException NotAronia(string path) =>
         new(Failure.NotAronia, $"The answer from {path} isn't what an Aronia host sends.", "Is this an Aronia host? Check the environment's URL.");
 
-    private Snapshot Combine(IReadOnlyList<DescribedOperation> described, AccessInfo access)
+    private static Snapshot Combine(IReadOnlyList<DescribedOperation> described, AccessInfo access)
     {
         var hostOperations = new List<HostOperation>(described.Count);
         foreach (var item in described.OrderBy(o => o.Name, StringComparer.Ordinal))
         {
-            var needsAdmin = item.Scope.Equals("admin", StringComparison.OrdinalIgnoreCase) && !access.Scopes.Contains("admin");
+            var needsAdmin = item.Scope.Equals("admin", StringComparison.OrdinalIgnoreCase) && !access.Scopes.Contains("admin") && !access.Scopes.Contains("*");
             var operation = new Operation(item.Name, item.Summary, item.Effect, item.Inputs)
             {
                 Destructive = item.Destructive,
@@ -299,7 +213,7 @@ internal sealed class OperationCatalog(HostSession session)
                 Blocked = BlockedReason(item, access, needsAdmin),
                 NeedsAdmin = needsAdmin,
             };
-            hostOperations.Add(new HostOperation(operation, item.Method, item.Path));
+            hostOperations.Add(new HostOperation(operation, item.Method, Below(item.Path) ?? item.Path));
         }
         var byName = new Dictionary<string, HostOperation>(hostOperations.Count, StringComparer.Ordinal);
         foreach (var hostOperation in hostOperations)
@@ -309,7 +223,7 @@ internal sealed class OperationCatalog(HostSession session)
         return new Snapshot([.. hostOperations.Select(h => h.Operation)], byName);
     }
 
-    private string? BlockedReason(DescribedOperation item, AccessInfo access, bool needsAdmin)
+    private static string? BlockedReason(DescribedOperation item, AccessInfo access, bool needsAdmin)
     {
         if (item.Method.Length == 0 || item.Path.Length == 0)
         {
@@ -327,7 +241,7 @@ internal sealed class OperationCatalog(HostSession session)
         {
             return FilesLater;
         }
-        if (!IsRelativeApiPath(_session.BaseUrl, item.Path))
+        if (Below(item.Path) is null)
         {
             return BadPath;
         }
@@ -338,20 +252,9 @@ internal sealed class OperationCatalog(HostSession session)
         return needsAdmin ? NeedAdmin : null;
     }
 
-    private static bool IsRelativeApiPath(Uri baseUrl, string path)
-    {
-        if (string.IsNullOrEmpty(path) || path[0] == '/' || !CatalogPaths.IsHostPath(path))
-        {
-            return false;
-        }
-        var apiBase = new Uri(baseUrl, "api/authoring/v1/");
-        if (!Uri.TryCreate(apiBase, path, out var url))
-        {
-            return false;
-        }
-        return CatalogPaths.IsOnHost(apiBase, url)
-            && url.AbsolutePath.StartsWith(apiBase.AbsolutePath, StringComparison.Ordinal);
-    }
+    /// <summary>The host gives whole paths (<c>/api/authoring/v1/entries/{entry}</c>). This is what comes after the API's own, or null when it is somewhere else.</summary>
+    private static string? Below(string path) =>
+        path.StartsWith(Api, StringComparison.Ordinal) && CatalogPaths.IsHostPath(path) ? path[Api.Length..] : null;
 
     private static DescribedOperation? Describe(JsonElement item)
     {
