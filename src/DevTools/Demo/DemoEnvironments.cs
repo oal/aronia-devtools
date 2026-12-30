@@ -133,7 +133,7 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => Operations.OperationAsync(call, ct);
     public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => Operations.ReadAsync(call, ct);
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => Operations.CheckAsync(call, ct);
-    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => Operations.RunAsync(review, typedName, ct);
+    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => Operations.RunAsync(review, typedName, ct, progress);
 
     public void Dispose() => _closed.Cancel();
 }

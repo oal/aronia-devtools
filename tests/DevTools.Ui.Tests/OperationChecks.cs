@@ -636,4 +636,205 @@ public class OperationChecks
         await bed.Press(PhysicalKey.Enter);
         Assert.False(bed.Ops.List.IsEffectivelyVisible);
     }, size: (760, 480));
+
+    // Pulling from another environment.
+
+    private const string Pull = "sync.pull";
+
+    /// <summary>
+    /// The demo's workspace with the progress of a pull handed on, which <see cref="DemoWorkspace"/> leaves out. Only what the operations need is here.
+    /// </summary>
+    private sealed class Stepping(IWorkspace inner, HeldPace pace) : IWorkspace
+    {
+        private readonly DemoOperations _all = new(inner.Environment, inner.EnvironmentKind, new DemoContent(), pace.Wait);
+        /// <summary>Takes the place of what the host answers a reading with.</summary>
+        public Func<RecordDetail>? Read { get; init; }
+        public EnvironmentRef Environment => inner.Environment;
+        public string EnvironmentKind => inner.EnvironmentKind;
+        public string HostVersion => inner.HostVersion;
+        public string Actor => inner.Actor;
+        public IReadOnlyList<string> Locales => inner.Locales;
+        public IReadOnlyList<TypeInfo> Types => inner.Types;
+        public IReadOnlyList<Site> Sites => inner.Sites;
+        public (int Requests, double LastMilliseconds) Traffic => inner.Traffic;
+        public Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct) => inner.OpenAsync(type, locale, ct);
+        public Task RefreshAsync(ITable table, CancellationToken ct) => inner.RefreshAsync(table, ct);
+        public Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct) => inner.GetAsync(id, locale, ct);
+        public Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct) => inner.ReferencesAsync(id, ct);
+        public Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) => inner.HistoryAsync(id, ct);
+        public Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct) => _all.FindAsync(text, type, after, ct);
+        public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => _all.ListAsync(ct);
+        public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => _all.OperationAsync(call, ct);
+        public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => Read is { } read ? Task.FromResult(read()) : _all.ReadAsync(call, ct);
+        public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => _all.CheckAsync(call, ct);
+        public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => _all.RunAsync(review, typedName, ct, progress);
+        public void Dispose() { }
+    }
+
+    private static async Task Step(Bed bed, Func<RecordDetail>? read = null)
+    {
+        await bed.Operations();
+        bed.Ops.Enter(new Stepping(bed.Window.Workspace!, bed.Pace) { Read = read });
+        await bed.Until(() => bed.Ops.All.Count > 0, "the operations");
+    }
+
+    private static void AskToPull(Bed bed) => bed.Window.Run("Pull content from another environment");
+
+    [Fact]
+    public Task The_only_source_is_filled_in_and_nothing_is_checked() => TestApp.Run(async bed =>
+    {
+        await bed.Operations();
+        AskToPull(bed);
+        await bed.Until(() => bed.Ops.Work?.Operation.Name == Pull, "the form");
+        Assert.Equal("""{"source":"staging"}""", bed.Ops.Work!.Draft.Json);
+        Assert.Equal(0, bed.Pace.Count("check") + Runs(bed));
+    });
+
+    [Fact]
+    public Task Several_sources_are_choices_and_stay_so() => TestApp.Run(async bed =>
+    {
+        await bed.Operations();
+        AskToPull(bed);
+        await bed.Until(() => bed.Ops.Work?.Operation.Name == Pull, "the form");
+        Assert.Null(bed.Ops.Work!.Draft.Get(["source"]));
+        await bed.Click(bed.Button("source: archive"));
+        Assert.Equal("archive", bed.Ops.Work.Draft.Get(["source"])!.Value.GetString());
+        // The host is asked for the operation again when what it requires is another.
+        await bed.Until(() => bed.Pace.Count("operation") > 0, "the operation");
+        await bed.Rest(100);
+        Assert.NotNull(bed.Find("source: production"));
+    }, environment: DemoEnvironments.Staging);
+
+    [Fact]
+    public Task A_host_without_a_source_names_the_setting() => TestApp.Run(async bed =>
+    {
+        await bed.Operations();
+        AskToPull(bed);
+        await bed.Until(() => bed.Texts(bed.Window).Contains("Aronia:Sync:Sources", StringComparison.Ordinal), "the setting's name");
+        Assert.NotEqual(Pull, bed.Ops.Work?.Operation.Name);
+    }, environment: DemoEnvironments.Production);
+
+    [Fact]
+    public Task Sources_that_cannot_be_read_still_give_the_form() => TestApp.Run(async bed =>
+    {
+        await Step(bed, () => throw new DevToolsException(Failure.Refused, "Not for you."));
+        AskToPull(bed);
+        await bed.Until(() => bed.Ops.Work?.Operation.Name == Pull, "the form");
+        Assert.Contains("Not for you.", bed.Texts(bed.Window));
+    });
+
+    [Fact]
+    public Task A_pull_says_which_way_it_goes_and_how_far_it_is()
+    {
+        var pace = new HeldPace { Hold = { "run" } };
+        return TestApp.Run(async bed =>
+        {
+            await Step(bed);
+            await bed.Reviewed(Pull, """{"source":"staging"}""");
+            Assert.Contains("Pull from staging into local", bed.Texts(bed.Ops.View));
+            Assert.Contains("Only the first page was tried.", bed.Texts(bed.Ops.Review!));
+            await bed.Rest(750);
+            await bed.Click(bed.Ops.Review!.Agree);
+            await bed.Until(() => pace.Held == 1, "the first step");
+            Assert.Contains("Pull from staging into local", bed.Texts(bed.Ops.View));
+            pace.Release("run");
+            await bed.Until(() => bed.Texts(bed.Ops.View).Contains("Step 1: 22 changes written, 0 conflicts", StringComparison.Ordinal), "the first sentence");
+            for (var step = 2; step <= 5; step++) { await bed.Until(() => pace.Held == 1, $"step {step}"); pace.Release("run"); }
+            await bed.Until(() => bed.Ops.Outcome is not null, "the outcome");
+            Assert.Equal("Done", bed.Ops.Outcome!.Heading);
+            Assert.DoesNotContain("Pull from staging into local", bed.Texts(bed.Ops.View));
+            Assert.Equal(5, Runs(bed));
+            await bed.Form("changesets.create", Create);
+            Assert.DoesNotContain("Pull from", bed.Texts(bed.Ops.View));
+        }, pace);
+    }
+
+    [Fact]
+    public Task Stop_ends_a_pull_after_the_step_that_is_on_its_way()
+    {
+        var pace = new HeldPace { Hold = { "run" } };
+        return TestApp.Run(async bed =>
+        {
+            await Step(bed);
+            await bed.Reviewed(Pull, """{"source":"staging","reset":true}""");
+            await bed.Rest(750);
+            await bed.Click(bed.Ops.Review!.Agree);
+            await bed.Until(() => pace.Held == 1, "the first step");
+            Assert.Null(bed.Find("Stop waiting"));
+            // A double click only stops it.
+            await bed.Click(bed.Button("Stop"), 10, 10, times: 2);
+            Assert.NotNull(bed.Find("Stop waiting"));
+            pace.Release("run");
+            await bed.Until(() => bed.Ops.Outcome is not null, "the outcome");
+            Assert.Equal("The pull isn't finished", bed.Ops.Outcome!.Heading);
+            Assert.Contains("Stopped before the end. Pull again to go on.", bed.Ops.Outcome.Said);
+            Assert.Equal(1, Runs(bed));
+            // With reset still there, pulling again would start over.
+            Assert.Equal("""{"source":"staging"}""", bed.Ops.Work!.Draft.Json);
+        }, pace);
+    }
+
+    [Fact]
+    public Task No_longer_waiting_for_a_step_leaves_it_to_be_asked_for()
+    {
+        var pace = new HeldPace { Hold = { "run" } };
+        return TestApp.Run(async bed =>
+        {
+            await Step(bed);
+            await bed.Reviewed(Pull, """{"source":"staging"}""");
+            await bed.Rest(750);
+            await bed.Click(bed.Ops.Review!.Agree);
+            await bed.Until(() => pace.Held == 1, "the first step");
+            await bed.Click(bed.Button("Stop"));
+            await bed.Click(bed.Button("Stop waiting"));
+            pace.Release("run");
+            await bed.Until(() => bed.Ops.Outcome is not null, "the outcome");
+            Assert.Equal("It may have been carried out", bed.Ops.Outcome!.Heading);
+            Assert.NotNull(bed.Ops.Work!.Review);
+        }, pace);
+    }
+
+    [Theory, InlineData("refused", "The pull stopped before the end", "2 steps were done. The source refused"), InlineData("needs-confirmation", "The pull isn't finished", "The content is in a changeset here. Check again to publish it.")]
+    public Task A_pull_that_ends_early_never_says_that_nothing_changed(string source, string heading, string said) => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        await bed.Open("Changesets");
+        var before = bed.Pace.Count("listing");
+        await Step(bed);
+        await bed.Reviewed(Pull, $$"""{"source":"{{source}}","reset":true}""");
+        await Agree(bed);
+        Assert.Equal(heading, bed.Ops.Outcome!.Heading);
+        Assert.Contains(said, bed.Ops.Outcome.Said);
+        Assert.DoesNotContain("nothing was changed", bed.Texts(bed.Ops.View));
+        Assert.DoesNotContain("reset", bed.Ops.Work!.Draft.Json);
+        // Other places read again, because the steps before were done.
+        await bed.Open("Changesets");
+        await bed.Until(() => bed.Pace.Count("listing") > before, "the list to be read again");
+    });
+
+    [Fact]
+    public Task A_step_without_an_answer_is_asked_for_and_the_pull_goes_on() => TestApp.Run(async bed =>
+    {
+        await Step(bed);
+        await bed.Reviewed(Pull, """{"source":"lost-answer"}""");
+        await Agree(bed);
+        Assert.Equal("It may have been carried out", bed.Ops.Outcome!.Heading);
+        Assert.Contains("2 steps were done.", bed.Ops.Outcome.Said);
+        await bed.Rest(750);
+        await bed.Click(bed.Ops.Outcome!.Again!);
+        await bed.Until(() => bed.Ops.Outcome?.Heading == "Done", "the end");
+        Assert.Equal(1, bed.Pace.Count("check"));
+        Assert.Equal(6, Runs(bed));
+    });
+
+    [Fact]
+    public Task A_pull_that_waits_for_approval_leads_to_the_page() => TestApp.Run(async bed =>
+    {
+        await Step(bed);
+        await bed.Reviewed(Pull, """{"source":"production"}""");
+        await Agree(bed);
+        Assert.Equal("The pull isn't finished", bed.Ops.Outcome!.Heading);
+        Assert.Contains("before someone approves it", bed.Ops.Outcome.Said);
+        Assert.NotNull(bed.Find("Approve in admin"));
+    }, environment: DemoEnvironments.Staging);
 }
