@@ -39,6 +39,10 @@ public sealed class MainWindow : Window, IFrame
     private CancellationTokenSource _opening = new();
     private EnvironmentRef? _environment;
     private IWorkspace? _workspace;
+    private PlaceState? _restore;
+
+    /// <summary>What is open, to open again at the same place and the same record after signing in.</summary>
+    private sealed record PlaceState(Uri Environment, string? Listing, string? RecordId, string? RecordTitle, string? Query, Guid? EntryId, string? EntryType, string? EntryTitle);
 
     public Settings Settings { get; }
     public Overlays Overlays { get; } = new();
@@ -65,6 +69,7 @@ public sealed class MainWindow : Window, IFrame
         _commands =
         [
             new("Window", "Open an environment", "Ctrl+O", ChooseEnvironment),
+            new("Window", "Sign in with admin rights", null, SignInWithAdmin, () => _environment is not null && !_connecting),
             new("Window", "Try again", "F5, Ctrl+R", () => Open(_environment!), () => _environment is not null && _workspace is null && !_connecting),
             new("Window", "Run a command", "Ctrl+P", ShowPalette),
             new("Window", "Show or hide the sidebar", "Ctrl+B", () => { Settings.Sidebar = !Settings.Sidebar; Sidebar(); Settings.Touch(); }, () => _workspace is null || Place.Side is not null),
@@ -176,7 +181,17 @@ public sealed class MainWindow : Window, IFrame
             (_state.Child, _state.IsVisible) = (null, false);
             Update();
             Ways(workspace);
-            Show(workspace.Listings.FirstOrDefault(l => l.Key == _last) is { } last ? List(last) : _content);
+            // Another environment may have been chosen while the browser was open.
+            var restore = _restore?.Environment == environment.Url ? _restore : null;
+            _restore = null;
+            if (restore is null)
+            {
+                Show(workspace.Listings.FirstOrDefault(l => l.Key == _last) is { } last ? List(last) : _content);
+            }
+            else
+            {
+                Restore(restore, workspace);
+            }
             if (!Overlays.Open) { Place.Focus(); }
         }
         catch (Exception e)
@@ -215,7 +230,9 @@ public sealed class MainWindow : Window, IFrame
         var name = _environment?.Name ?? "the environments";
         var text = e.Hint is null || e.Hint == e.Message ? e.Message : $"{e.Message}\n{e.Hint}";
         Tap Again(bool primary) => Ui.Button("Try again", () => { if (_environment is { } known) { Open(known); } else { _ = StartAsync(); } }, primary);
-        Control[] buttons = e.Failure == Failure.NotSignedIn && _environment is not null ? [Ui.Button("Sign in", SignIn, true), other] : [Again(true), other];
+        Control[] buttons = e.NeedsAdmin && _environment is not null ? [Ui.Button("Sign in with admin rights", SignInWithAdmin, true), other]
+            : e.Failure == Failure.NotSignedIn && _environment is not null ? [Ui.Button("Sign in", SignIn, true), other]
+            : [Again(true), other];
         _state.Child = new Notice(e.Failure switch
         {
             Failure.NotSignedIn => $"You are not signed in to {name}",
@@ -228,17 +245,66 @@ public sealed class MainWindow : Window, IFrame
         if (!Overlays.Open) { buttons[0].Focus(); }
     }
 
-    public async void SignIn()
+    public void SignIn() => SignInAsync(admin: false);
+
+    private async void SignInAsync(bool admin)
     {
         if (_environment is not { } environment) { return; }
+        var restore = RememberPlace();
         var (mine, ct) = Leave(environment);
+        _restore = restore;
         Wait($"Signing in to {environment.Name}", "Finish signing in in your browser. This window goes on by itself when you are done.", mine);
         try
         {
-            await Task.Run(() => _environments.SignInAsync(environment, admin: false, ct), CancellationToken.None).WaitAsync(ct);
+            await Task.Run(() => _environments.SignInAsync(environment, admin, ct), CancellationToken.None).WaitAsync(ct);
             if (mine == _opening) { Activate(); Open(environment with { SignedIn = true }); }
         }
-        catch (Exception e) { if (mine == _opening) { Fail(e as DevToolsException ?? new(Failure.Unexpected, e.Message)); } }
+        catch (Exception e) { if (mine == _opening) { _restore = null; Fail(e as DevToolsException ?? new(Failure.Unexpected, e.Message)); } }
+    }
+
+    /// <summary>Asks what admin rights mean before the browser opens, and signs in only when the person continues.</summary>
+    public void SignInWithAdmin()
+    {
+        if (_environment is not { } environment) { return; }
+        var cancel = Ui.Button("Cancel", () => Overlays.Close());
+        var proceed = Ui.Button("Continue", () => { Overlays.Close(false); SignInAsync(admin: true); }, true);
+        var question = new QuestionCard($"Sign in with admin rights to {environment.Name}?",
+            "The token can manage users, tokens, webhooks and jobs, and the aronia CLI on this machine gets the same rights.",
+            proceed, cancel);
+        Overlays.Show(Overlays.Card(question, 520).Named("Sign in with admin rights"), cancel);
+    }
+
+    private PlaceState? RememberPlace()
+    {
+        if (_workspace is not { Environment.Url: var url }) { return null; }
+        if (Place is ListingPlace listing)
+        {
+            var step = listing.Drawer.Current;
+            return new(url, listing.Listing.Key, step?.Id, step?.Title, null, null, null, null);
+        }
+        if (Place == _content)
+        {
+            var step = _content.Drawer.Current;
+            return new(url, null, null, null, _content.Line.Text?.Trim(), step?.Id, step?.Type, step?.Title);
+        }
+        return null;
+    }
+
+    private void Restore(PlaceState state, IWorkspace workspace)
+    {
+        if (state.Listing is { } key && workspace.Listings.FirstOrDefault(l => l.Key == key) is { } listing)
+        {
+            var place = List(listing);
+            Show(place);
+            if (state.RecordId is not null) { place.Open(state.RecordId, state.RecordTitle); }
+            return;
+        }
+        Show(_content);
+        if (!string.IsNullOrWhiteSpace(state.Query)) { _content.Go(state.Query); }
+        if (state.EntryId is { } id && state.EntryType is { } type)
+        {
+            _content.Visit(new EntryTarget(new EntryRef(id, type, state.EntryTitle)), "the place before signing in");
+        }
     }
 
     public void SignedOut(DevToolsException error) { Leave(_environment); Fail(error); }

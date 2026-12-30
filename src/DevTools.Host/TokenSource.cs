@@ -10,6 +10,8 @@ namespace Aronia.DevTools.Host;
 /// Finds the token for a host through the copied CLI credential store: <c>ARONIA_TOKEN</c>, else the
 /// stored token (the agent's only when ARONIA_AGENT=1), refreshed with its rotating refresh token
 /// under the CLI's credentials lock. It never mints or stores an agent token.
+/// It stays with the person whose token it got first: idempotency keys and confirm tokens are a person's own, so a call
+/// sent again as another person would be done twice, and a review would run as someone who never saw it.
 /// </summary>
 internal sealed class TokenSource(CliContext context, Uri baseUrl, bool agent, string name)
 {
@@ -18,6 +20,7 @@ internal sealed class TokenSource(CliContext context, Uri baseUrl, bool agent, s
 
     private readonly CredentialStore _store = new(context);
     private bool _fromEnvironment;
+    private string? _actor;
 
     public static DevToolsException Map(CliProblemException e) => e.Problem.Code switch
     {
@@ -46,6 +49,7 @@ internal sealed class TokenSource(CliContext context, Uri baseUrl, bool agent, s
         }
         if (stored is not null && await FreshAsync(stored, ct).ConfigureAwait(false) is { } fresh)
         {
+            _actor = fresh.Actor;
             return fresh.Token;
         }
         throw NotSignedIn();
@@ -106,7 +110,10 @@ internal sealed class TokenSource(CliContext context, Uri baseUrl, bool agent, s
         }
     }
 
-    /// <summary>Refreshes after a 401. Returns null when the token came from ARONIA_TOKEN or can't be refreshed.</summary>
+    /// <summary>
+    /// Refreshes after a 401. Returns null when the token came from ARONIA_TOKEN or can't be refreshed, and when the CLI has signed in as
+    /// someone else since, or may have.
+    /// </summary>
     public async Task<string?> RefreshAsync(string failedToken, CancellationToken ct)
     {
         if (_fromEnvironment)
@@ -118,6 +125,10 @@ internal sealed class TokenSource(CliContext context, Uri baseUrl, bool agent, s
             using var held = await _store.LockAsync(ct).ConfigureAwait(false);
             var current = held.Get(baseUrl, agent);
             if (current?.RefreshToken is null)
+            {
+                return null;
+            }
+            if (current.Token != failedToken && (_actor is null || current.Actor != _actor))
             {
                 return null;
             }

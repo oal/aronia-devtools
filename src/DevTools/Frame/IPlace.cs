@@ -53,4 +53,7 @@ public interface IFrame
 
     /// <summary>The host no longer accepts the sign-in: the frame asks the person to sign in again.</summary>
     void SignedOut(DevToolsException error);
+
+    /// <summary>Asks the person whether to sign in again with admin rights, and does so only when they continue.</summary>
+    void SignInWithAdmin();
 }

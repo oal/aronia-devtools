@@ -1,0 +1,1541 @@
+{
+  "source": "Extracted from Aronia's docs/openapi/authoring.v1.json, plus one made-up module operation (example.tree).",
+  "operations": [
+    {
+      "name": "access.mine",
+      "effect": "read",
+      "scope": "content:read",
+      "summary": "What you may do here, as the executor's policy resolves it (grants ∩ scopes): your scopes and permissions, per site and content type (what you may do with every entry of the type there, and what grant limits let you do only under a subtree, in some locales or with your own entries), whether the environment's policy lets you publish directly or needs a person's approval of a changeset, whether you may approve, the operations you may run at all (an input can need more, such as a field's permission), and your preferences. A convenience for hiding what would be refused: every call is still checked.",
+      "idempotent": false,
+      "dryRun": false,
+      "http": {
+        "method": "GET",
+        "path": "/api/authoring/v1/access",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.read"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "What I may do",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "name": "entries.find",
+      "effect": "read",
+      "scope": "content:read",
+      "summary": "Find entries as the Authoring API sees them (drafts included): by type and site, a text in their title, status, locale, who last edited them and an asset's media type; newest first, or by title or last edit; a page at a time. Each item is a summary (title, status and status per locale, URL, locales, last edit, scheduled publish); with select (top-level field keys or *), also its fields as entries.get returns them. Read one with entries.get.",
+      "idempotent": false,
+      "dryRun": false,
+      "http": {
+        "method": "GET",
+        "path": "/api/authoring/v1/entries",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "site": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changeset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "editedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mediaType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publishUntilFailed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "sort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 100
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "select": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          }
+        },
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.read"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Articles whose title mentions spring",
+          "input": {
+            "type": [
+              "article"
+            ],
+            "q": "spring"
+          }
+        },
+        {
+          "summary": "Everything in a site, 50 at a time",
+          "input": {
+            "site": "main",
+            "limit": 50
+          }
+        },
+        {
+          "summary": "Articles as a changeset has them",
+          "input": {
+            "type": [
+              "article"
+            ],
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01"
+          }
+        },
+        {
+          "summary": "What I edited, most recent first",
+          "input": {
+            "editedBy": "me",
+            "sort": "-updatedAt"
+          }
+        },
+        {
+          "summary": "Published pages with unpublished changes in Norwegian, by title",
+          "input": {
+            "status": "changed",
+            "locale": "nb",
+            "sort": "title"
+          }
+        },
+        {
+          "summary": "Images",
+          "input": {
+            "mediaType": "image/*"
+          }
+        },
+        {
+          "summary": "Articles with their heading and summary",
+          "input": {
+            "type": [
+              "article"
+            ],
+            "select": "heading,summary"
+          }
+        }
+      ]
+    },
+    {
+      "name": "entries.create",
+      "effect": "write",
+      "scope": "content:write",
+      "summary": "Create an entry, with an optional first set of field values in its shared draft. Fields left out take the type's starting content, when it has one. Pages take a parent (none for the site's root), and a tree page a place among its siblings (after or before one; last when left out).",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/entries",
+        "successStatus": 201
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "site": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An entry reference: an entry id (UUID), optionally followed by @version (a version id) or :locale; or the path or full URL of a published page.",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(@[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|:[A-Za-z0-9-]+)?|/.*|[A-Za-z][A-Za-z0-9_-]*:/.*)$",
+            "examples": [
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90:nb",
+              "/docs/routes"
+            ],
+            "x-aronia-reason": "badRef"
+          },
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An entry reference: an entry id (UUID), optionally followed by @version (a version id) or :locale; or the path or full URL of a published page.",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(@[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|:[A-Za-z0-9-]+)?|/.*|[A-Za-z][A-Za-z0-9_-]*:/.*)$",
+            "examples": [
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90:nb",
+              "/docs/routes"
+            ],
+            "x-aronia-reason": "badRef"
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An entry reference: an entry id (UUID), optionally followed by @version (a version id) or :locale; or the path or full URL of a published page.",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(@[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|:[A-Za-z0-9-]+)?|/.*|[A-Za-z][A-Za-z0-9_-]*:/.*)$",
+            "examples": [
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90:nb",
+              "/docs/routes"
+            ],
+            "x-aronia-reason": "badRef"
+          },
+          "fields": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "First field values, keyed by field key (a draft may be incomplete; fields left out take the type's starting content, when it has one). A rich-text field takes a document, { \"$markdown\": \"…\" } (a directive writes a component: :::callout{tone=tip} … :::) or { \"$html\": \"…\" }; a reference takes an entry id; a component list takes [{ \"type\": \"hero\", \"fields\": { … } }]."
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changeset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visibility": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Who may read it once published: [\"public\"] (the default), [\"signedIn\"] or visibility groups the model declares. Anything but public needs content.visibility."
+          },
+          "publishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "For content brought in from elsewhere: when it was first published there. The entry's first publish records it as firstPublishedAt and publishedAt instead of the moment it publishes. Not later than now; needs content.backdate."
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.write"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "An article in the main site",
+          "input": {
+            "type": "article",
+            "site": "main",
+            "locale": "en",
+            "fields": {
+              "slug": "hello",
+              "heading": "Hello",
+              "publishedOn": "2027-03-01",
+              "author": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+            }
+          }
+        },
+        {
+          "summary": "An author, into a changeset",
+          "input": {
+            "type": "author",
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01",
+            "fields": {
+              "name": "Kari Nordmann"
+            }
+          }
+        },
+        {
+          "summary": "An imported article that keeps its original publish time",
+          "input": {
+            "type": "article",
+            "site": "main",
+            "locale": "en",
+            "publishedAt": "2019-05-14T08:00:00Z",
+            "fields": {
+              "slug": "an-old-post",
+              "heading": "An old post",
+              "publishedOn": "2019-05-14",
+              "author": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+            }
+          }
+        },
+        {
+          "summary": "A page right after a sibling",
+          "input": {
+            "type": "landingPage",
+            "site": "main",
+            "parent": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+            "after": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01",
+            "fields": {
+              "slug": "pricing",
+              "heading": "Pricing"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "entries.update",
+      "effect": "write",
+      "scope": "content:write",
+      "summary": "Change fields of an entry's draft (the shared draft, or a changeset's, forked on first write) with a field patch. With baseRevision, the patch still applies when the draft moved on, unless a field it touches changed since.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "PATCH",
+        "path": "/api/authoring/v1/entries/{entry}",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "entry": {
+            "type": "string",
+            "description": "An entry reference: an entry id (UUID), optionally followed by @version (a version id) or :locale; or the path or full URL of a published page.",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(@[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|:[A-Za-z0-9-]+)?|/.*|[A-Za-z][A-Za-z0-9_-]*:/.*)$",
+            "examples": [
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90:nb",
+              "/docs/routes"
+            ],
+            "x-aronia-reason": "badRef"
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "set": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Values to set, keyed by path: a field (heading), an object field's field (seo.title), an item of a list of components or plain objects by its key (sections[k:7Hq2], links[k:l1]) and its fields (sections[k:7Hq2].headline, links[k:l1].url), as deep as it goes (sections[k:faq].items[k:q1].answer): the paths write results and diffs report can be set back (a list's #order changes with ops). A rich-text field takes a document or { \"$markdown\": \"…\" } (a directive writes a component: :::callout{tone=tip} … :::) or { \"$html\": \"…\" }; a reference takes an entry id; a list is replaced whole (use ops to change one item).",
+            "maxProperties": 2000
+          },
+          "unset": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Paths to restore to their default, written as in set.",
+            "maxItems": 2000
+          },
+          "ops": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "type": "string",
+                  "description": "insert, move or remove.",
+                  "enum": [
+                    "insert",
+                    "move",
+                    "remove"
+                  ]
+                },
+                "path": {
+                  "type": "string",
+                  "description": "The list, written as in set: a field (sections) or a list in a component by its key (sections[k:faq].items)."
+                },
+                "key": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "default": null,
+                  "description": "move and remove: the item's key (a component's key, as get_entry returns it)."
+                },
+                "after": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "default": null,
+                  "description": "insert and move: put it after the item with this key (neither after nor before: at the end)."
+                },
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "default": null,
+                  "description": "insert and move: put it before the item with this key."
+                },
+                "value": {
+                  "default": null
+                }
+              },
+              "required": [
+                "op",
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            "description": "List operations, in order after set (a set inside an item moves with it; one inside an item an op removes is refused); a list counts as one field. { \"op\": \"insert\", \"path\": \"sections\", \"value\": { \"type\": \"hero\", \"fields\": { … } }, \"after\": \"k1\" } inserts an item (at the end without after or before); { \"op\": \"move\", \"path\": \"sections\", \"key\": \"k2\", \"before\": \"k1\" } moves one; { \"op\": \"remove\", \"path\": \"sections\", \"key\": \"k2\" } removes one.",
+            "maxItems": 1000
+          },
+          "baseRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The sys.revision of the entry as last read where this write goes: from entries.get with the same changeset, or without one for the shared draft. Each has revisions of its own."
+          },
+          "changeset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.write"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Set a field and a component's field by key",
+          "input": {
+            "locale": "en",
+            "set": {
+              "heading": "Hello, world",
+              "sections[k:7Hq2].headline": "Welcome!"
+            },
+            "baseRevision": 7,
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        },
+        {
+          "summary": "Insert and remove components",
+          "input": {
+            "locale": "en",
+            "ops": [
+              {
+                "op": "insert",
+                "path": "sections",
+                "value": {
+                  "type": "hero",
+                  "fields": {
+                    "headline": "New"
+                  }
+                }
+              },
+              {
+                "op": "remove",
+                "path": "sections",
+                "key": "Zr4k"
+              }
+            ],
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        }
+      ]
+    },
+    {
+      "name": "drafts.resolveConflicts",
+      "effect": "write",
+      "scope": "content:write",
+      "summary": "Resolve conflict markers on a draft (the shared draft, or a changeset's): keep yours (mine), take the published value (theirs), or set a new value.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/entries/{entry}/conflicts",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "entry": {
+            "type": "string",
+            "description": "An entry reference: an entry id (UUID), optionally followed by @version (a version id) or :locale; or the path or full URL of a published page.",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(@[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|:[A-Za-z0-9-]+)?|/.*|[A-Za-z][A-Za-z0-9_-]*:/.*)$",
+            "examples": [
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90:nb",
+              "/docs/routes"
+            ],
+            "x-aronia-reason": "badRef"
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changeset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "resolutions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "take": {
+                  "type": "string"
+                },
+                "value": {
+                  "default": null
+                }
+              },
+              "required": [
+                "field",
+                "take"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "baseRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The sys.revision of the entry as last read where this write goes: from entries.get with the same changeset, or without one for the shared draft. Each has revisions of its own."
+          }
+        },
+        "required": [
+          "entry",
+          "resolutions"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.write"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Keep mine for one field, theirs for another",
+          "input": {
+            "locale": "en",
+            "resolutions": [
+              {
+                "field": "heading",
+                "take": "mine"
+              },
+              {
+                "field": "summary",
+                "take": "theirs"
+              }
+            ],
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        }
+      ]
+    },
+    {
+      "name": "statistics.bots",
+      "effect": "read",
+      "scope": "content:read",
+      "summary": "What bots fetched pages of a site for (for a person, AI search, training, search engines, other), and each bot by what it identifies as: how often, the change from the period before, and the last day it came.",
+      "idempotent": false,
+      "dryRun": false,
+      "http": {
+        "method": "GET",
+        "path": "/api/authoring/v1/statistics/bots",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "site": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              7,
+              28,
+              90,
+              null
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.read",
+        "statistics.read",
+        "content.read"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "The last 28 days",
+          "input": {
+            "site": "main"
+          }
+        }
+      ]
+    },
+    {
+      "name": "redirects.list",
+      "effect": "read",
+      "scope": "content:read",
+      "summary": "A site's redirects as the shared drafts (or a changeset) have them, a page at a time: the redirect entries people made, by address, then what moved pages left at their old addresses (route history), each until it expires. Each says from which address it leads, to which page (its title and URL) or URL, and with which status; q looks in all of that.",
+      "idempotent": false,
+      "dryRun": false,
+      "http": {
+        "method": "GET",
+        "path": "/api/authoring/v1/redirects",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "site": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "manual",
+              "moved",
+              null
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "draft",
+              "published",
+              "changed",
+              "scheduled",
+              "deleted",
+              null
+            ]
+          },
+          "editedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changeset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 100
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.read"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "A site's redirects",
+          "input": {
+            "site": "main"
+          }
+        },
+        {
+          "summary": "Those that mention the news",
+          "input": {
+            "site": "main",
+            "q": "news"
+          }
+        },
+        {
+          "summary": "What moved pages left",
+          "input": {
+            "site": "main",
+            "origin": "moved",
+            "limit": 100
+          }
+        },
+        {
+          "summary": "Not published yet, as a changeset has them",
+          "input": {
+            "site": "main",
+            "status": "draft",
+            "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "plans.apply",
+      "effect": "write",
+      "scope": "content:write",
+      "summary": "Apply a plan: write its steps (upserts by deterministic id) into one changeset, and publish it when the plan says so. Starting content declared on a type is not applied by plan steps: only entries.create applies it. A dry run is the real run, rolled back.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/plans/apply",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "integer"
+              },
+              "namespace": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "changeset": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "description": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 10000
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "title"
+                ],
+                "additionalProperties": false
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "create": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "set": true,
+                    "move": true,
+                    "delete": true,
+                    "unpublish": true,
+                    "key": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 200
+                    },
+                    "id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uuid"
+                    },
+                    "site": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "parent": true,
+                    "after": true,
+                    "before": true,
+                    "locale": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "fields": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "mode": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "visibility": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "publishedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "publish": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.write"
+      ],
+      "destructive": false,
+      "longRunning": true,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Seed an author and an article",
+          "input": {
+            "plan": {
+              "version": 1,
+              "namespace": "6f1c2a8e-0b7d-4e7a-9a3e-2c1f0d9b8a7c",
+              "changeset": {
+                "title": "Seed"
+              },
+              "steps": [
+                {
+                  "create": "author",
+                  "key": "kari",
+                  "fields": {
+                    "name": "Kari Nordmann"
+                  }
+                }
+              ],
+              "publish": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "entries.publish",
+      "effect": "publish",
+      "scope": "content:publish",
+      "summary": "Publish an entry's shared drafts (the invariant part and the chosen variants) atomically, after validating the result: required fields, constraints, required references, publishing order and routes. Publishing applies exactly the fields the drafts changed.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/entries/{entry}/publish",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "entry": {
+            "type": "string",
+            "description": "An entry reference: an entry id (UUID), optionally followed by @version (a version id) or :locale; or the path or full URL of a published page.",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(@[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|:[A-Za-z0-9-]+)?|/.*|[A-Za-z][A-Za-z0-9_-]*:/.*)$",
+            "examples": [
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90:nb",
+              "/docs/routes"
+            ],
+            "x-aronia-reason": "badRef"
+          },
+          "locales": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "invariant": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "publishUntil": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.publish"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Publish the shared drafts",
+          "input": {
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        },
+        {
+          "summary": "Publish one locale",
+          "input": {
+            "locales": [
+              "nb"
+            ],
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        }
+      ]
+    },
+    {
+      "name": "entries.delete",
+      "effect": "publish",
+      "scope": "content:delete",
+      "summary": "Delete an entry: unpublish every part and mark it deleted. Refused while published content requires it. Deleting moves nothing, so entries.restore reverses it.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/entries/{entry}/delete",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "entry": {
+            "type": "string",
+            "description": "An entry reference: an entry id (UUID), optionally followed by @version (a version id) or :locale; or the path or full URL of a published page.",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(@[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|:[A-Za-z0-9-]+)?|/.*|[A-Za-z][A-Za-z0-9_-]*:/.*)$",
+            "examples": [
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90",
+              "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90:nb",
+              "/docs/routes"
+            ],
+            "x-aronia-reason": "badRef"
+          },
+          "changeset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.delete"
+      ],
+      "destructive": true,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Delete an entry",
+          "input": {
+            "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        }
+      ]
+    },
+    {
+      "name": "system.reset",
+      "effect": "destructive",
+      "scope": "admin",
+      "summary": "Delete all content and everything derived from it (entries, versions, drafts, changesets, routes, documents, search documents, the event log and consumers' cursors, runs, idempotency keys, content migrations' records, the sync state, so the next sync pull reads its source from the start, and webhook deliveries not yet sent) and keep the schema, sites, users, tokens, webhooks, sync sources and files: aronia reset, before the seed is applied again. The new event log starts with content.reset, which purges every site's cache. Allowed in development and test environments, refused in staging and production; in a test environment the call needs the confirm token from its dry run.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/system/reset",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "permissions": [
+        "settings.manage",
+        "content.delete"
+      ],
+      "destructive": true,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Start the local database over",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "name": "webhooks.redeliver",
+      "effect": "external",
+      "scope": "admin",
+      "summary": "Send a delivery again (a dead one too) with the same message id, so the receiver can tell it is the same message.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/webhooks/deliveries/{delivery}/redeliver",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "delivery": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "delivery"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "webhooks.manage"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Replay a delivery",
+          "input": {
+            "delivery": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90"
+          }
+        }
+      ]
+    },
+    {
+      "name": "jobs.run",
+      "effect": "write",
+      "scope": "admin",
+      "summary": "Queue a run of a job now; the worker runs it (poll jobs.getRun). A job with input takes it as JSON, checked against the schema jobs.get shows. A destructive job needs allowDestructive: true, which nothing else implies, and from a person's session on the host's pages (the admin) a recent step-up as approving does.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/jobs/{job}/run",
+        "successStatus": 202
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "job": {
+            "type": "string"
+          },
+          "allowDestructive": {
+            "type": "boolean"
+          },
+          "input": true
+        },
+        "required": [
+          "job"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "jobs.run"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "Run the retention job now",
+          "input": {
+            "job": "example"
+          }
+        }
+      ]
+    },
+    {
+      "name": "uploads.create",
+      "effect": "write",
+      "scope": "content:write",
+      "summary": "Upload a file as multipart/form-data (one part named 'file'), streamed, never buffered whole: returns its blob (SHA-256, size, the media type its bytes say, dimensions). The same bytes are stored once. An asset entry references the blob: { \"blob\": { \"sha256\": … } }.",
+      "idempotent": false,
+      "dryRun": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/authoring/v1/uploads",
+        "successStatus": 201
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.write",
+        "assets.upload"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": []
+    },
+    {
+      "name": "uploads.file",
+      "effect": "read",
+      "scope": "content:read",
+      "summary": "An uploaded blob's file, or a transform of an image within the unsigned policy (a preset, or a width bucket with avif, webp or jpeg; GET /media/policy), by its SHA-256: what the admin shows for an asset that isn't published. The response is the file itself (nosniff, sandboxed, an attachment for active types), never JSON.",
+      "idempotent": false,
+      "dryRun": false,
+      "http": {
+        "method": "GET",
+        "path": "/api/authoring/v1/uploads/{sha256}/file",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "sha256": {
+            "type": "string"
+          },
+          "w": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fmt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dpr": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sha256"
+        ],
+        "additionalProperties": false
+      },
+      "permissions": [
+        "content.read"
+      ],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "The file",
+          "input": {
+            "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          }
+        },
+        {
+          "summary": "A thumbnail",
+          "input": {
+            "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "w": 320,
+            "fmt": "webp"
+          }
+        }
+      ]
+    },
+    {
+      "name": "example.tree",
+      "effect": "read",
+      "scope": "content:read",
+      "summary": "Walk a made-up tree of nodes.",
+      "idempotent": true,
+      "dryRun": false,
+      "http": {
+        "method": "GET",
+        "path": "/api/authoring/v1/example/tree",
+        "successStatus": 200
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "$ref": "#/$defs/Node"
+          },
+          "count": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "How many nodes to walk."
+          },
+          "mode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              2,
+              3,
+              null
+            ],
+            "description": "Which walk to do."
+          },
+          "labels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "$defs": {
+          "Node": {
+            "type": "object",
+            "description": "One node of the tree.",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "child": {
+                "$ref": "#/$defs/Node"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "permissions": [],
+      "destructive": false,
+      "longRunning": false,
+      "noAgents": false,
+      "examples": [
+        {
+          "summary": "One node",
+          "input": {
+            "root": {
+              "label": "start"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "access": {
+    "actor": {
+      "kind": "user",
+      "id": "u1",
+      "name": "Ada"
+    },
+    "scopes": [
+      "content:read",
+      "content:write",
+      "content:publish"
+    ],
+    "operations": [
+      "access.mine",
+      "drafts.resolveConflicts",
+      "entries.create",
+      "entries.find",
+      "entries.publish",
+      "entries.update",
+      "example.tree",
+      "plans.apply",
+      "redirects.list",
+      "statistics.bots",
+      "uploads.create",
+      "uploads.file"
+    ]
+  },
+  "accessWithAdmin": {
+    "actor": {
+      "kind": "user",
+      "id": "u1",
+      "name": "Ada"
+    },
+    "scopes": [
+      "content:read",
+      "content:write",
+      "content:publish",
+      "admin"
+    ],
+    "operations": [
+      "access.mine",
+      "drafts.resolveConflicts",
+      "entries.create",
+      "entries.find",
+      "entries.publish",
+      "entries.update",
+      "example.tree",
+      "jobs.run",
+      "plans.apply",
+      "redirects.list",
+      "statistics.bots",
+      "system.reset",
+      "uploads.create",
+      "uploads.file",
+      "webhooks.redeliver"
+    ]
+  },
+  "job": {
+    "job": {
+      "name": "demo.report",
+      "schedule": null,
+      "description": "Writes a report with the title and count it is given.",
+      "destructive": false,
+      "timeoutSeconds": 300,
+      "nextRunAt": null,
+      "lastRun": null,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The report's title."
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many rows."
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "inputRequired": true
+    },
+    "runs": []
+  }
+}

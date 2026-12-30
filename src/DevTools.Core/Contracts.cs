@@ -243,6 +243,9 @@ public sealed record RecordTarget(string Listing, string Id) : Target;
 public sealed record RecordDetail(string Id, string Title, Value? State, IReadOnlyList<Fact> Facts, IReadOnlyList<Section> Sections, string Json)
 {
     public IReadOnlyList<DetailAction> Actions { get; init; } = [];
+
+    /// <summary>Only the name: an answer may hold a secret that is shown once, and must not end up in a log.</summary>
+    public override string ToString() => $"RecordDetail {Title}";
 }
 
 public sealed record Fact(string Label, Value Value);
