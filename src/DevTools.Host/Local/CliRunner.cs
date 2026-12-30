@@ -73,6 +73,9 @@ internal sealed class CliRunner
         _find = find ?? (project => ToolFinder.Find(project.Folder, project.Dev?.WebFolder, context.GetEnvironmentVariable));
     }
 
+    /// <summary>Whether the CLI signs in as an agent, as this window does.</summary>
+    public bool Agent => _context.GetEnvironmentVariable("ARONIA_AGENT") == "1";
+
     /// <summary>Windows has no signal that asks a process to end. Tests set it.</summary>
     public bool Windows { get; init; } = OperatingSystem.IsWindows();
 
@@ -201,7 +204,7 @@ internal sealed class CliRunner
         info.Environment.Remove("ARONIA_TOKEN");
         info.Environment.Remove("ARONIA_ENV");
         info.Environment.Remove("ARONIA_COMMAND");
-        info.Environment["ARONIA_AGENT"] = _context.GetEnvironmentVariable("ARONIA_AGENT") == "1" ? "1" : "0";
+        info.Environment["ARONIA_AGENT"] = Agent ? "1" : "0";
         try
         {
             return new CliProcess(Process.Start(info)!, stopsWithInput, Windows);

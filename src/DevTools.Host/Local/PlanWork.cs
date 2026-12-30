@@ -257,16 +257,19 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             nothing = outcomes.TrueForAll(o => o == "unchanged") && !Has(data, "changeset") && !JsonValues.Bool(data, "published") && !Has(data, "run");
             preview = Applied(data);
             preview = preview with { Sections = [.. CliWarnings(meta), .. preview.Sections] };
-            if (NamesFiles(await File.ReadAllTextAsync(copy.Plan, ct).ConfigureAwait(false)))
-            {
-                sentences.Add("The plan names files. Those that the host didn't have were uploaded for this check, and stay there.");
-            }
         }
         else
         {
-            preview = CheckedPlan(await FormAsync(project, workspace, copy, "The plan has {0}.", ct).ConfigureAwait(false));
+            (var form, meta) = await FormAsync(project, workspace, copy, "The plan has {0}.", ct).ConfigureAwait(false);
+            preview = CheckedPlan(form);
             sentences.Add("The plan is too large to try. Its form was checked, and not what it does to the content.");
         }
+        // The CLI uploads them before it asks, so also when the plan was too large to try.
+        if (NamesFiles(await File.ReadAllTextAsync(copy.Plan, ct).ConfigureAwait(false)))
+        {
+            sentences.Add("The plan names files. Those that the host didn't have were uploaded for this check, and stay there.");
+        }
+        SignedInAs(workspace, meta, sentences);
         var operation = new Operation("plans.apply", "Applies a plan to the content.", Effect.Write, []) { Destructive = deletes };
         return new Checked
         {
@@ -292,13 +295,29 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     private async Task<Checked> CheckResetAsync(Project project, IWorkspace workspace, PlanCopy copy, CancellationToken ct)
     {
         var made = At();
-        var seed = await FormAsync(project, workspace, copy, "The seed has {0}, so the content can't be reset to it.", ct).ConfigureAwait(false);
+        if (runner.Agent && Publishes(await File.ReadAllTextAsync(copy.Plan, ct).ConfigureAwait(false), copy.Plan))
+        {
+            throw new DevToolsException(Failure.Refused, "The seed publishes, and an agent's publishing needs the confirm token of a dry run. The seed can't be tried before the content is gone, so it would be refused after the reset.",
+                "Reset as a person.");
+        }
+        var gone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var (seed, meta) = await FormAsync(project, workspace, copy, "The seed has {0}, so the content can't be reset to it.", ct, gone).ConfigureAwait(false);
+        if (Math.Max(Count(seed, "unresolvedKeyCount") ?? 0, Items(seed, "unresolvedKeys").Count()) is > 0 and var unresolved)
+        {
+            var errors = Items(seed, "unresolvedKeys").Select(k => new InputError(JsonValues.String(k, "path") ?? "", ProjectReader.Safe($"No step makes '{JsonValues.String(k, "key")}'."))).ToList();
+            throw new DevToolsException(Failure.Refused, "The seed names entries that it doesn't make itself. The reset deletes them, and then the seed would be refused.",
+                unresolved > errors.Count ? $"Only the first {errors.Count} of {unresolved.ToString("N0", CultureInfo.InvariantCulture)} are listed." : null)
+            {
+                Errors = errors,
+            };
+        }
         var reset = await workspace.CheckAsync(new OperationCall("system.reset", "{}"), ct).ConfigureAwait(false);
         List<string> sentences = [.. reset.NotShown, "The seed can't be tried before the content is gone. Its form was checked."];
-        if (Items(seed, "unresolvedKeys").Any() || Count(seed, "unresolvedKeyCount") > 0)
+        if (gone.Count > 0)
         {
-            sentences.Add("The seed names entries that it doesn't make itself. They may be gone after the reset.");
+            sentences.Add($"{gone.Count.ToString("N0", CultureInfo.InvariantCulture)} of the entries that the seed makes {(gone.Count == 1 ? "is" : "are")} deleted now. The host doesn't check such a step before the reset.");
         }
+        SignedInAs(workspace, meta, sentences);
         var form = CheckedPlan(seed);
         var until = made.Now + ReviewLifetime;
         return new Checked
@@ -316,7 +335,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             Call = reset.Call,
             Preview = reset.Preview with
             {
-                Sections = [.. reset.Preview.Sections, .. form.Sections.Select(s => s with { Key = "seed." + s.Key, Title = "The seed: " + s.Title })],
+                Sections = [.. reset.Preview.Sections, .. form.Sections.Where(s => s.Key != "problems").Select(s => s with { Key = "seed." + s.Key, Title = "The seed: " + s.Title })],
                 Json = Together(("reset", reset.Preview.Json), ("seed", form.Json)),
             },
             Consent = reset.Consent,
@@ -358,6 +377,9 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
                 json.WriteEndArray();
             }
         })).Sections;
+        List<string> sentences = ["These files are overwritten. What isn't in git or in another copy can't be brought back.",
+            "Drafts are written too, also those of entries that were never published. What is only in a changeset isn't."];
+        SignedInAs(workspace, meta, sentences);
         var operation = new Operation("export", "Writes the content of this environment into the seed's files.", Effect.Write, []);
         return new Checked
         {
@@ -385,22 +407,23 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             // Files that aren't kept anywhere else may be lost.
             Consent = Consents.For(workspace.EnvironmentKind, workspace.Environment.Url, operation, deletes: true),
             Until = made.Now + ReviewLifetime,
-            NotShown = ["These files are overwritten. What isn't in git or in another copy can't be brought back.", "What is only in a changeset isn't included."],
+            NotShown = sentences,
             WritesTo = ProjectReader.Safe(copy.Home),
             Files = differences.Count,
-            NothingToDo = differences.Count == 0 ? "The seed already says this" : null,
+            NothingToDo = differences.Count > 0 ? null : Items(meta, "warnings").Any() ? "Nothing would be written. The warnings say what was left as it is" : "The seed already says this",
         };
     }
 
     /// <summary>What <c>apply --check</c> says of a plan without errors. One with errors throws them.</summary>
     /// <param name="message">What to say of errors, with their number in it.</param>
-    private async Task<JsonElement> FormAsync(Project project, IWorkspace workspace, PlanCopy copy, string message, CancellationToken ct)
+    /// <param name="gone">Given for a reset. Gets the entries that the plan makes and that are deleted now, when nothing else is wrong.</param>
+    private async Task<(JsonElement Data, JsonElement Meta)> FormAsync(Project project, IWorkspace workspace, PlanCopy copy, string message, CancellationToken ct, HashSet<string>? gone = null)
     {
         using var answer = await runner.CheckPlanAsync(project, workspace.Environment.Url, copy.Plan, ct).ConfigureAwait(false);
-        var (data, _) = Answered(project, workspace, copy, answer);
-        if (JsonValues.Bool(data, "valid"))
+        var (data, meta) = Answered(project, workspace, copy, answer);
+        if (JsonValues.Bool(data, "valid") || (gone is not null && OnlyDeleted(data, gone)))
         {
-            return data;
+            return (data, meta);
         }
         var errors = Items(data, "problems").Select(p => new InputError(JsonValues.String(p, "path") ?? "", ProjectReader.Safe(JsonValues.String(p, "message") ?? "This isn't right."))).ToList();
         var count = Math.Max(Count(data, "problemCount") ?? 0, errors.Count);
@@ -410,6 +433,45 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             Errors = errors,
         };
     }
+
+    /// <summary>
+    /// Whether all that is wrong with a plan is that entries it makes are deleted now. The host checks it against the content that is there, and a reset
+    /// takes that away. It only counts when every error is listed and says so of an entry with a create step.
+    /// </summary>
+    private static bool OnlyDeleted(JsonElement data, HashSet<string> gone)
+    {
+        var problems = Items(data, "problems").ToList();
+        if (problems.Count == 0 || Count(data, "problemCount") != problems.Count)
+        {
+            return false;
+        }
+        var others = new List<string>();
+        foreach (var problem in problems)
+        {
+            var (path, message) = (JsonValues.String(problem, "path") ?? "", JsonValues.String(problem, "message") ?? "");
+            var ids = EntryId().Matches(message);
+            if (ids.Count != 1)
+            {
+                return false;
+            }
+            if (path.EndsWith("/create", StringComparison.Ordinal) && JsonValues.String(problem, "code") == "not_found" && JsonValues.String(problem, "reason") == "entry")
+            {
+                gone.Add(ids[0].Value);
+            }
+            else if (JsonValues.String(problem, "code") == "validation" && message.EndsWith(", which is deleted", StringComparison.Ordinal))
+            {
+                others.Add(ids[0].Value);
+            }
+            else
+            {
+                return false;
+            }
+        }
+        return others.TrueForAll(gone.Contains);
+    }
+
+    [GeneratedRegex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex EntryId();
 
     /// <summary>The data and meta of an answer that is one. Throws what the CLI said otherwise, and when it talked to another host than the one that is open.</summary>
     private static (JsonElement Data, JsonElement Meta) Answered(Project project, IWorkspace workspace, PlanCopy copy, CliAnswer answer)
@@ -423,6 +485,16 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             throw Refuse(other);
         }
         return said.Ok ? (said.Data, said.Meta) : throw said.Problem(project);
+    }
+
+    /// <summary>Says so when the CLI isn't signed in as the window is. What it may do, and what it sees, is then another's.</summary>
+    private static void SignedInAs(IWorkspace workspace, JsonElement meta, List<string> sentences)
+    {
+        var window = workspace.Actor.EndsWith(", an agent", StringComparison.Ordinal) ? workspace.Actor[..^", an agent".Length] : workspace.Actor;
+        if (JsonValues.String(meta, "actor") is { Length: > 0 } cli && cli != window)
+        {
+            sentences.Add($"The project's CLI is signed in as {ProjectReader.Safe(cli)}, and this window as {ProjectReader.Safe(window)}. The CLI's rights count for the plan.");
+        }
     }
 
     /// <summary>Why an answer isn't from the host that is open, or null. A command that failed before it asked the host says no kind.</summary>
@@ -755,6 +827,28 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     [GeneratedRegex("""\$(asset|blob)["']?\s*:\s*["']?@""", RegexOptions.CultureInvariant)]
     private static partial Regex FileName();
 
+    /// <summary>Whether a plan publishes what it writes. The check doesn't say it.</summary>
+    private static bool Publishes(string plan, string path)
+    {
+        if (!path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            return PublishLine().IsMatch(plan);
+        }
+        try
+        {
+            using var document = JsonDocument.Parse(plan, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            return document.RootElement.ValueKind == JsonValueKind.Object && JsonValues.Bool(document.RootElement, "publish");
+        }
+        catch (JsonException)
+        {
+            // The check says what is wrong with it.
+            return false;
+        }
+    }
+
+    [GeneratedRegex("""^["']?publish["']?\s*:\s*(true|True|TRUE)\b""", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex PublishLine();
+
     /// <summary>
     /// What a plan did or would do. The steps are named as the host names them, by their place in the plan and the entry's id. Those that change something
     /// stand first.
@@ -970,7 +1064,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
 /// <summary>Draws what an export changed in the seed's files. The lines are what a person agrees to lose, so what isn't shown is said.</summary>
 internal static class SeedChanges
 {
-    private const int MostLines = 20_000, MostCharacters = 4_000_000, LongestLine = 2_000;
+    private const int MostLines = 20_000, MostCharacters = 4_000_000, LongestLine = 2_000, MostNames = 10;
     private const long LargestText = 32 << 20;
 
     public static List<Section> Draw(PlanCopy copy, IReadOnlyList<PlanCopy.Difference> files, CancellationToken ct)
@@ -981,6 +1075,7 @@ internal static class SeedChanges
         }
         var sections = new List<Section>();
         var (lines, characters, unread) = (0, 0, 0);
+        var hidden = new List<string>();
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
@@ -997,7 +1092,7 @@ internal static class SeedChanges
             var after = Text(file.Path, file.Size);
             if (before is null || after is null)
             {
-                // Its size is in the table.
+                hidden.Add(ProjectReader.Safe(file.Name));
                 continue;
             }
             var all = LineDiff.Between(Lines(before), Lines(after), ct);
@@ -1024,7 +1119,17 @@ internal static class SeedChanges
             });
         }
         var table = Table(files);
-        return [unread == 0 ? table : table with { Note = $"The lines of the last {unread} aren't shown.", NoteTone = Tone.Attention }, .. sections];
+        var notes = new List<string>();
+        if (hidden.Count > 0)
+        {
+            notes.Add($"What changes in {(hidden.Count == 1 ? "1 file isn't shown, because it isn't text or is" : $"{hidden.Count} files isn't shown, because they aren't text or are")} larger than 32 MB: "
+                + string.Join(", ", hidden.Take(MostNames)) + (hidden.Count > MostNames ? $" and {hidden.Count - MostNames} more." : "."));
+        }
+        if (unread > 0)
+        {
+            notes.Add($"The lines of the last {unread} aren't shown.");
+        }
+        return [notes.Count == 0 ? table : table with { Note = string.Join(" ", notes), NoteTone = Tone.Attention }, .. sections];
     }
 
     public static RecordsSection Table(IReadOnlyList<PlanCopy.Difference> files) => new("files", "Files",

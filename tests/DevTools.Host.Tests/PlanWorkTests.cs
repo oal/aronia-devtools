@@ -72,7 +72,7 @@ public sealed class PlanWorkTests : IAsyncDisposable
         }
         private void Note(string call) => File.AppendAllText(Path.Combine(folder, "calls"), $"[\"{call}\"]\n");
         public string HostVersion => "";
-        public string Actor => "";
+        public string Actor { get; set; } = "Kari (aronia-cli)";
         public IReadOnlyList<string> Locales => [];
         public IReadOnlyList<TypeInfo> Types => [];
         public IReadOnlyList<Site> Sites => [];
@@ -251,6 +251,33 @@ public sealed class PlanWorkTests : IAsyncDisposable
     public async Task A_plan_that_deletes_takes_a_click(string outcome, Consent consent) =>
         Assert.Equal(consent, (await TriedAsync(Changes.Replace("updated", outcome, StringComparison.Ordinal))).Consent);
 
+    /// <summary>The tone is what gives them a colour.</summary>
+    [Fact]
+    public async Task What_deletes_or_isn_t_known_stands_first_and_asks_for_attention()
+    {
+        var steps = new[] { "unchanged", "created", "deleted", "updated", "unpublished", "moved", "somethingNew" };
+        var review = await TriedAsync($$"""{"steps":[{{string.Join(",", steps.Select((o, i) => $$"""{"index":{{i}},"action":"set","entry":"e{{i}}","outcome":"{{o}}"}"""))}}],"published":true,"run":null,"warnings":[]}""");
+        var section = PlaceSample.Section<RecordsSection>(review.Preview, "steps");
+        var at = section.Columns.ToList().FindIndex(c => c.Key == "outcome");
+        Assert.Equal([("deleted", Tone.Attention), ("unpublished", Tone.Attention), ("somethingNew", Tone.Attention), ("created", Tone.Plain), ("updated", Tone.Plain), ("moved", Tone.Plain), ("unchanged", Tone.Quiet)],
+            section.Records.Select(s => (s.Cells[at].Text!, s.Cells[at].Tone)));
+    }
+
+    /// <summary>The window may have another token than the CLI's, or the CLI another person's since the environment was opened.</summary>
+    [Theory]
+    [InlineData(ProjectWork.ApplyPlan)]
+    [InlineData(ProjectWork.Reset)]
+    [InlineData(ProjectWork.WriteSeed)]
+    public async Task It_says_when_the_CLI_is_signed_in_as_someone_else(ProjectWork work)
+    {
+        foreach (var (name, data) in new[] { ("try", Changes), ("check", Valid), ("export", "{}") }) { Answered(name, data, ",\"actor\":\"Kari (aronia-cli)\""); }
+        Assert.DoesNotContain((await CheckAsync(work)).NotShown, s => s.Contains("signed in", StringComparison.Ordinal));
+        _host.Actor = "Kari (aronia-cli), an agent";
+        Assert.DoesNotContain((await CheckAsync(work)).NotShown, s => s.Contains("signed in", StringComparison.Ordinal));
+        _host.Actor = "Ola (aronia-cli)";
+        Assert.Contains("The project's CLI is signed in as Kari (aronia-cli), and this window as Ola (aronia-cli). The CLI's rights count for the plan.", (await CheckAsync(work)).NotShown);
+    }
+
     [Theory]
     [InlineData("{ $asset: \"@files/one.jpg\" }", true)]
     [InlineData("\"$blob\" : \"@files/one.jpg\"", true)]
@@ -269,6 +296,7 @@ public sealed class PlanWorkTests : IAsyncDisposable
     [InlineData(false)]
     public async Task A_plan_too_large_to_try_is_checked_and_takes_a_click(bool agent)
     {
+        Put("plan.yaml", "$asset: \"@files/one.jpg\"");
         if (agent)
         {
             Answered("try", """{"changeset":null,"steps":[],"published":false,"dryRun":true,"run":null,"warnings":[{"code":"notDryRun","message":"x","count":900}]}""", ",\"confirmToken\":\"arc_1\"");
@@ -279,7 +307,7 @@ public sealed class PlanWorkTests : IAsyncDisposable
         }
         Answered("check", Valid.Replace("\"notChecked\":[]", "\"notChecked\":[\"the tree\"]", StringComparison.Ordinal));
         var review = await CheckAsync(ProjectWork.ApplyPlan);
-        Assert.Equal(["The plan is too large to try. Its form was checked, and not what it does to the content."], review.NotShown);
+        Assert.Equal(["The plan is too large to try. Its form was checked, and not what it does to the content.", "The plan names files. Those that the host didn't have were uploaded for this check, and stay there."], review.NotShown);
         Assert.Equal(Consent.Click, review.Consent);
         Assert.Null(review.NothingToDo);
         Assert.Equal("Not checked", PlaceSample.Section<RecordsSection>(review.Preview, "notChecked").Title);
@@ -461,11 +489,9 @@ public sealed class PlanWorkTests : IAsyncDisposable
     [Fact]
     public async Task A_reset_is_checked_asked_for_and_then_the_seed_is_applied()
     {
-        Answered("check", Valid.Replace("\"unresolvedKeys\":[]", "\"unresolvedKeys\":[{\"step\":0,\"path\":\"/steps/0\",\"key\":\"kari\"}]", StringComparison.Ordinal));
-        var review = await CheckAsync(ProjectWork.Reset);
+        var review = await ToResetAsync();
         Assert.Equal((ProjectWork.Reset, Consent.Click, "system.reset"), (review.Work!.Value, review.Consent, review.Operation.Name));
-        Assert.Equal(["The seed can't be tried before the content is gone. Its form was checked.", "The seed names entries that it doesn't make itself. They may be gone after the reset."], review.NotShown);
-        Assert.NotNull(PlaceSample.Section<RecordsSection>(review.Preview, "seed.unresolvedKeys"));
+        Assert.Equal(["The seed can't be tried before the content is gone. Its form was checked."], review.NotShown);
         using (var json = JsonDocument.Parse(review.Preview.Json))
         {
             Assert.Equal(7, json.RootElement.GetProperty("reset").GetProperty("entries").GetInt32());
@@ -491,6 +517,59 @@ public sealed class PlanWorkTests : IAsyncDisposable
         _host.CheckFails = new DevToolsException(Failure.Refused, "Admin rights.") { NeedsAdmin = true };
         Assert.True((await Assert.ThrowsAsync<DevToolsException>(() => CheckAsync(ProjectWork.Reset))).NeedsAdmin);
         await NothingLeftAsync();
+    }
+
+    [Fact]
+    public async Task A_seed_that_names_what_the_reset_deletes_is_refused_before_it()
+    {
+        Answered("check", Valid.Replace("\"unresolvedKeys\":[],\"unresolvedKeyCount\":0", "\"unresolvedKeys\":[{\"step\":2,\"path\":\"/steps/2/fields/tags/1\",\"key\":\"winter\",\"id\":null}],\"unresolvedKeyCount\":120", StringComparison.Ordinal));
+        var problem = await Assert.ThrowsAsync<DevToolsException>(() => CheckAsync(ProjectWork.Reset));
+        Assert.Equal("The seed names entries that it doesn't make itself. The reset deletes them, and then the seed would be refused.", problem.Message);
+        Assert.Equal("Only the first 1 of 120 are listed.", problem.Hint);
+        Assert.Equal([new InputError("/steps/2/fields/tags/1", "No step makes 'winter'.")], problem.Errors);
+        Assert.Equal("check", Order());
+        await NothingLeftAsync();
+    }
+
+    private const string Gone = """{"step":4,"path":"/steps/4/create","code":"not_found","reason":"entry","message":"There is no entry 'winter (04e659b7-c827-5127-9639-133f677af2f4)'.","publishOnly":false}""";
+
+    /// <summary>The host checks a plan against the content that is there now, and a deleted entry can't be made again before the reset.</summary>
+    [Theory]
+    [InlineData("""{"path":"/steps/5/fields/tags/1","code":"validation","reason":"fieldInvalid","message":"'tags' points to 'winter (04e659b7-c827-5127-9639-133f677af2f4)', which is deleted"}""", 2, true)]
+    [InlineData("""{"path":"/steps/5/fields/tags/1","code":"validation","reason":"fieldInvalid","message":"'tags' points to 'winter (04e659b7-c827-5127-9639-133f677af2f4)', which is a tag"}""", 2, false)]
+    [InlineData("""{"path":"/steps/5/fields/tags/1","code":"validation","reason":"fieldInvalid","message":"'tags' points to 'x (11111111-c827-5127-9639-133f677af2f4)', which is deleted"}""", 2, false)]
+    [InlineData("""{"path":"/steps/5/parent","code":"not_found","reason":"entry","message":"There is no entry 'x (11111111-c827-5127-9639-133f677af2f4)'."}""", 2, false)]
+    [InlineData("""{"path":"/steps/5/fields/tags/1","code":"validation","reason":"fieldInvalid","message":"'tags' points to 'winter (04e659b7-c827-5127-9639-133f677af2f4)', which is deleted"}""", 3, false)]
+    public async Task A_seed_whose_own_entry_was_deleted_can_still_be_reset_to(string other, int count, bool offered)
+    {
+        Answered("check", $$"""{"valid":false,"problems":[{{Gone}},{{other}}],"problemCount":{{count}}}""");
+        if (!offered)
+        {
+            Assert.Equal($"The seed has {count} errors, so the content can't be reset to it.", (await Assert.ThrowsAsync<DevToolsException>(() => CheckAsync(ProjectWork.Reset))).Message);
+            return;
+        }
+        var review = await CheckAsync(ProjectWork.Reset);
+        Assert.Equal(["The seed can't be tried before the content is gone. Its form was checked.", "1 of the entries that the seed makes is deleted now. The host doesn't check such a step before the reset."], review.NotShown);
+        Assert.DoesNotContain(review.Preview.Sections, s => s.Key == "seed.problems");
+    }
+
+    [Theory]
+    [InlineData("publish: true\nsteps: []\n", true)]
+    [InlineData("\"publish\" : true # now\r\nsteps: []\n", true)]
+    [InlineData("publish: false\nsteps: []\n", false)]
+    [InlineData("steps:\n- create: page\n  fields:\n    publish: true\n", false)]
+    public async Task An_agent_can_t_reset_to_a_seed_that_publishes(string seed, bool refused)
+    {
+        _fake.Variables["ARONIA_AGENT"] = "1";
+        Put("plan.yaml", "version: 1\n" + seed);
+        Answered("check", Valid);
+        if (refused)
+        {
+            Assert.Contains("an agent", (await Assert.ThrowsAsync<DevToolsException>(() => CheckAsync(ProjectWork.Reset))).Message, StringComparison.Ordinal);
+            Assert.Equal("", Order());
+            _fake.Variables["ARONIA_AGENT"] = "0";
+        }
+        await CheckAsync(ProjectWork.Reset);
     }
 
     /// <summary>Every project has the same port unless it was given another, and the CLI signs in to whoever answers there.</summary>
@@ -614,7 +693,7 @@ public sealed class PlanWorkTests : IAsyncDisposable
         var review = await CheckAsync(ProjectWork.WriteSeed);
         Assert.Equal(before, Folder());
         Assert.Equal((Consent.Click, 3, Path.GetDirectoryName(_seed)), (review.Consent, review.Files, review.WritesTo));
-        Assert.Equal(["These files are overwritten. What isn't in git or in another copy can't be brought back.", "What is only in a changeset isn't included."], review.NotShown);
+        Assert.Equal(["These files are overwritten. What isn't in git or in another copy can't be brought back.", "Drafts are written too, also those of entries that were never published. What is only in a changeset isn't."], review.NotShown);
         Assert.Equal(["warnings", "added", "files", "lines:plan.yaml", "lines:texts/one.md"], review.Preview.Sections.Select(s => s.Key));
         Assert.Equal($"A comment in {_seed} is gone.", PlaceSample.Section<RecordsSection>(review.Preview, "warnings").Records[0].Cells[0].Text);
         Assert.Equal([new ChangedLine(false, 2, "Two"), new(true, 2, "2")], PlaceSample.Section<LinesSection>(review.Preview, "lines:texts/one.md").Lines);
@@ -637,6 +716,10 @@ public sealed class PlanWorkTests : IAsyncDisposable
         var review = await CheckAsync(ProjectWork.WriteSeed);
         Assert.Equal(("The seed already says this", 0), (review.NothingToDo, review.Files));
         Assert.IsType<Outcome.Refused>(await RunAsync(review));
+
+        // It may differ all the same: the CLI leaves alone what it isn't sure of.
+        Answered("export", "{}", ",\"warnings\":[\"Left 28 steps alone.\"]");
+        Assert.Equal("Nothing would be written. The warnings say what was left as it is", (await CheckAsync(ProjectWork.WriteSeed)).NothingToDo);
     }
 
     private async Task<Review> ThreeFilesAsync()
@@ -742,6 +825,20 @@ public sealed class PlanWorkTests : IAsyncDisposable
         var lines = PlaceSample.Section<LinesSection>(preview, "lines:a.md");
         Assert.Equal((20_000, 50_000, "Only the first 20,000 of 50,000 changed lines are shown."), (lines.Lines.Count, lines.Total!.Value, lines.Note));
         Assert.Equal("The lines of the last 1 aren't shown.", PlaceSample.Section<RecordsSection>(preview, "files").Note);
+    }
+
+    [Fact]
+    public async Task A_file_whose_lines_can_t_be_shown_is_said()
+    {
+        Put("a.md", "a");
+        Put("b.bin", "\0");
+        using (var large = File.Create(Put("c.md", ""))) { large.SetLength((32 << 20) + 1); }
+        Exports("a.md", "A");
+        Exports("b.bin", "\0\0");
+        Exports("c.md", "C");
+        Answered("export", "{}");
+        var files = PlaceSample.Section<RecordsSection>((await CheckAsync(ProjectWork.WriteSeed)).Preview, "files");
+        Assert.Equal((3, "What changes in 2 files isn't shown, because they aren't text or are larger than 32 MB: b.bin, c.md.", Tone.Attention), (files.Records.Count, files.Note, files.NoteTone));
     }
 
     // The lines.
