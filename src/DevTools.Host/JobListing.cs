@@ -51,12 +51,11 @@ internal static class JobListing
             }
         }
         var schedulerOn = RecordReader.Bool(root, "schedulerOn");
-        var facts = new List<Fact>
-        {
-            new("Scheduler", RecordReader.Text(schedulerOn == true ? "on" : schedulerOn == false ? "off" : null,
-                schedulerOn == true ? Tone.Good : Tone.Plain)),
-            new("Restored", RecordReader.YesNo(RecordReader.Bool(root, "restored"), RecordReader.Bool(root, "restored") == true ? Tone.Attention : Tone.Plain)),
-        };
+        var restored = RecordReader.Bool(root, "restored");
+        var facts = new List<Fact>();
+        RecordReader.AddFact(facts, "Scheduler", RecordReader.Text(schedulerOn == true ? "on" : schedulerOn == false ? "off" : null,
+            schedulerOn == true ? Tone.Good : Tone.Plain));
+        RecordReader.AddFact(facts, "Restored", RecordReader.YesNo(restored, restored == true ? Tone.Attention : Tone.Plain));
         var about = new RecordDetail("jobs", "Jobs",
             RecordReader.Text(schedulerOn == true ? "scheduler on" : schedulerOn == false ? "scheduler off" : null,
                 schedulerOn == true ? Tone.Good : Tone.Plain),
@@ -100,22 +99,16 @@ internal static class JobListing
         var hasLast = lastRun.ValueKind == JsonValueKind.Object;
         var lastState = hasLast ? JsonValues.String(lastRun, "state") : null;
         var destructive = JsonValues.Bool(job, "destructive");
-        var facts = new List<Fact>
-        {
-            new("Name", RecordReader.Text(name)),
-            new("Schedule", RecordReader.Text(JsonValues.String(job, "schedule") ?? "by hand")),
-            new("Next run", RecordReader.Time(job, "nextRunAt")),
-            new("Last run", RecordReader.Time(hasLast ? RecordReader.FirstTicks(lastRun, "finishedAt", "startedAt", "createdAt") : 0)),
-            new("Last state", RecordReader.Text(lastState ?? "never", StateTone(lastState))),
-            new("Attempts", RecordReader.Number(hasLast ? RecordReader.Int(lastRun, "attempts") : null)),
-            new("Destructive", RecordReader.YesNo(destructive, destructive ? Tone.Attention : Tone.Plain)),
-            new("Timeout (s)", RecordReader.Number(RecordReader.Int(job, "timeoutSeconds"))),
-            new("Input required", RecordReader.YesNo(RecordReader.Bool(job, "inputRequired"))),
-        };
-        if (JsonValues.String(job, "description") is { Length: > 0 } description)
-        {
-            facts.Add(new Fact("Description", RecordReader.Text(description)));
-        }
+        var facts = new List<Fact>();
+        RecordReader.AddFact(facts, "Schedule", RecordReader.Text(JsonValues.String(job, "schedule") ?? "by hand"));
+        RecordReader.AddFact(facts, "Next run", RecordReader.Time(job, "nextRunAt"));
+        RecordReader.AddFact(facts, "Last run", RecordReader.Time(hasLast ? RecordReader.FirstTicks(lastRun, "finishedAt", "startedAt", "createdAt") : 0));
+        RecordReader.AddFact(facts, "Last state", RecordReader.Text(lastState ?? "never", StateTone(lastState)));
+        RecordReader.AddFact(facts, "Attempts", RecordReader.Count(hasLast ? RecordReader.Int(lastRun, "attempts") : null));
+        RecordReader.AddFact(facts, "Destructive", RecordReader.YesNo(destructive, destructive ? Tone.Attention : Tone.Plain));
+        RecordReader.AddFact(facts, "Timeout (s)", RecordReader.Number(RecordReader.Int(job, "timeoutSeconds")));
+        RecordReader.AddFact(facts, "Input required", RecordReader.YesNo(RecordReader.Bool(job, "inputRequired")));
+        RecordReader.AddFact(facts, "Description", RecordReader.Text(JsonValues.String(job, "description")));
         var rows = new List<Record>();
         if (root.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array)
         {
@@ -132,7 +125,7 @@ internal static class JobListing
                     RecordReader.Text(runId, target: new RecordTarget("jobs", runKey)),
                     RecordReader.Text(state, StateTone(state)),
                     RecordReader.Text(JsonValues.String(run, "trigger")),
-                    RecordReader.Number(RecordReader.Int(run, "attempts")),
+                    RecordReader.Count(RecordReader.Int(run, "attempts")),
                     RecordReader.Time(run, "createdAt"),
                     RecordReader.Time(run, "startedAt"),
                     RecordReader.Time(run, "finishedAt"),
@@ -159,22 +152,19 @@ internal static class JobListing
         var job = JsonValues.String(root, "job") ?? "";
         var state = JsonValues.String(root, "state");
         var error = JsonValues.String(root, "error");
-        var facts = new List<Fact>
-        {
-            new("Run", RecordReader.Text(id)),
-            new("Job", RecordReader.Text(job)),
-            new("State", RecordReader.Text(state, StateTone(state))),
-            new("Trigger", RecordReader.Text(JsonValues.String(root, "trigger"))),
-            new("Attempts", RecordReader.Number(RecordReader.Int(root, "attempts"))),
-            new("Actor", RecordReader.Text(root.TryGetProperty("actor", out var actor) ? RecordReader.ActorName(actor) : null)),
-            new("Created", RecordReader.Time(root, "createdAt")),
-            new("Started", RecordReader.Time(root, "startedAt")),
-            new("Finished", RecordReader.Time(root, "finishedAt")),
-            new("Not before", RecordReader.Time(root, "notBefore")),
-            new("Key", RecordReader.Text(JsonValues.String(root, "key"))),
-            new("Concurrency key", RecordReader.Text(JsonValues.String(root, "concurrencyKey"))),
-            new("Error", RecordReader.Text(error, error is { Length: > 0 } ? Tone.Bad : Tone.Plain)),
-        };
+        var facts = new List<Fact>();
+        RecordReader.AddFact(facts, "Run", RecordReader.Text(id));
+        RecordReader.AddFact(facts, "Job", RecordReader.Text(job));
+        RecordReader.AddFact(facts, "Trigger", RecordReader.Text(JsonValues.String(root, "trigger")));
+        RecordReader.AddFact(facts, "Attempts", RecordReader.Count(RecordReader.Int(root, "attempts")));
+        RecordReader.AddFact(facts, "Actor", RecordReader.Text(root.TryGetProperty("actor", out var actor) ? RecordReader.ActorName(actor) : null));
+        RecordReader.AddFact(facts, "Created", RecordReader.Time(root, "createdAt"));
+        RecordReader.AddFact(facts, "Started", RecordReader.Time(root, "startedAt"));
+        RecordReader.AddFact(facts, "Finished", RecordReader.Time(root, "finishedAt"));
+        RecordReader.AddFact(facts, "Not before", RecordReader.Time(root, "notBefore"));
+        RecordReader.AddFact(facts, "Key", RecordReader.Text(JsonValues.String(root, "key")));
+        RecordReader.AddFact(facts, "Concurrency key", RecordReader.Text(JsonValues.String(root, "concurrencyKey")));
+        RecordReader.AddFact(facts, "Error", RecordReader.Text(error, error is { Length: > 0 } ? Tone.Bad : Tone.Plain));
         var log = new List<string>();
         if (!string.IsNullOrEmpty(error))
         {

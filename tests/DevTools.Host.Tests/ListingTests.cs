@@ -234,6 +234,8 @@ public class ListingTests
         Assert.Equal(("approval stale", Tone.Attention), (PlaceSample.Fact(detail, "Review").Value.Text, PlaceSample.Fact(detail, "Review").Value.Tone));
         Assert.Equal("sha256:abc", PlaceSample.Fact(detail, "Content hash").Value.Text);
         Assert.Equal(("2", Tone.Attention), (PlaceSample.Fact(detail, "Conflicts").Value.Text, PlaceSample.Fact(detail, "Conflicts").Value.Tone));
+        Assert.DoesNotContain(detail.Facts, f => f.Label == "State");
+        Assert.Equal(["diff", "entries"], detail.Sections.Select(s => s.Key));
         Assert.Contains("\n  \"id\"", detail.Json, StringComparison.Ordinal);
 
         var entries = PlaceSample.Section<RecordsSection>(detail, "entries");
@@ -372,9 +374,14 @@ public class ListingTests
         Assert.Equal(2, pending.Total);
         Assert.Equal("article.summary", pending.Changes[0].Title);
         Assert.Equal("addField", pending.Changes[0].Action.Text);
+        Assert.Equal(new RecordTarget("schema", "article"), pending.Changes[0].Target);
+        Assert.Contains(pending.Changes[0].Notes, n => n.Text == "Add summary");
         Assert.Equal("article.old", pending.Changes[1].Title);
+        Assert.Equal(new RecordTarget("schema", "article"), pending.Changes[1].Target);
         Assert.Equal(("prune", Tone.Bad), (pending.Changes[1].Action.Text, pending.Changes[1].Action.Tone));
-        Assert.Contains(pending.Changes[1].Notes, n => n.Tone == Tone.Bad && n.Text == "destructive");
+        Assert.Contains(pending.Changes[1].Notes, n => n.Text == "Remove old values");
+        Assert.Contains(pending.Changes[1].Notes, n => n.Tone == Tone.Bad && n.Text == "Destructive: it removes stored data or widens who can read it.");
+        Assert.Contains(pending.Changes[1].Notes, n => n.Tone == Tone.Attention && n.Text == "Breaking for consumers: front ends built against the previous manifest may stop working.");
         Assert.Contains(handler.Requests, r => r.PathAndQuery == "/api/authoring/v1/schema/plan");
         Assert.All(handler.Requests, r => Assert.Equal("GET", r.Method));
 
@@ -694,13 +701,22 @@ public class ListingTests
         Assert.Equal(("retrying", Tone.Attention), (detail.State?.Text, detail.State?.Tone));
         Assert.Equal("yes", PlaceSample.Fact(detail, "Declared").Value.Text);
         Assert.Equal("entry.published, entry.*", PlaceSample.Fact(detail, "Events").Value.Text);
+        Assert.DoesNotContain(detail.Facts, f => f.Label is "Name" or "State");
+        var labels = detail.Facts.Select(f => f.Label).ToList();
+        Assert.True(labels.IndexOf("Waiting on") < labels.IndexOf("Pending"));
+        Assert.True(labels.IndexOf("Pending") < labels.IndexOf("Oldest pending"));
+        Assert.True(labels.IndexOf("Oldest pending") < labels.IndexOf("Parked"));
+        Assert.True(labels.IndexOf("Parked") < labels.IndexOf("Retrying"));
+        Assert.True(labels.IndexOf("Retrying") < labels.IndexOf("Timeout (s)"));
+        Assert.True(labels.IndexOf("Timeout (s)") < labels.IndexOf("Cursor updated"));
         Assert.Equal("12", PlaceSample.Fact(detail, "Pending").Value.Text);
+        Assert.Equal("main", PlaceSample.Fact(detail, "Sites").Value.Text);
+        Assert.Equal("all", PlaceSample.Fact(detail, "Kinds").Value.Text);
         Assert.Equal("park", PlaceSample.Fact(detail, "On failure").Value.Text);
         Assert.Contains("timeout", PlaceSample.Fact(detail, "Waiting on").Value.Text, StringComparison.Ordinal);
         var section = PlaceSample.Section<RecordsSection>(detail, "failures");
-        Assert.Equal(["handler", "event", "eventType", "state", "attempts", "reason", "error", "firstFailedAt", "lastFailedAt", "nextAttemptAt"], section.Columns.Select(c => c.Key));
+        Assert.Equal(["event", "eventType", "state", "error", "attempts", "reason", "firstFailedAt", "lastFailedAt", "nextAttemptAt"], section.Columns.Select(c => c.Key));
         Assert.Equal(2, section.Records.Count);
-        Assert.Equal("search.mirror", PlaceSample.Cell(section, 0, "handler").Text);
         Assert.Equal(("parked", Tone.Attention), (PlaceSample.Cell(section, 0, "state").Text, PlaceSample.Cell(section, 0, "state").Tone));
         Assert.Equal(("boom", Tone.Bad), (PlaceSample.Cell(section, 0, "error").Text, PlaceSample.Cell(section, 0, "error").Tone));
         Assert.Equal("writeBusy", PlaceSample.Cell(section, 1, "reason").Text);
@@ -852,6 +868,7 @@ public class ListingTests
         Assert.Equal("search", detail.Title);
         Assert.Equal(("enabled", Tone.Good), (detail.State?.Text, detail.State?.Tone));
         Assert.Equal("https://hooks.example.com/aronia", PlaceSample.Fact(detail, "URL").Value.Text);
+        Assert.DoesNotContain(detail.Facts, f => f.Label is "Name" or "Enabled");
         Assert.Equal("X-Api-Key", PlaceSample.Fact(detail, "Headers").Value.Text);
         Assert.Equal("u1", PlaceSample.Fact(detail, "Reader").Value.Text);
         Assert.Equal("2", PlaceSample.Fact(detail, "Failures").Value.Text);
@@ -1034,7 +1051,7 @@ public class ListingTests
         do
         {
             var page = await workspace.ListAsync("redirects", next, CancellationToken.None);
-            Assert.Equal("site", page.Columns[0].Key);
+            Assert.Equal(["from", "site"], page.Columns.Take(2).Select(c => c.Key));
             Assert.All(page.Records, r => Assert.Equal(page.Columns.Count, r.Cells.Count));
             rows.AddRange(page.Records.Select((_, i) => PlaceSample.Cell(page, i, "site").Text + PlaceSample.Cell(page, i, "from").Text));
             next = page.Next;
@@ -1103,7 +1120,7 @@ public class ListingTests
         Assert.Equal("by hand", PlaceSample.Cell(jobs, 0, "schedule").Text);
         Assert.Equal("paused", PlaceSample.Cell(jobs, 0, "lastState").Text);
         Assert.Equal(Tone.Plain, PlaceSample.Cell(jobs, 0, "lastState").Tone);
-        Assert.Null(PlaceSample.Fact(Assert.IsType<RecordDetail>(jobs.About), "Scheduler").Value.Text);
+        Assert.DoesNotContain(Assert.IsType<RecordDetail>(jobs.About).Facts, f => f.Label == "Scheduler");
 
         var handlers = await workspace.ListAsync("handlers", null, CancellationToken.None);
         Assert.Equal("held", PlaceSample.Cell(handlers, 0, "state").Text);
@@ -1130,7 +1147,7 @@ public class ListingTests
         var schema = await workspace.ListAsync("schema", null, CancellationToken.None);
         var schemaAbout = Assert.IsType<RecordDetail>(schema.About);
         Assert.Equal("applied", schemaAbout.State?.Text);
-        Assert.Null(PlaceSample.Fact(schemaAbout, "Up to date").Value.Text);
+        Assert.DoesNotContain(schemaAbout.Facts, f => f.Label == "Up to date");
     }
 
     [Fact(Timeout = 20000)]

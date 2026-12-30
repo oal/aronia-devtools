@@ -163,17 +163,18 @@ public sealed class DemoListings(DemoContent content, string kind)
             // One change for each step and no fields, as the host's plan has them.
             new ChangesSection("plan", "Pending plan",
             [
-                Step("article.lead", "addField"), Step("article.kind", "alterField"), Step("article.readingTime", "index"), Step("recipe.servings", "prune", destructive: true, breaking: true), Step("recipe.minutes", "unsupported", breaking: true, unsupported: true),
-                Step("event", "addType"), Step("author.email", "require", breaking: true), Step("docs.landingPage", "route"), Step("members", "addGroup"),
+                Step("article.lead", "addField", "Add the field 'lead'"), Step("article.kind", "alterField", "Change the choices of 'kind'"), Step("article.readingTime", "index", "Index 'readingTime'", affected: 1_240),
+                Step("recipe.servings", "prune", "Remove the values of 'servings', which the model no longer has", affected: 212, destructive: true, breaking: true), Step("recipe.minutes", "unsupported", "'minutes' changes from text to number", breaking: true),
+                Step("event", "addType", "Add the type 'event'"), Step("author.email", "require", "Require 'email'", affected: 1, breaking: true), Step("docs.landingPage", "route", "Change the address of 'landingPage'"), Step("members", "addGroup", "Add the group 'members'"),
             ]) { Total = 9 },
             new RecordsSection("applied", "Applied before", [new("at", ColumnKind.Date), new("by", ColumnKind.Enum), new("summary", ColumnKind.Text)],
                 [.. Enumerable.Range(0, 6).Select(i => new Record(null, [At(Now.AddDays(-18 - i * 11)), Text(People[i % 5]), Text(i == 1 ? "Adds letter.likes and image.width, makes author.email required, and removes six fields of plantRecord that nobody has used since the old site" : "Adds a field to docPage")]))]),
         ]);
 
-    private static Change Step(string title, string kind, bool destructive = false, bool breaking = false, bool unsupported = false) =>
-        new(title, Text(kind, destructive || unsupported ? Tone.Bad : breaking ? Tone.Attention : Tone.Plain), null, [])
+    private static Change Step(string title, string kind, string description, int? affected = null, bool destructive = false, bool breaking = false) =>
+        new(title, Text(kind, destructive || kind == "unsupported" ? Tone.Bad : breaking ? Tone.Attention : Tone.Plain), title.Split('.')[0] is "article" or "recipe" or "event" or "author" ? new RecordTarget("schema", title.Split('.')[0]) : null, [])
         {
-            Notes = [.. destructive ? [Text("destructive", Tone.Bad)] : Array.Empty<Value>(), .. breaking ? [Text("breaking", Tone.Attention)] : Array.Empty<Value>(), .. unsupported ? [Text("unsupported", Tone.Bad)] : Array.Empty<Value>()],
+            Notes = [Text(description), .. affected is { } n ? [Text($"{n:N0} {(n == 1 ? "entry" : "entries")} affected")] : Array.Empty<Value>(), .. destructive ? [Text("Destructive: it removes stored data or widens who can read it.", Tone.Bad)] : Array.Empty<Value>(), .. breaking ? [Text("Breaking for consumers: front ends built against the previous manifest may stop working.", Tone.Attention)] : Array.Empty<Value>()],
         };
 
     private RecordDetail Type(string key)
@@ -228,8 +229,8 @@ public sealed class DemoListings(DemoContent content, string kind)
     private static string Hook(int i) => new[] { "Site build", "Ferry company", "Chat", "Old site" }[i];
     private static string HookUrl(int i) => new[] { "https://build.example.com/hooks/7f3a", "https://ferries.example.org/api/v2/partners/library/content-changed", "https://chat.example.com/in/aronia", "https://old.example.net/purge" }[i];
 
-    // The handlers have the shape a real host gives: a fact for everything it knows, most of them empty, and columns that seldom have a value.
-    private static Value HandlerState(int i) => i switch { 2 => Text("parked", Tone.Attention), 5 => Text("retrying", Tone.Attention), 7 => Text("no longer declared", Tone.Attention), _ => Text("declared") };
+    // The handlers have the shape a real host gives: many facts, and columns that seldom have a value.
+    private static Value HandlerState(int i) => i switch { 2 => Text("parked", Tone.Attention), 5 => Text("retrying", Tone.Attention), 7 => Text("no longer declared", Tone.Attention), _ => Text("up to date", Tone.Good) };
     private static string HandlerEvents(int i) => (i % 3) switch { 0 => "entry.published, entry.unpublished", 1 => "changeset.published", _ => "asset.created" };
     private static Value Pending(int i) => i == 7 ? None : Number(i == 2 ? 1_204 : i == 5 ? 37 : 0);
     private static Value OldestPending(int i) => i == 2 ? At(Now.AddDays(-2)) : i == 5 ? At(Now.AddMinutes(-9)) : None;
@@ -237,24 +238,26 @@ public sealed class DemoListings(DemoContent content, string kind)
     private static Value CursorAt(int i) => i == 7 ? None : At(Now.AddMinutes(-i * 19 - 1));
     private static string EventId(int i) => new Guid(i * 7919 + 1, 0x4a1c, 0x7d20, 0x8b, 0x11, 0x5e, 0x90, 0x3c, 0x42, 0x77, 0x01).ToString();
     private const string DiskFull = "System.IO.IOException: The disk is full.\n   at Example.Site.ExportToTheArchive.HandleAsync(AssetCreated e, CancellationToken ct)\n   at Aronia.Events.Dispatcher.RunAsync()";
-    private static string? WaitingOn(int i) => i switch { 2 => $"asset.created {EventId(2)} (failed 5 time(s): {DiskFull})", 5 => $"asset.created {EventId(5)} (failed 2 time(s): The address answered 503)", _ => null };
+    private static string? WaitingOn(int i) => i switch { 2 => $"asset.created {EventId(2)} (failed 5 time(s): {DiskFull.Split('\n')[0]})", 5 => $"asset.created {EventId(5)} (failed 2 time(s): The address answered 503)", _ => null };
 
     private static RecordDetail HandlersAbout() => Whole("handlers", "Event handlers", Text("runner on", Tone.Good), [new("Runner", Text("on", Tone.Good)), new("Restored", Text("no"))], []);
 
     private static RecordDetail HandlerDetail(int i) => Whole(Handler(i), Handler(i), HandlerState(i),
         [
-            new("Name", Text(Handler(i))), new("State", HandlerState(i)), new("Declared", Text(i == 7 ? "no" : "yes", i == 7 ? Tone.Attention : Tone.Plain)), new("Description", Text(i == 2 ? "Copies every new image to the archive's disk" : null)),
-            new("Events", Text(HandlerEvents(i))), new("Sites", Text("")), new("Types", Text("")), new("Kinds", Text("")), new("Locales", Text("")), new("On failure", Text(i == 2 ? "park" : "retry")), new("Max attempts", Number(5)), new("Timeout (s)", Number(30)),
-            new("Start at", Text(null)), new("Runs when restored", Text("no")), new("Include own events", None), new("Cursor", Text(i == 7 ? null : EventId(40 + i))), new("Cursor updated", CursorAt(i)), new("Pending", Pending(i)), new("Oldest pending", OldestPending(i)),
-            new("Parked", Parked(i)), new("Retrying", Number(i == 5 ? 1 : 0, i == 5 ? Tone.Attention : Tone.Plain)), new("Replaying", Number(0)), new("Waiting on", Text(WaitingOn(i))),
+            .. i is 2 or 5 ? [new Fact("Waiting on", Text(WaitingOn(i)))] : Array.Empty<Fact>(), .. i == 7 ? [] : new Fact[] { new("Pending", Pending(i)) }, .. i is 2 or 5 ? [new Fact("Oldest pending", OldestPending(i))] : Array.Empty<Fact>(),
+            new("Parked", Parked(i)), new("Retrying", Number(i == 5 ? 1 : 0, i == 5 ? Tone.Attention : Tone.Plain)), new("Replaying", Number(0)), new("Declared", Text(i == 7 ? "no" : "yes", i == 7 ? Tone.Attention : Tone.Plain)),
+            .. i == 2 ? [new Fact("Description", Text("Copies every new image to the archive's disk"))] : Array.Empty<Fact>(), new("Events", Text(HandlerEvents(i))), new("Sites", Text("all")), new("Types", Text("all")), new("Kinds", Text("all")), new("Locales", Text("all")),
+            new("On failure", Text(i == 2 ? "park" : "retry")), new("Max attempts", Number(5)), new("Timeout (s)", Number(30)), new("Runs when restored", Text("no")),
+            .. i == 7 ? [] : new Fact[] { new("Cursor", Text(EventId(40 + i))), new("Cursor updated", CursorAt(i)) },
         ],
         [
+            .. i == 2 ? [new TextSection("error", "Latest error", DiskFull)] : Array.Empty<Section>(),
             new RecordsSection("failures", "Failures",
                 [
-                    new("handler", ColumnKind.Text), new("event", ColumnKind.Id), new("eventType", ColumnKind.Text), new("state", ColumnKind.Status), new("attempts", ColumnKind.Number), new("reason", ColumnKind.Text), new("error", ColumnKind.Text),
+                    new("event", ColumnKind.Id), new("eventType", ColumnKind.Text), new("state", ColumnKind.Status), new("error", ColumnKind.Text), new("attempts", ColumnKind.Number), new("reason", ColumnKind.Text),
                     new("firstFailedAt", ColumnKind.Date), new("lastFailedAt", ColumnKind.Date), new("nextAttemptAt", ColumnKind.Date),
                 ],
-                [.. Enumerable.Range(0, i == 2 ? 3 : i == 5 ? 1 : 0).Select(n => new Record(null, [Text(Handler(i)), Text(EventId(i + n)), Text("asset.created"), HandlerState(i), Number(i == 2 ? 5 : 2), None, Text(i == 2 ? DiskFull : "The address answered 503", Tone.Bad), At(Now.AddDays(-2).AddMinutes(n)), At(Now.AddDays(-1).AddMinutes(n)), i == 5 ? At(Now.AddMinutes(4)) : None]))])
+                [.. Enumerable.Range(0, i == 2 ? 3 : i == 5 ? 1 : 0).Select(n => new Record(null, [Text(EventId(i + n)), Text("asset.created"), HandlerState(i), Text(i == 2 ? DiskFull : "The address answered 503", Tone.Bad), Number(i == 2 ? 5 : 2), None, At(Now.AddDays(-2).AddMinutes(n)), At(Now.AddDays(-1).AddMinutes(n)), i == 5 ? At(Now.AddMinutes(4)) : None]))])
             {
                 Note = i switch { 2 or 5 => null, 4 => "The host took too long to answer. Refresh to try again.", _ => "No failures." }, NoteTone = i == 4 ? Tone.Bad : Tone.Quiet,
             },

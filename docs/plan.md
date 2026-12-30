@@ -36,7 +36,7 @@ allow 1,200 a minute, so 5,000 entries take minutes. The rows on screen are read
 
 1. **Content, reading only.** Environments, the query line, the grid, the drawer with fields, JSON, references and history. *Built, and being tried out.*
    CLI: `find`, `get`, `refs`, `history`, `types`, `env`, `login`.
-2. **The other places, reading only.** Changesets with their diffs, schema status and plans, jobs and their runs, event handlers, webhooks and deliveries, redirects.
+2. **The other places, reading only.** Changesets with their diffs, schema status and plans, jobs and their runs, event handlers, webhooks and deliveries, redirects. *Built.*
    CLI: `cs ls`, `cs show`, `cs diff`, `schema status`, `schema plan`, `jobs`, `handlers`, `webhooks`, `redirects`.
 3. **Any operation, from a form.** The one way to write, the review, the form, and buttons that open it filled in. Also open an entry by its address or by words
    in its text, which the form's entry picker needs. Approving needs a passkey, so it opens the host's page.
