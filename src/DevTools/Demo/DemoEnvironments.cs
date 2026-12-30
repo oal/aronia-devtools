@@ -5,11 +5,12 @@ namespace Aronia.DevTools.Demo;
 /// <summary>How slow the made-up hosts are. The checks replace it to decide when each answer comes.</summary>
 public class Pace
 {
-    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c> or <c>more</c>.</param>
+    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>check</c> or <c>run</c>.</param>
     /// <param name="about">The environment, type or id that is asked for.</param>
     public virtual Task Wait(string what, string about, CancellationToken ct) => Task.Delay(what switch
     {
-        "list" => 10, "open" => 350, "signin" => 2500, "table" => 120, "refresh" => 400, "entry" => 70, "references" => 160, "history" => 110, "listing" => 180, "record" => 90, "more" => 150, _ => 0,
+        "list" => 10, "open" => 350, "signin" => 2500, "table" => 120, "refresh" => 400, "entry" => 70, "references" => 160, "history" => 110, "listing" => 180, "record" => 90, "more" => 150,
+        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "check" => 140, "run" => 220, _ => 0,
     }, ct);
 
     /// <summary>Loads a table a bit at a time.</summary>
@@ -72,14 +73,17 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, 
     }
 }
 
-public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoContent content, Pace pace, bool uncounted) : IWorkspace
+public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoContent content, Pace pace, bool uncounted, Func<DateTimeOffset>? now = null) : IWorkspace
 {
     /// <summary>The staging host has more articles than are read, as a large site may.</summary>
     private const int Limit = 20_000;
     private readonly Dictionary<(string, string?), DemoTable> _tables = [];
     private readonly CancellationTokenSource _closed = new();
+    private DemoOperations? _operations;
     private int _requests;
     private double _last;
+
+    private DemoOperations Operations => LazyInitializer.EnsureInitialized(ref _operations, () => new DemoOperations(environment, kind, content, Ask, now));
 
     public EnvironmentRef Environment => environment;
     public string EnvironmentKind => kind;
@@ -124,14 +128,12 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public async Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct) { await Ask("record", id, ct); return _listings.Value.Record(listing, id); }
     public async Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct) { await Ask("more", section, ct); return _listings.Value.More(listing, id, section, after); }
 
-    // Not there yet: made-up operations.
-    public Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct) => NotYet<FoundEntries>();
-    public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => NotYet<IReadOnlyList<Operation>>();
-    public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => NotYet<Operation>();
-    public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => NotYet<RecordDetail>();
-    public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => NotYet<Review>();
-    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct) => NotYet<Outcome>();
-    private static Task<T> NotYet<T>() => Task.FromException<T>(new DevToolsException(Failure.Unexpected, "The demo has no operations yet."));
+    public Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct) => Operations.FindAsync(text, type, after, ct);
+    public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => Operations.ListAsync(ct);
+    public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => Operations.OperationAsync(call, ct);
+    public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => Operations.ReadAsync(call, ct);
+    public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => Operations.CheckAsync(call, ct);
+    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct) => Operations.RunAsync(review, typedName, ct);
 
     public void Dispose() => _closed.Cancel();
 }

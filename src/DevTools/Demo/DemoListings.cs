@@ -12,8 +12,9 @@ public sealed class DemoListings(DemoContent content, string kind)
     private static readonly DateTime Now = new(2026, 12, 29, 14, 20, 0, DateTimeKind.Utc);
     private static readonly string[] People = ["Ines Moe", "Tomas Berg", "Priya Nair", "Jonas Lie", "Claude"];
     private static readonly string[] Subjects = ["Winter opening hours", "New author pages", "Fix the harbour series", "Spring programme", "Correct image texts", "Move the archive", "Letters, week 51", "Rename the tags", "Front page for the holidays", "Ferry timetable"];
-    private static readonly string[] JobNames = ["publish-scheduled", "search-index", "image-renditions", "webhook-delivery", "prune-history", "link-check", "statistics-rollup"];
-    private const int Changesets = 312, Jobs = 2_350, Deliveries = 640, Handlers = 9;
+    private static readonly string[] JobNames = DemoOperations.JobNames;
+    private const int Changesets = 312, Deliveries = 640, Handlers = 9;
+    public const int Jobs = 2_350;
 
     public IReadOnlyList<Listing> All { get; } =
     [
@@ -70,16 +71,21 @@ public sealed class DemoListings(DemoContent content, string kind)
         };
     }
 
-    public RecordDetail Record(string listing, string id) => listing switch
+    public RecordDetail Record(string listing, string id)
     {
-        "changesets" => Changeset(Index(id, "cs-", Changesets, 1000)),
-        "schema" => Type(id),
-        "jobs" when id.StartsWith("run:", StringComparison.Ordinal) => Run(id["run:".Length..]),
-        "jobs" => Job(Jobs - (int.TryParse(id.Replace("job-", ""), out var n) && n is > 0 and <= Jobs ? n : throw Missing("job " + id))),
-        "handlers" => HandlerDetail(Enumerable.Range(0, Handlers).Where(i => Handler(i) == id).DefaultIfEmpty(-1).First() is >= 0 and var h ? h : throw Missing("handler " + id)),
-        "webhooks" => Webhook(Index(id, "webhook-", 4)),
-        _ => throw Missing($"record {id} in {listing}"),
-    };
+        var detail = listing switch
+        {
+            "changesets" => Changeset(Index(id, "cs-", Changesets, 1000)),
+            "schema" => Type(id),
+            "jobs" when id.StartsWith("run:", StringComparison.Ordinal) => Run(id["run:".Length..]),
+            "jobs" => Job(Jobs - (int.TryParse(id.Replace("job-", ""), out var n) && n is > 0 and <= Jobs ? n : throw Missing("job " + id))),
+            "handlers" => HandlerDetail(Enumerable.Range(0, Handlers).Where(i => Handler(i) == id).DefaultIfEmpty(-1).First() is >= 0 and var h ? h : throw Missing("handler " + id)),
+            "webhooks" => Webhook(Index(id, "webhook-", 4)),
+            _ => throw Missing($"record {id} in {listing}"),
+        };
+        var actions = DemoActions.ForRecord(listing, id);
+        return actions.Count == 0 ? detail : detail with { Actions = actions };
+    }
 
     private static int Index(string id, string start, int count, int from = 0) => id.StartsWith(start, StringComparison.Ordinal) && int.TryParse(id[start.Length..], out var n) && n - from >= 0 && n - from < count ? n - from : throw Missing(id);
 

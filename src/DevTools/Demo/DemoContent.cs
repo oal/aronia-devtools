@@ -277,7 +277,10 @@ public sealed class DemoContent
             w.WriteEndObject();
             w.WriteEndObject();
         }
-        return new(id, type.Key, locale ?? locales[0], type.Title(row), type.Status(row), url, locales, fields, Changes(type, row), Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length));
+        return new(id, type.Key, locale ?? locales[0], type.Title(row), type.Status(row), url, locales, fields, Changes(type, row), Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length))
+        {
+            Actions = DemoActions.ForEntry(type, row, id, locale ?? locales[0]),
+        };
     }
 
     public IReadOnlyList<Incoming> IncomingTo(Guid id)
