@@ -40,7 +40,7 @@ allow 1,200 a minute. The rows on screen are read first, and part of the limit i
    their own. *Built.*
 4. **The project on this machine,** in two parts.
    First: run it, check its setup, and pull content from another environment. *Built.*
-   Then: apply a plan, reset the content to the seed, and write content back into the seed. CLI: `seed`, `reset`, `apply`, `export --into`.
+   Then: apply a plan, reset the content to the seed, and write content back into the seed. *Built.* CLI: `seed`, `reset`, `apply`, `export --into`.
 5. **Editing content** in a changeset that the window always names. First plain fields in the drawer, with Markdown and JSON as text, then new entries and files,
    then one field for up to 500 selected entries, as one plan so that all or none are written.
    CLI: `set`, `create`, `upload`, `locale add`, `cs use`.
