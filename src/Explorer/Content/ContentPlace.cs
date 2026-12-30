@@ -1,0 +1,531 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Aronia.Explorer.Core;
+
+namespace Aronia.Explorer;
+
+/// <summary>Content: the query line, the grid under it, the types in the sidebar and the entry drawer.</summary>
+public sealed class ContentPlace : IPlace, IEntries
+{
+    private readonly IFrame _frame;
+    private readonly GridView _view = new();
+    private readonly QueryLine _line;
+    private readonly TypeList _types;
+    private readonly Drawer _drawer;
+    private readonly Runner _runner;
+    private readonly TextBlock _count = Ui.Text("", 13, Ui.Ink, FontWeight.SemiBold), _more = Ui.Text("", 13, Ui.Ink2), _columnsLabel = Ui.Text("Columns", 12.5, Ui.Ink2), _localeLabel = Ui.Text("", 12.5, Ui.Ink2);
+    private readonly Border _progress = new() { Height = 2, Background = Ui.Accent, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly Border _over = new() { IsVisible = false }, _drawerBox = Ui.Box(null, Ui.Surface);
+    private readonly Tap _columnsTap, _localeTap;
+    private readonly Grid _work;
+    private readonly Splitter _across, _down;
+    private readonly List<Command> _commands;
+    private readonly Dictionary<Guid, EntryDetail> _known = [];
+    private readonly Queue<Guid> _oldest = [];
+
+    private IWorkspace? _workspace;
+    private HostSettings _host = new();
+    private CancellationTokenSource _open = new();
+    private TypeInfo? _type;
+    private string? _locale, _problem;
+    private bool _reading, _refreshing;
+    private int _told;
+    private Answer? _answer;
+    private Action? _changed;
+
+    public string Title => "Content";
+    public string Icon => Ui.Entry;
+    public Control View { get; }
+    public Control? Side => _types;
+    public string? Subject => _type?.Key;
+    public GridSurface Grid => _view.Surface;
+    public QueryLine Line => _line;
+    public Drawer Drawer => _drawer;
+    public TypeList Types => _types;
+    public Runner Runner => _runner;
+    public ITable? Table { get; private set; }
+    public bool Busy => _runner.Busy || _reading || _refreshing;
+    public string Summary => _count.Text + _more.Text;
+    /// <summary>What covers the grid: a failure, or that nothing matches.</summary>
+    public Notice? Notice => _over.IsVisible ? _over.Child as Notice : null;
+
+    public ContentPlace(IFrame frame)
+    {
+        _frame = frame;
+        _runner = new(OnAnswer);
+        _line = new((text, caret) => _workspace is null ? [] : Suggest.For(_workspace.Types, FirstWord(text).Equals(_type?.Key, StringComparison.OrdinalIgnoreCase) ? Table : null, text, caret));
+        _types = new(t => { _line.Set(Swap(t.Key)); Remember(); Grid.Focus(); });
+        _drawer = new(this,
+        [
+            new("Show in grid", (s, _) => Go($"{s.Type} id:{s.Id}")),
+            new("Copy id", (s, _) => Copy(s.Id.ToString(), "the id")),
+            // An entry with its locale, as the CLI and the API take it.
+            new("Copy ref", (s, d) => Copy(Reference(s, d), "the reference")),
+            new("Open its page", (_, d) => _frame.Browse(new Uri(d!.Url!)), (_, d) => Uri.TryCreate(d?.Url, UriKind.Absolute, out var page) && page.Scheme is "http" or "https"),
+        ], Turn, CloseDrawer);
+
+        _line.Changed += OnLine;
+        _line.Left += () => { Remember(); Grid.Focus(); };
+        Grid.GotFocus += (_, _) => Remember();
+        Grid.SelectionChanged += () => { if (DrawerOpen) { ShowSelected(); } };
+        Grid.Opened += key =>
+        {
+            if (!DrawerOpen) { OpenDrawer(); } else if (key == Key.Space) { CloseDrawer(); } else { _drawer.Pane?.Enter(); }
+        };
+        Grid.SortClicked += Sort;
+        Grid.FacetClicked += (c, term) => Edit(c.Key, term);
+        Grid.Followed += (c, row) => FollowCell(c, row);
+        Grid.HeaderMenu += HeaderMenu;
+        Grid.ColumnsChanged += OnColumns;
+        Grid.Copied += Copy;
+
+        _localeTap = new(_localeLabel, ChooseLocale, "Locale", new(7, 2));
+        _columnsTap = new(Ui.Across(6, Ui.Icon(Ui.Columns, Ui.Ink2, 14), _columnsLabel), ChooseColumns, "Columns", new(7, 2));
+        var bar = Ui.Cells("Auto,*,Auto", "Auto", _count.At(), _more.At(1), Ui.Across(2, _localeTap, _columnsTap, Ui.IconButton(Ui.Refresh, "Refresh", Refresh, "F5"), Ui.IconButton(Ui.Below, "Show or hide the entry", () => { if (DrawerOpen) { CloseDrawer(); } else { OpenDrawer(); } }, "Space")).At(2));
+        AutomationProperties.SetLiveSetting(_more, AutomationLiveSetting.Polite);
+        var summary = new Panel { Children = { Ui.Box(bar, Ui.Raised, new(16, 1, 8, 1), new(0, 0, 0, 1)), _progress } };
+        _over.Background = Ui.Surface;
+        var grid = new Panel { Children = { _view, _over } };
+        _down = new(false, by => { _frame.Settings.DrawerHeight = Math.Clamp(_frame.Settings.DrawerHeight - by, 120, Math.Max(120, _work!.Bounds.Height - 160)); Lay(); _frame.Settings.Touch(); });
+        _across = new(true, by => { _frame.Settings.DrawerWidth = Math.Clamp(_frame.Settings.DrawerWidth - by, 280, Math.Max(280, _work!.Bounds.Width - 260)); Lay(); _frame.Settings.Touch(); });
+        _drawerBox.Child = _drawer;
+        _work = new Grid { Children = { grid, _drawerBox, _down, _across } };
+        // A window that was made smaller must not leave the grid without room.
+        _work.SizeChanged += (_, _) => Lay();
+        View = Ui.Cells("*", "Auto,Auto,*", _line.At(), summary.At(0, 1), _work.At(0, 2));
+        Avalonia.Interactivity.Interactive root = (Grid)View;
+        root.AddHandler(InputElement.KeyDownEvent, OnEscape);
+
+        bool Open() => _workspace is not null;
+        bool HasTable() => Table is not null;
+        bool HasEntry() => DrawerOpen && _drawer.Current is not null;
+        _commands =
+        [
+            new("Query", "Go to the query line", "Ctrl+L, Ctrl+K", _line.Take, Open),
+            new("Query", "Complete a suggestion", "Tab", null),
+            new("Query", "Choose among the suggestions, or an earlier query", "Up, Down", null),
+            new("Query", "Back to the grid", "Escape", null),
+            new("Query", "Refresh", "F5, Ctrl+R", Refresh, Open),
+            new("Query", "Clear the filters", null, () => { if (_type is not null) { Go(_type.Key); } }, HasTable),
+            new("Query", "Choose the locale", null, ChooseLocale, () => HasTable() && _workspace!.Locales.Count > 1),
+            new("Grid", "Move between cells", "Arrows, PageUp, PageDown", null),
+            new("Grid", "First or last column", "Home, End", null),
+            new("Grid", "First or last row", "Ctrl+Home, Ctrl+End", null),
+            new("Grid", "Select more rows", "Shift+Arrows", null),
+            new("Grid", "Copy the cell, or the rows with tabs between", "Ctrl+C", null),
+            new("Grid", "Sort by the column", "Ctrl+Shift+S", () => { if (Grid.SelectedColumn is { } c) { Sort(c); } }, HasTable),
+            new("Grid", "Choose columns", "Ctrl+Shift+C", ChooseColumns, HasTable),
+            new("Grid", "Hide the column", "Ctrl+Shift+H", () => { if (Grid.SelectedColumn is { } c) { Grid.SetHidden(c.Key, true); } }, HasTable),
+            new("Grid", "Move the column left", "Ctrl+Shift+Left", () => { if (Grid.SelectedColumn is { } c) { Grid.MoveColumn(c.Key, -1); } }, HasTable),
+            new("Grid", "Move the column right", "Ctrl+Shift+Right", () => { if (Grid.SelectedColumn is { } c) { Grid.MoveColumn(c.Key, 1); } }, HasTable),
+            new("Grid", "Fit the column to its values", "Ctrl+Shift+F", () => { if (Grid.SelectedColumn is { } c) { Grid.Fit(c.Key); } }, HasTable),
+            new("Grid", "Hide empty columns", null, () => ColumnsCard.HideEmpty(Grid), HasTable),
+            new("Entry", "Open the entry", "Space, Enter", null),
+            new("Entry", "Go into the open entry", "Enter", null),
+            new("Entry", "Follow the selected reference", "Ctrl+Enter", () => { if (Grid.SelectedColumn is { } c && Grid.SelectedEntry >= 0) { FollowCell(c, Grid.SelectedEntry); } }, () => HasTable() && Grid.IsFocused),
+            new("Entry", "Back along the trail", "Alt+Left", () => _drawer.Go(-1), () => HasEntry() && _drawer.CanGo(-1)),
+            new("Entry", "Forward along the trail", "Alt+Right", () => _drawer.Go(1), () => HasEntry() && _drawer.CanGo(1)),
+            new("Entry", "Fields", "Ctrl+1", () => _drawer.Choose(Tab.Fields), HasEntry),
+            new("Entry", "JSON", "Ctrl+2", () => _drawer.Choose(Tab.Json), HasEntry),
+            new("Entry", "References", "Ctrl+3", () => _drawer.Choose(Tab.References), HasEntry),
+            new("Entry", "History", "Ctrl+4", () => _drawer.Choose(Tab.History), HasEntry),
+            new("Entry", "Show in grid", "Ctrl+G", () => { if (_drawer.Current is { } s) { Go($"{s.Type} id:{s.Id}"); } }, HasEntry),
+            new("Entry", "Copy id", null, () => { if (_drawer.Current is { } s) { Copy(s.Id.ToString(), "the id"); } }, HasEntry),
+            new("Entry", "Copy ref", null, () => { if (_drawer.Current is { } s) { Copy(Reference(s, _drawer.Pane?.Detail), "the reference"); } }, HasEntry),
+            new("Entry", "Entry below or beside the grid", "Ctrl+Shift+D", Turn, Open),
+            new("Entry", "Close the entry", "Escape", null),
+        ];
+        Lay();
+    }
+
+    public IEnumerable<Command> Commands => _workspace is null ? _commands
+        : _commands.Concat(_workspace.Types.Select(t => new Command("Types", $"Go to {t.Key}", null, () => { Go(t.Key); Grid.Focus(); })));
+
+    // The environment.
+
+    public void Enter(IWorkspace? workspace)
+    {
+        LeaveTable();
+        _known.Clear();
+        _oldest.Clear();
+        (_workspace, _type, _locale, _problem) = (workspace, null, null, null);
+        _drawer.Clear();
+        if (workspace is null) { _host = new(); _line.Set(""); _types.Show([]); Say(); return; }
+        _host = _frame.Settings.Host(workspace.Environment.Url);
+        _line.SetRecent(_host.Recent);
+        _types.Show(workspace.Types);
+        // Where the person was last time, or the first type that has something to show.
+        var last = _host.Recent.FirstOrDefault(r => TypeOf(r) is not null);
+        var first = workspace.Types.OrderBy(t => t.Kind switch { "page" => 0, "asset" => 2, _ => 1 }).ThenBy(t => t.Count == 0).FirstOrDefault();
+        _line.Set(last is not null ? last + " " : first is null ? "" : first.Key + " ");
+        Say();
+    }
+
+    public void Focus() => (Table is null && !_reading ? (Action)_line.Take : () => Grid.Focus())();
+
+    // The query line.
+
+    private static string FirstWord(string text) => Query.Split(text) is [var first, ..] ? first : "";
+    private TypeInfo? TypeOf(string text) { var word = FirstWord(text); return _workspace?.Types.FirstOrDefault(t => t.Key.Equals(word, StringComparison.OrdinalIgnoreCase)); }
+    private string Rest => string.Join(' ', Query.Split(_line.Text).Skip(1));
+
+    /// <summary>Replaces the type. The filters go with it, since they are on the old type's fields.</summary>
+    private string Swap(string type) => type.Equals(_type?.Key, StringComparison.Ordinal) ? _line.Text : type + " ";
+
+    /// <summary>Makes a text the query, and keeps it among the recent ones.</summary>
+    public void Go(string text) { Remember(); _line.Set(text.TrimEnd() + " "); Remember(); }
+
+    private void Edit(string field, string? term)
+    {
+        Remember();
+        var text = _line.Text;
+        // The same value again takes the filter away.
+        var on = term is not null && Query.Split(text).Skip(1).Contains(term);
+        _line.Set($"{FirstWord(text)} {Query.With(string.Join(' ', Query.Split(text).Skip(1)), field, on ? null : term)}".TrimEnd() + " ");
+        Remember();
+    }
+
+    private void Sort(Column c) => Edit("sort", Grid.SortedBy.Column != c ? $"sort:-{c.Key}" : Grid.SortedBy.Descending ? $"sort:{c.Key}" : null);
+
+    private void Remember()
+    {
+        var text = _line.Text.Trim();
+        if (_workspace is null || text.Length == 0 || TypeOf(text) is null || _problem is not null || (_host.Recent.Count > 0 && _host.Recent[0] == text)) { return; }
+        _host.Recent.Remove(text);
+        _host.Recent.Insert(0, text);
+        if (_host.Recent.Count > Settings.MostRecent) { _host.Recent.RemoveRange(Settings.MostRecent, _host.Recent.Count - Settings.MostRecent); }
+        _line.SetRecent(_host.Recent);
+        _frame.Settings.Touch();
+    }
+
+    private void OnLine()
+    {
+        if (_workspace is null) { return; }
+        var type = TypeOf(_line.Text);
+        if (type is null)
+        {
+            var word = FirstWord(_line.Text);
+            // Half a word is not a mistake while it is being typed.
+            var typing = _line.HasFocus && (word.Length == 0 || _workspace.Types.Any(t => t.Key.StartsWith(word, StringComparison.OrdinalIgnoreCase)));
+            _problem = typing ? null : word.Length == 0 ? "The line starts with a type" : $"There is no type '{word}'";
+            Say();
+            return;
+        }
+        _problem = null;
+        if (type != _type || (Table is null && !_reading))
+        {
+            // While the word may still grow into another type's name, wait for the person before asking the host.
+            var longer = _line.HasFocus && _line.Text.TrimStart().Length == type.Key.Length && _workspace.Types.Any(t => t != type && t.Key.StartsWith(type.Key, StringComparison.OrdinalIgnoreCase));
+            _ = ReadAsync(type, longer ? TimeSpan.FromMilliseconds(250) : TimeSpan.Zero);
+            return;
+        }
+        Ask(false);
+    }
+
+    // The table.
+
+    private async Task ReadAsync(TypeInfo type, TimeSpan wait)
+    {
+        LeaveTable();
+        var ct = _open.Token;
+        (_type, _reading) = (type, true);
+        _types.Mark(type.Key);
+        _frame.Update();
+        Say();
+        try
+        {
+            if (wait > TimeSpan.Zero) { await Task.Delay(wait, ct); }
+            var (workspace, locale) = (_workspace!, _locale);
+            var table = await Task.Run(() => workspace.OpenAsync(type.Key, locale, ct), ct);
+            if (ct.IsCancellationRequested) { return; }
+            _reading = false;
+            Table = table;
+            _changed = () => { if (Interlocked.Exchange(ref _told, 1) == 0) { Dispatcher.UIThread.Post(() => OnTable(table), DispatcherPriority.Background); } };
+            table.Changed += _changed;
+            _line.Help();
+            Ask(false);
+            _frame.Update();
+        }
+        catch (Exception e)
+        {
+            if (ct.IsCancellationRequested) { return; }
+            _reading = false;
+            Failed(e);
+        }
+    }
+
+    private void LeaveTable()
+    {
+        _open.Cancel();
+        _open = new();
+        if (Table is not null && _changed is not null) { Table.Changed -= _changed; }
+        (Table, _changed, _answer, _reading, _refreshing, _told) = (null, null, null, false, false, 0);
+        _runner.Drop();
+        Grid.Clear();
+        _over.IsVisible = false;
+        if (_type is not null) { _drawer.Clear(); }
+    }
+
+    private void OnTable(ITable table)
+    {
+        _told = 0;
+        if (table != Table) { return; }
+        Ask(true);
+        _frame.Update();
+    }
+
+    private IReadOnlySet<string> HiddenColumns => _type is not null && _host.Columns.TryGetValue(_type.Key, out var setup) ? setup.Where(s => s.Hidden).Select(s => s.Key).ToHashSet() : new HashSet<string>();
+    private void Ask(bool keep) { if (Table is { } table) { _runner.Ask(new(table, Rest, HiddenColumns, keep)); } }
+
+    private void OnAnswer(Question q, Answer answer)
+    {
+        if (q.Table != Table) { return; }
+        _answer = answer;
+        if (answer.Query.Error is not null && _line.HasFocus && !q.Keep && Grid.Table == q.Table)
+        {
+            // Half a field name gives no useful rows, so the last good ones stay while the line is being typed.
+            Say();
+            return;
+        }
+        var first = Grid.Table != q.Table;
+        // With the drawer open, the entry in it is what the person is reading.
+        if (DrawerOpen && q.Keep) { Grid.Touched = true; }
+        Grid.Show(q.Table, _type is not null ? _host.Columns.GetValueOrDefault(_type.Key) : null, answer, q.Keep);
+        if (first) { Columns(); }
+        if (q.Table.Loading is { Complete: true, Truncated: false }) { _types.Count(q.Table.Type.Key, q.Table.Count); }
+        Empty();
+        Say();
+        if (DrawerOpen && Grid.SelectedEntry < 0) { _drawer.Clear(); }
+    }
+
+    private void Empty()
+    {
+        if (Table is not { } table || _answer is not { } a) { return; }
+        var none = a.Query.Rows.Length == 0 && a.Query.Error is null;
+        _over.IsVisible = none;
+        if (!none) { return; }
+        // The headers stay in sight, so the notice starts under them.
+        _over.Margin = new(0, Grid.Head, 0, 0);
+        var text = table.Loading.Complete ? null : "The entries are still being read.";
+        if (a.Query.Pending > 0) { text = $"{a.Query.Pending:N0} {(a.Query.Pending == 1 ? "entry is" : "entries are")} undecided until their fields are read."; }
+        _over.Child = table.Count == 0
+            ? new Notice(table.Loading.Complete ? $"There are no entries of type {table.Type.Key}" : "No entries yet", text)
+            : new Notice(a.Query.Pending > 0 ? "No match so far" : "No entry matches", text, Ui.Button("Clear the filters", () => Go(_type!.Key)));
+    }
+
+    private void Failed(Exception e)
+    {
+        var known = e as ExplorerException;
+        if (known?.Failure == Failure.NotSignedIn) { _frame.SignedOut(known); return; }
+        _over.Margin = default;
+        _over.Child = new Notice($"{_type?.Key} can't be read", known?.Hint is { } hint ? $"{e.Message}\n{hint}" : e.Message, Ui.Button("Try again", Refresh, true));
+        _over.IsVisible = true;
+        Say();
+    }
+
+    public async void Refresh()
+    {
+        if (_workspace is null || _type is null || _reading || _refreshing) { return; }
+        if (Table is not { } table) { await ReadAsync(_type, TimeSpan.Zero); return; }
+        var (ct, workspace) = (_open.Token, _workspace);
+        _refreshing = true;
+        Say();
+        try
+        {
+            await Task.Run(() => workspace.RefreshAsync(table, ct), ct);
+            if (ct.IsCancellationRequested) { return; }
+            _refreshing = false;
+            _known.Clear();
+            _oldest.Clear();
+            Ask(true);
+            if (DrawerOpen) { _drawer.Refresh(); }
+            _frame.Say("Refreshed");
+            _frame.Update();
+        }
+        catch (Exception e)
+        {
+            if (ct.IsCancellationRequested) { return; }
+            _refreshing = false;
+            if (e is ExplorerException { Failure: Failure.NotSignedIn } known) { _frame.SignedOut(known); return; }
+            // The rows that are read stay, with a word that they are the old ones.
+            _frame.Say($"Not refreshed: {e.Message}");
+            Say();
+        }
+    }
+
+    // The line over the grid.
+
+    private void Say()
+    {
+        var error = _problem ?? _answer?.Query.Error;
+        (_count.Text, _more.Text) = Counting(error);
+        (_more.Foreground, _count.Foreground) = (error is not null || Table?.Loading.Error is not null ? Ui.Bad : Ui.Ink2, Ui.Ink);
+        _more.Margin = new(0, 0, 12, 0);
+        ToolTip.SetTip(_more, _more.Text);
+        var loading = Table?.Loading;
+        var part = _reading || _refreshing ? 0.02 : loading is { Complete: false, Error: null } l ? Math.Max(0.02, Share(l)) : 0;
+        _progress.Width = part * Math.Max(0, _work?.Bounds.Width ?? 0);
+        _progress.IsVisible = part > 0;
+        (_columnsTap.IsVisible, _localeTap.IsVisible) = (Table is not null, _workspace?.Locales.Count > 1 && _type is not null);
+        _localeLabel.Text = $"Locale: {_locale ?? "each entry's default"}";
+    }
+
+    // Listing is quick beside reading the fields, so it counts as a tenth.
+    private double Share(Loading l) => 0.1 * Math.Min(1, l.Listed / (double)Math.Max(1, Math.Max(l.Listed, _type?.Count ?? 0))) + 0.9 * l.Detailed / Math.Max(1, Math.Max(l.Listed, _type?.Count ?? 0));
+
+    private (string, string) Counting(string? error)
+    {
+        if (_reading) { return ($"Reading {_type?.Key}", ""); }
+        if (error is not null) { return ("", error + (_answer?.Query.Error is not null && _line.HasFocus && _problem is null ? ". The rows are from before" : "")); }
+        if (Table is not { } table || _answer is not { } a) { return ("", ""); }
+        return (Counted(a, table), Remarks(a, table.Loading, _type?.Count, _refreshing));
+    }
+
+    private static string Counted(Answer a, ITable t) => a.Query.Rows.Length == t.Count ? $"{t.Count:N0} {(t.Count == 1 ? "entry" : "entries")}" : $"{a.Query.Rows.Length:N0} of {t.Count:N0}";
+
+    /// <summary>What the count can't say alone: what isn't read, what isn't decided, and what is left out.</summary>
+    public static string Remarks(Answer a, Loading l, int? expected, bool refreshing)
+    {
+        var parts = new List<string>();
+        if (!l.Complete && l.Error is null)
+        {
+            if (l.Listed < (expected ?? 0)) { parts.Add($"still listing, {expected:N0} expected"); }
+            if (l.Detailed < l.Listed) { parts.Add($"still reading fields, {l.Detailed:N0} done"); }
+            if (parts.Count == 0) { parts.Add("still reading"); }
+        }
+        if (l.Error is not null) { parts.Add($"stopped after {l.Detailed:N0} with their fields: {l.Error.Message}"); }
+        if (a.Query.Pending > 0) { parts.Add($"{a.Query.Pending:N0} undecided"); }
+        if (a.Query.Sort is { } s && a.Unread.Contains(true) && !l.Complete && a.Query.Rows.Any(r => s.State(r) == Cell.Pending)) { parts.Add($"the order by {s.Key} isn't final"); }
+        if (l.Truncated) { parts.Add($"only the first {l.Listed:N0}{(expected > l.Listed ? $" of {expected:N0}" : "")} are read"); }
+        if (refreshing) { parts.Add("refreshing"); }
+        return parts.Count == 0 ? "" : ", " + string.Join(", ", parts);
+    }
+
+    // Columns and locale.
+
+    private void OnColumns()
+    {
+        if (_type is null) { return; }
+        var before = HiddenColumns;
+        if (Grid.Setup.All(s => s is { Hidden: false, Width: 0 }) && Table is { } t && Grid.Setup.Select(s => s.Key).SequenceEqual(t.Columns.Select(c => c.Key))) { _host.Columns.Remove(_type.Key); }
+        else { _host.Columns[_type.Key] = [.. Grid.Setup]; }
+        _frame.Settings.Touch();
+        Columns();
+        // A column that was hidden has no facet yet.
+        if (!HiddenColumns.IsSupersetOf(before)) { Grid.Touched = true; Ask(true); }
+    }
+
+    private void Columns() => _columnsLabel.Text = Grid.Hidden == 0 ? "Columns" : $"Columns, {Grid.Hidden:N0} hidden";
+
+    private void ChooseColumns()
+    {
+        if (Table is null) { return; }
+        var card = new ColumnsCard(Grid);
+        _frame.Overlays.Show(Overlays.Card(card, 460).Named("Columns"), card.First, _columnsTap);
+    }
+
+    private void HeaderMenu(Column c, Point at) => Menu.Show(_frame.Overlays, Grid, c.Key,
+    [
+        new("Sort, last first", () => Edit("sort", $"sort:-{c.Key}")), new("Sort, first first", () => Edit("sort", $"sort:{c.Key}")),
+        new("Only entries with a value", () => Add($"has:{c.Key}")), new("Only entries without one", () => Add($"no:{c.Key}")),
+        new("Fit to its values", () => Grid.Fit(c.Key)), new("Move left", () => Grid.MoveColumn(c.Key, -1)), new("Move right", () => Grid.MoveColumn(c.Key, 1)),
+        new("Hide", () => Grid.SetHidden(c.Key, true)), new("Choose columns", ChooseColumns),
+    ], at);
+
+    private void Add(string term) { if (!Query.Split(_line.Text).Contains(term)) { Go($"{_line.Text.TrimEnd()} {term}"); } }
+
+    private void ChooseLocale()
+    {
+        if (_workspace is null) { return; }
+        void Use(string? locale) { if (locale != _locale && _type is { } type) { _locale = locale; _known.Clear(); _oldest.Clear(); _ = ReadAsync(type, TimeSpan.Zero); } }
+        Menu.Show(_frame.Overlays, _localeTap, "Locale", [new("Each entry's default", () => Use(null), _locale is null), .. _workspace.Locales.Select(l => new Menu.Item(l, () => Use(l), _locale == l))]);
+    }
+
+    // The drawer.
+
+    public bool DrawerOpen => _frame.Settings.Drawer;
+
+    private void OpenDrawer() { SetDrawer(true); ShowSelected(); }
+    private void CloseDrawer() { SetDrawer(false); _drawer.Clear(); Grid.Focus(); }
+    private void SetDrawer(bool open) { _frame.Settings.Drawer = open; _frame.Settings.Touch(); Lay(); }
+    private void Turn() { _frame.Settings.DrawerRight = !_frame.Settings.DrawerRight; SetDrawer(true); if (_drawer.Current is null) { ShowSelected(); } }
+
+    private void ShowSelected()
+    {
+        if (Table is not { } table || Grid.SelectedEntry is not (>= 0 and var row)) { _drawer.Clear(); return; }
+        _drawer.Show(new(table.Id(row), table.Type.Key, table.Title(row)), table, row);
+    }
+
+    private void Lay()
+    {
+        var s = _frame.Settings;
+        var (open, right) = (s.Drawer, s.DrawerRight);
+        var height = Math.Min(s.DrawerHeight, Math.Max(120, _work.Bounds.Height - 160));
+        var width = Math.Min(s.DrawerWidth, Math.Max(280, _work.Bounds.Width - 260));
+        _work.ColumnDefinitions = ColumnDefinitions.Parse("*,Auto");
+        _work.RowDefinitions = RowDefinitions.Parse("*,Auto");
+        foreach (var part in (Control[])[_drawerBox, _down, _across]) { part.At(right ? 1 : 0, right ? 0 : 1); }
+        (_drawerBox.Width, _drawerBox.Height) = right ? (width, double.NaN) : (double.NaN, height);
+        _drawerBox.BorderThickness = right ? new(1, 0, 0, 0) : new(0, 1, 0, 0);
+        _drawerBox.BorderBrush = Ui.LineStrong;
+        (_drawerBox.IsVisible, _down.IsVisible, _across.IsVisible) = (open, open && !right, open && right);
+        if (_answer is not null) { Say(); }
+    }
+
+    private void FollowCell(Column c, int row)
+    {
+        if (c.Refs(row) is not { Count: > 0 } refs) { if (!DrawerOpen) { OpenDrawer(); } return; }
+        if (!DrawerOpen) { OpenDrawer(); } else { ShowSelected(); }
+        if (refs.Count == 1) { _drawer.Follow(refs[0]); return; }
+        _drawer.Choose(Tab.Fields);
+    }
+
+    private void OnEscape(object? sender, KeyEventArgs e)
+    {
+        if (e.Handled || e.Key != Key.Escape || e.KeyModifiers != KeyModifiers.None) { return; }
+        if (_drawer.IsKeyboardFocusWithin) { Grid.Focus(); e.Handled = true; }
+        else if (Grid.IsFocused && DrawerOpen) { CloseDrawer(); e.Handled = true; }
+        else if (!Grid.IsFocused) { Grid.Focus(); e.Handled = true; }
+    }
+
+    private static string Reference(Step s, EntryDetail? d) => d?.Locale is { } locale ? $"{s.Id}:{locale}" : s.Id.ToString();
+
+    // What a pane in the drawer asks for.
+
+    TypeInfo? IEntries.Type(string key) => _workspace?.Types.FirstOrDefault(t => t.Key == key);
+    public EntryDetail? Known(Guid id) => _known.GetValueOrDefault(id);
+    public void Copy(string text, string what) => _frame.Copy(text, what);
+
+    private Task<T> Call<T>(Func<IWorkspace, Task<T>> ask, CancellationToken ct) => _workspace is { } w ? Task.Run(() => ask(w), ct) : Task.FromCanceled<T>(new(true));
+
+    public async Task<EntryDetail> GetAsync(Guid id, CancellationToken ct)
+    {
+        var (workspace, locale) = (_workspace, _locale);
+        var detail = await Call(w => w.GetAsync(id, locale, ct), ct);
+        _frame.Update();
+        if (workspace != _workspace || locale != _locale || ct.IsCancellationRequested) { ct.ThrowIfCancellationRequested(); return detail; }
+        // A few answers are kept, so that going back is instant.
+        if (_known.TryAdd(id, detail)) { _oldest.Enqueue(id); if (_oldest.Count > 24) { _known.Remove(_oldest.Dequeue()); } }
+        Dispatcher.UIThread.Post(_drawer.Update);
+        return detail;
+    }
+
+    public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct) { var found = await Call(w => w.ReferencesAsync(id, ct), ct); _frame.Update(); return found; }
+    public async Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) { var found = await Call(w => w.HistoryAsync(id, ct), ct); _frame.Update(); return found; }
+
+    public void List(Incoming from, Step to)
+    {
+        // A query by the title reads well, but the line has no way to write a comma or a quote in a value, and a title
+        // can be shared. The ids are exact, and are used while they still fit in a line.
+        var field = from.Field.Split('.', '[')[0];
+        var title = to.Title ?? Known(to.Id)?.Title;
+        var byId = $"id:{string.Join(',', from.Entries.Select(e => e.Id))}";
+        Go($"{from.Type} {(title is null || title.AsSpan().ContainsAny(",\"") || from.Entries.Count <= 3 ? byId : $"{field}:{Suggest.Quoted(title)}")}");
+        Grid.Focus();
+    }
+}

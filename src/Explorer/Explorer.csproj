@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <AssemblyName>aronia-explorer</AssemblyName>
+    <AssemblyName>aronia-devtools</AssemblyName>
     <RootNamespace>Aronia.Explorer</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -15,8 +15,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Explorer.Core/Explorer.Core.csproj" />
+    <ProjectReference Include="../Explorer.Host/Explorer.Host.csproj" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
     <AvaloniaResource Include="Assets/*.ttf" />
   </ItemGroup>
 </Project>
