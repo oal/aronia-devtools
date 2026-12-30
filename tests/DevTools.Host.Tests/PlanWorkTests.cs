@@ -85,7 +85,13 @@ public sealed class PlanWorkTests : IAsyncDisposable
         public Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct) => throw new NotSupportedException();
         public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => throw new NotSupportedException();
         public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => throw new NotSupportedException();
-        public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => throw new NotSupportedException();
+        /// <summary>What the host says when it is asked whether it still is the one that was opened.</summary>
+        public Exception? Asked { get; set; }
+        public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct)
+        {
+            Assert.Equal(new OperationCall("system.hasEntries", "{}"), call);
+            return Asked is { } e ? Task.FromException<RecordDetail>(e) : Task.FromResult(Answers.Read(call.Operation, """{"hasEntries":true}"""));
+        }
         public void Dispose() { }
     }
 
@@ -485,6 +491,20 @@ public sealed class PlanWorkTests : IAsyncDisposable
         _host.CheckFails = new DevToolsException(Failure.Refused, "Admin rights.") { NeedsAdmin = true };
         Assert.True((await Assert.ThrowsAsync<DevToolsException>(() => CheckAsync(ProjectWork.Reset))).NeedsAdmin);
         await NothingLeftAsync();
+    }
+
+    /// <summary>Every project has the same port unless it was given another, and the CLI signs in to whoever answers there.</summary>
+    [Theory]
+    [InlineData(ProjectWork.ApplyPlan)]
+    [InlineData(ProjectWork.WriteSeed)]
+    public async Task Another_project_s_host_at_the_same_address_gets_nothing(ProjectWork work)
+    {
+        var review = await TriedAsync();
+        _host.Asked = new DevToolsException(Failure.NotSignedIn, "The token isn't valid.");
+        var refused = Assert.IsType<Outcome.Refused>(await RunAsync(review));
+        Assert.StartsWith("The host at localhost:5180 no longer takes this window's sign-in. It may be another project's now.", refused.Problem.Message, StringComparison.Ordinal);
+        Assert.Contains("no longer takes", (await Assert.ThrowsAsync<DevToolsException>(() => CheckAsync(work))).Message, StringComparison.Ordinal);
+        Assert.Equal("try", Order());
     }
 
     [Theory]

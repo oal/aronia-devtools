@@ -113,6 +113,10 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         {
             throw Refuse(why);
         }
+        if (work != ProjectWork.Reset)
+        {
+            await SameHostAsync(workspace, ct).ConfigureAwait(false);
+        }
         var file = work == ProjectWork.ApplyPlan ? PlanIn(project, plan) : plan is null ? project.Seed! : throw new ArgumentException("Only ApplyPlan takes a plan.", nameof(plan));
         var copy = await PlanCopy.MakeAsync(file, rules, ct).ConfigureAwait(false);
         try
@@ -203,6 +207,27 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         return real == project.Seed || PlanCopy.Inside(real, ProjectReader.RealPath(project.Folder))
             ? real
             : throw Refuse($"The plan {ProjectReader.Safe(plan)} isn't in the project's folder.");
+    }
+
+    /// <summary>
+    /// Refuses when the host no longer takes the workspace's token. The CLI signs in to whoever answers at the address, and many projects have the same
+    /// port. A reset goes through the workspace itself, so it needs no question of its own.
+    /// </summary>
+    private static async Task SameHostAsync(IWorkspace workspace, CancellationToken ct)
+    {
+        try
+        {
+            await workspace.ReadAsync(new OperationCall("system.hasEntries", "{}"), ct).ConfigureAwait(false);
+        }
+        catch (DevToolsException e) when (e.Failure == Failure.NotSignedIn)
+        {
+            throw new DevToolsException(Failure.Refused, $"The host at {ProjectReader.Safe(workspace.Environment.Url.Authority)} no longer takes this window's sign-in. It may be another project's now.",
+                "Open the environment again.", e);
+        }
+        catch (DevToolsException e) when (e.Failure is Failure.NotFound or Failure.Refused)
+        {
+            // An older host without the operation. It took the token.
+        }
     }
 
     private async Task<Checked> CheckApplyAsync(Project project, IWorkspace workspace, PlanCopy copy, CancellationToken ct)
@@ -436,6 +461,10 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
                 {
                     return new Outcome.Stale("The review is too old. Nothing was changed.");
                 }
+            }
+            if (!asked && review.Work == ProjectWork.ApplyPlan)
+            {
+                await SameHostAsync(review.Workspace, ct).ConfigureAwait(false);
             }
             return review.Work switch
             {
