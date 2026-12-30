@@ -6,7 +6,6 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Aronia.DevTools.Core;
-using Aronia.DevTools.Host;
 
 namespace Aronia.DevTools;
 
@@ -84,7 +83,7 @@ public sealed class OutcomeView : UserPanel
         view = done switch
         {
             // A pull tells in its state why the content isn't published.
-            { Answer.State.Text: { } left } when Pull.Is(review.Operation) => new OutcomeView(help, Tone.Attention, "The pull isn't finished", [where, left], done.Answer with { State = null }, known: name),
+            { Answer.State.Text: { } left } when SyncPull.Is(review.Operation) => new OutcomeView(help, Tone.Attention, "The pull isn't finished", [where, left], done.Answer with { State = null }, known: name),
             { Repeated: true } => new OutcomeView(help, Tone.Good, "It was already done", [where, "The host had carried out this call when it was asked again, and did nothing twice.", MakesSecret(review) ? "A secret that the call made is only shown the first time, so it isn't here. If you don't have it, make a new one." : null], done.Answer, known: name),
             { Run: not null } => new OutcomeView(help, Tone.Good, "The host has started it", [where, "It goes on by itself on the host, and isn't finished yet. This page doesn't follow it."], done.Answer, known: name),
             _ => new OutcomeView(help, Tone.Good, "Done", [where], done.Answer, secret is null ? null : Once(secret, text => { copy(text); view!._copied = true; view.Refused(null); }), known: name) { Secret = secret },

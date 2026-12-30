@@ -190,6 +190,7 @@ public sealed class ReviewView : UserPanel
 
     private static Control Where(Review review) => review.Destination switch
     {
+        null when SyncPull.Is(review.Operation) => Ui.Selectable("In a changeset of its own, which is published at the end, or waits there for approval.", 13.5, Ui.Ink),
         null => Ui.Selectable("In no draft and no changeset. It takes effect on the host.", 13.5, Ui.Ink),
         { Changeset: { } id } d => Ui.Down(1, Ui.Selectable($"In the changeset \"{d.Title}\"", 13.5, Ui.Ink), Ui.Selectable(id.ToString(), 12, Ui.Ink3, mono: true)),
         _ => Ui.Selectable("In the shared draft, which everyone sees", 13.5, Ui.Ink),

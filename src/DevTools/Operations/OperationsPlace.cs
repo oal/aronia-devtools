@@ -6,7 +6,6 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Threading;
 using Aronia.DevTools.Core;
-using Aronia.DevTools.Host;
 
 namespace Aronia.DevTools;
 
@@ -159,7 +158,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             new("Operations", "Fill in an example", "Ctrl+E", () => Form!.ShowExamples(), () => Typing() && _work!.Operation.Examples.Count > 0),
             new("Operations", "Agree to a review, on this machine only", "Enter", null),
             new("Operations", "Back to the input, and then to the list", "Escape", null),
-            new("Operations", "Pull content from another environment", null, () => _ = PullAsync(), () => Open() && _all.Any(o => o is { Name: Pull.Name, Blocked: null })),
+            new("Operations", "Pull content from another environment", null, () => _ = PullAsync(), () => Open() && _all.Any(o => o is { Name: SyncPull.Name, Blocked: null })),
             new("Operations", "Read the operations again", "F5, Ctrl+R", () => { if (_over.IsVisible) { _ = ReadAsync(); } }, () => Open() && _over.IsVisible),
         ];
         Lay();
@@ -307,7 +306,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             Stage.Sending => Sending(work),
             _ => new FormPage(work, this, () => _ = CheckAsync(work), () => Stop(work), ToList, _frame.SignInWithAdmin),
         };
-        _ways.IsVisible = work.Stage is Stage.Review or Stage.Sending && Pull.Is(work.Operation) && work.Review is not null;
+        _ways.IsVisible = work.Stage is Stage.Review or Stage.Sending && SyncPull.Is(work.Operation) && work.Review is not null;
         if (_ways.IsVisible) { _way.Text = Way(work.Review!); }
         Lay();
         _frame.Update();
@@ -444,7 +443,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         if (_workspace is not { } workspace || work.Review is not { } review || work.Stage is not (Stage.Review or Stage.Outcome)) { return; }
         var waiting = work.Waiting = new();
         work.Typed = typed;
-        var steps = work.Steps = Pull.Is(review.Operation) ? new Steps(waiting) : null;
+        var steps = work.Steps = SyncPull.Is(review.Operation) ? new Steps(waiting) : null;
         Turn(work, Stage.Sending);
         Outcome outcome;
         try { outcome = await Task.Run(() => workspace.RunAsync(review, typed, waiting.Token, steps)); }
@@ -479,7 +478,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     private async Task PullAsync()
     {
         if (_workspace is not { } workspace) { return; }
-        var call = new OperationCall(Pull.Name, "{}");
+        var call = new OperationCall(SyncPull.Name, "{}");
         try
         {
             var answer = await Task.Run(() => workspace.ReadAsync(new("sync.sources", "{}"), CancellationToken.None));
@@ -496,13 +495,13 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             _frame.Say($"The sources can't be read: {e.Message}");
         }
         // The person may have gone to another place meanwhile, and isn't taken back.
-        if (!_view.IsEffectivelyVisible || _all.FirstOrDefault(Pull.Is) is not { } operation) { return; }
+        if (!_view.IsEffectivelyVisible || _all.FirstOrDefault(SyncPull.Is) is not { } operation) { return; }
         if (Of(operation) is { Stage: not Stage.Sending } work) { work.Draft.Use(Sourced(operation)); }
         Open(call, form: true);
     }
 
     /// <summary>The operation with the host's sources to choose from, when it is a pull and there are several.</summary>
-    private Operation Sourced(Operation operation) => !Pull.Is(operation) || _sources.Count < 2 ? operation : operation with
+    private Operation Sourced(Operation operation) => !SyncPull.Is(operation) || _sources.Count < 2 ? operation : operation with
     {
         Inputs = [.. operation.Inputs.Select(i => i.Key != "source" ? i : i with { Kind = InputKind.Choice, Choices = [.. _sources.Select(s => new Core.Choice(s, JsonEdit.Text(s).GetRawText()))] })],
     };
@@ -532,7 +531,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     private void GoOn(Work work)
     {
         var now = work.Draft.Json;
-        var next = Pull.Following(new(work.Operation.Name, now)).Json;
+        var next = SyncPull.Following(new(work.Operation.Name, now)).Json;
         if (next == now) { return; }
         work.Draft.Take(next);
         _frame.Say("The input no longer has reset, so that the next pull goes on where this one stopped.");

@@ -14,7 +14,6 @@ namespace Aronia.DevTools.Host;
 /// </summary>
 public sealed class Pull(Uri baseUrl)
 {
-    public const string Name = "sync.pull";
     public const string NotShown = "Only the first page was tried. The pull goes on to the end and then publishes what it wrote, or asks for approval where that is needed.";
     private const int MostSteps = 10_000, MostConflicts = 1_000;
 
@@ -25,31 +24,8 @@ public sealed class Pull(Uri baseUrl)
     private int _steps, _written, _conflictCount;
     private bool _repeated = true;
 
-    /// <summary>The one operation that goes on after an answer. The name is compared as it is written.</summary>
-    public static bool Is(Operation operation) => string.Equals(operation.Name, Name, StringComparison.Ordinal);
-
     /// <summary>What has been done so far, in a sentence.</summary>
     public string Progress => Said($"Step {_steps:N0}: {Count(_written, "change")} written, {Count(_conflictCount, "conflict")}");
-
-    /// <summary>
-    /// The call of every step after the first: the same input without <c>reset</c>, which would start the pull over. The host reads names without regard to case.
-    /// </summary>
-    public static OperationCall Following(OperationCall call)
-    {
-        using var input = JsonDocument.Parse(call.Json);
-        static bool Resets(JsonProperty property) => property.Name.Equals("reset", StringComparison.OrdinalIgnoreCase);
-        return !input.RootElement.EnumerateObject().Any(Resets) ? call : call with
-        {
-            Json = Write(json =>
-            {
-                foreach (var property in input.RootElement.EnumerateObject().Where(p => !Resets(p)))
-                {
-                    json.WritePropertyName(property.Name);
-                    json.WriteRawValue(property.Value.GetRawText());
-                }
-            }),
-        };
-    }
 
     /// <summary>Takes a step that was done. Gives the outcome of the pull when it was the last one, and null when there is more to do.</summary>
     public Outcome? Take(Outcome.Done step)
@@ -103,7 +79,7 @@ public sealed class Pull(Uri baseUrl)
     {
         var last = _last ?? default;
         var page = Text(last, "step") == "awaitingApproval" ? Page(Text(last, "approvalPath")) : null;
-        var answer = Answers.Read(Name, Write(json =>
+        var answer = Answers.Read(SyncPull.Name, Write(json =>
         {
             json.WriteString("step", Text(last, "step"));
             json.WriteString("changeset", _changeset);

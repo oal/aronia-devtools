@@ -215,7 +215,7 @@ public sealed class DemoOperations
         }
         var operation = For(review.Call);
         using var doc = Parse(review.Call);
-        if (Host.Pull.Is(operation))
+        if (SyncPull.Is(operation))
         {
             return await PullAsync(review, Str(doc.RootElement, "source"), progress, ct).ConfigureAwait(false);
         }
@@ -268,7 +268,7 @@ public sealed class DemoOperations
             var number = review.Steps + 1;
             try
             {
-                await _ask("run", Host.Pull.Name, ct).ConfigureAwait(false);
+                await _ask("run", SyncPull.Name, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -289,7 +289,7 @@ public sealed class DemoOperations
             {
                 return pull.Ended(new Outcome.Stale("The call needs a confirm token."));
             }
-            var end = pull.Take(new Outcome.Done(Host.Answers.Read(Host.Pull.Name, SyncPullJson(source, number, dryRun: false)), review.MayHaveRun));
+            var end = pull.Take(new Outcome.Done(Host.Answers.Read(SyncPull.Name, SyncPullJson(source, number, dryRun: false)), review.MayHaveRun));
             (review.Steps, review.MayHaveRun) = (number, false);
             progress?.Report(pull.Progress);
             if (end is not null || ct.IsCancellationRequested)
@@ -822,7 +822,7 @@ public sealed class DemoOperations
     private static IReadOnlyList<string> NotShownOf(Operation operation, JsonElement answer)
     {
         var sentences = new List<string>();
-        if (Host.Pull.Is(operation))
+        if (SyncPull.Is(operation))
         {
             sentences.Add(Host.Pull.NotShown);
         }
@@ -862,7 +862,7 @@ public sealed class DemoOperations
         "schema.apply" => SchemaApplyJson(dryRun),
         "system.reset" => SystemResetJson(dryRun),
         "forms.list" => """{"items":[]}""",
-        Host.Pull.Name => SyncPullJson(Str(input, "source"), 1, dryRun),
+        SyncPull.Name => SyncPullJson(Str(input, "source"), 1, dryRun),
         _ => "{}",
     };
 

@@ -130,8 +130,8 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var expires) ? expires : session.Now + ReviewLifetime,
             Destination = operation.Layer == Layer.None ? null : await DestinationAsync(changeset, ct).ConfigureAwait(false),
             NotShown = NotShown(operation, json.RootElement),
-            Pull = Pull.Is(operation) ? new Pull(session.BaseUrl) : null,
-            Following = Pull.Is(operation) ? Following(found, call) : null,
+            Pull = SyncPull.Is(operation) ? new Pull(session.BaseUrl) : null,
+            Following = SyncPull.Is(operation) ? Following(found, call) : null,
         };
     }
 
@@ -225,7 +225,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
 
     private CallRequest Following(HostOperation found, OperationCall call)
     {
-        var following = Pull.Following(call);
+        var following = SyncPull.Following(call);
         using var input = CallRequest.Input(following);
         return CallRequest.Make(session.BaseUrl, found, following, input.RootElement);
     }
@@ -437,7 +437,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
     private static List<string> NotShown(Operation operation, JsonElement answer)
     {
         var sentences = new List<string>();
-        if (Pull.Is(operation))
+        if (SyncPull.Is(operation))
         {
             sentences.Add(Pull.NotShown);
         }
