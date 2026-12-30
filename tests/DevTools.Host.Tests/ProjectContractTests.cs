@@ -27,27 +27,19 @@ public class ProjectContractTests
         static string Here([CallerFilePath] string path = "") => path;
     }
 
-    /// <summary>What isn't built yet says so. It neither answers as if it were, nor changes the folder.</summary>
+    /// <summary>Opening a project, and disposing of a run that never started, change nothing in the folder.</summary>
     [Fact(Timeout = 20000)]
-    public async Task WhatIsNotBuiltSaysSo()
+    public async Task OpeningAProjectChangesNothing()
     {
         var root = Directory.CreateTempSubdirectory("devtools-project-").FullName;
         try
         {
             var folder = Directory.CreateDirectory(Path.Combine(root, "site")).FullName;
-            await File.WriteAllTextAsync(Path.Combine(folder, "aronia.json"), """{"environments":{"local":"http://localhost:5180"},"dev":{"host":"host"}}""");
-            var context = TestCli.Make(Path.Combine(root, "config"), folder);
-            var projects = new LocalProjects(context);
-            var local = new EnvironmentRef("local", new("http://localhost:5180/"), null, false);
-            var project = new Project(folder, "site", [local]);
-            var run = projects.Dev(project);
-            using var answer = new CliAnswer(0, null, "");
+            await File.WriteAllTextAsync(Path.Combine(folder, "aronia.json"), """{"environments":{"local":{"url":"http://localhost:5180"}},"dev":{"host":"host"}}""");
+            var projects = new LocalProjects(TestCli.Make(Path.Combine(root, "config"), folder));
 
-            await Says(() => projects.OpenAsync(folder, default));
-            await Says(() => { ToolFinder.Find(folder, null, context.GetEnvironmentVariable); return Task.CompletedTask; });
-            await Says(() => { SetupCheck.Read(answer); return Task.CompletedTask; });
-            await Says(() => { new LogBuffer().Write("a line\n"u8); return Task.CompletedTask; });
-            await Says(() => new Environments(context).ListAsync(folder, default));
+            var project = await projects.OpenAsync(folder, default);
+            var run = projects.Dev(project);
             await run.DisposeAsync();
 
             Assert.Equal(DevPhase.NotStarted, run.State.Phase);
@@ -57,13 +49,6 @@ public class ProjectContractTests
         finally
         {
             Directory.Delete(root, true);
-        }
-
-        static async Task Says(Func<Task> call)
-        {
-            var error = await Assert.ThrowsAsync<DevToolsException>(call);
-            Assert.Equal(Failure.Unexpected, error.Failure);
-            Assert.EndsWith("isn't there yet.", error.Message, StringComparison.Ordinal);
         }
     }
 }

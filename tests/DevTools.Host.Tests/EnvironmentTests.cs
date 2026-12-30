@@ -371,4 +371,54 @@ public class EnvironmentTests
         Assert.Single(handler.Requests);
         Assert.Equal("POST", handler.Requests[0].Method);
     }
+
+    [Fact(Timeout = 20000)]
+    public async Task ListsTheChosenProjectsEnvironmentsFirst()
+    {
+        using var temp = new TempDirectory();
+        var config = Path.Combine(temp.Path, "config");
+        var project = Path.Combine(temp.Path, "chosen");
+        var work = Path.Combine(temp.Path, "work");
+        Directory.CreateDirectory(config);
+        Directory.CreateDirectory(project);
+        Directory.CreateDirectory(work);
+        var projectFile = Path.Combine(project, "aronia.json");
+        File.WriteAllText(projectFile, """
+            {"environments":{"local":{"url":"http://localhost:5180"},"staging":{"url":"https://chosen.example.com"}}}
+            """);
+        // The working directory has another project: the chosen folder must win.
+        File.WriteAllText(Path.Combine(work, "aronia.json"), """
+            {"environments":{"other":{"url":"https://other.example.com"}}}
+            """);
+        File.WriteAllText(Path.Combine(config, "credentials.json"), Credentials(
+            ("https://chosen.example.com/", "user", """{"user":{"token":"t1","expiresAt":"2099-01-01T00:00:00Z","savedAt":"2026-01-01T00:00:00Z"}}"""),
+            ("https://alpha.example.com/", "user", """{"user":{"token":"t2","expiresAt":"2099-01-01T00:00:00Z","savedAt":"2026-01-01T00:00:00Z"}}""")));
+
+        var list = await new Environments(TestCli.Make(config, work)).ListAsync(project, CancellationToken.None);
+
+        Assert.Equal(["local", "staging", "alpha.example.com"], list.Select(e => e.Name));
+        Assert.Equal(projectFile, list[0].Project);
+        Assert.Equal(projectFile, list[1].Project);
+        Assert.True(list[1].SignedIn);
+        Assert.Null(list[2].Project);
+        Assert.DoesNotContain(list, e => e.Name == "other");
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AChosenFolderWithoutAProjectStillListsKnownHosts()
+    {
+        using var temp = new TempDirectory();
+        var config = Path.Combine(temp.Path, "config");
+        var project = Path.Combine(temp.Path, "empty");
+        var work = Path.Combine(temp.Path, "work");
+        Directory.CreateDirectory(config);
+        Directory.CreateDirectory(project);
+        Directory.CreateDirectory(work);
+        File.WriteAllText(Path.Combine(config, "credentials.json"), Credentials(
+            ("https://alpha.example.com/", "user", """{"user":{"token":"t2","expiresAt":"2099-01-01T00:00:00Z","savedAt":"2026-01-01T00:00:00Z"}}""")));
+
+        var list = await new Environments(TestCli.Make(config, work)).ListAsync(project, CancellationToken.None);
+
+        Assert.Equal(["alpha.example.com"], list.Select(e => e.Name));
+    }
 }
