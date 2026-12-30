@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Aronia.DevTools.Core;
+using Aronia.DevTools.Host;
 
 namespace Aronia.DevTools;
 
@@ -74,7 +75,7 @@ public sealed class OutcomeView : UserPanel
 
     // One for each outcome.
 
-    public static OutcomeView Done(IWorkHelp help, Review review, Outcome.Done done, DateTimeOffset at, Action edit, Action<Guid>? follow, Action<string> copy)
+    public static OutcomeView Done(IWorkHelp help, Review review, Outcome.Done done, DateTimeOffset at, Action edit, Action<Guid>? follow, Action<string> copy, Action<Uri> browse)
     {
         var name = review.Operation.Name;
         var where = $"{name} in {review.Environment.Name}, at {at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)}.";
@@ -82,12 +83,15 @@ public sealed class OutcomeView : UserPanel
         OutcomeView? view = null;
         view = done switch
         {
+            // A pull tells in its state why the content isn't published.
+            { Answer.State.Text: { } left } when Pull.Is(review.Operation) => new OutcomeView(help, Tone.Attention, "The pull isn't finished", [where, left], done.Answer with { State = null }, known: name),
             { Repeated: true } => new OutcomeView(help, Tone.Good, "It was already done", [where, "The host had carried out this call when it was asked again, and did nothing twice.", MakesSecret(review) ? "A secret that the call made is only shown the first time, so it isn't here. If you don't have it, make a new one." : null], done.Answer, known: name),
             { Run: not null } => new OutcomeView(help, Tone.Good, "The host has started it", [where, "It goes on by itself on the host, and isn't finished yet. This page doesn't follow it."], done.Answer, known: name),
             _ => new OutcomeView(help, Tone.Good, "Done", [where], done.Answer, secret is null ? null : Once(secret, text => { copy(text); view!._copied = true; view.Refused(null); }), known: name) { Secret = secret },
         };
         return view.With(
             done.Run is { } run && follow is not null ? Ui.Button("See how it goes", () => follow(run), true) : null,
+            done.Answer.Actions.OfType<PageAction>().FirstOrDefault() is { } page ? Ui.Button(page.Label, () => browse(page.Page), true) : null,
             Ui.Button("Back to the input", () => { if (view.Leaves()) { edit(); } }));
     }
 
@@ -104,13 +108,15 @@ public sealed class OutcomeView : UserPanel
 
     private void Refused(string? why) => (_why.Text, _why.IsVisible) = (why, why is not null);
 
-    public static OutcomeView Refused(IWorkHelp help, Review review, DevToolsException problem, bool doubt, Action edit, Action signIn) =>
-        new OutcomeView(help, Tone.Bad, doubt ? "The host refused it this time" : "The host refused, and nothing was changed", [problem.Message, Listed(problem.Errors), Hint(problem), doubt ? Doubt : null], null)
+    /// <param name="moved">Whether earlier steps of a pull were done, so that something was changed.</param>
+    public static OutcomeView Refused(IWorkHelp help, Review review, DevToolsException problem, bool doubt, bool moved, Action edit, Action signIn) =>
+        new OutcomeView(help, Tone.Bad, moved ? "The pull stopped before the end" : doubt ? "The host refused it this time" : "The host refused, and nothing was changed", [problem.Message, Listed(problem.Errors), Hint(problem), doubt && !moved ? Doubt : null], null)
             .With(problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, true) : null, Ui.Button("Change the input", edit, !problem.NeedsAdmin));
 
-    public static OutcomeView Stale(IWorkHelp help, string message, bool doubt, Action edit, Action again)
+    /// <param name="moved">As for <see cref="Refused(IWorkHelp, Review, DevToolsException, bool, bool, Action, Action)"/>.</param>
+    public static OutcomeView Stale(IWorkHelp help, string message, bool doubt, bool moved, Action edit, Action again)
     {
-        var view = new OutcomeView(help, Tone.Attention, doubt ? "The review no longer holds" : "The review no longer holds, and nothing was changed", [message, "The input is kept.", doubt ? Doubt : null], null);
+        var view = new OutcomeView(help, Tone.Attention, moved ? "The pull isn't finished" : doubt ? "The review no longer holds" : "The review no longer holds, and nothing was changed", [message, "The input is kept.", doubt && !moved ? Doubt : null], null);
         return view.With(view.Sure("Check again", true, false, again), Ui.Button("Change the input", edit));
     }
 

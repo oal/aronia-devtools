@@ -38,6 +38,15 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
 
         /// <summary>Whether any sending so far may have been carried out without its result being known.</summary>
         internal bool MayHaveRun;
+
+        /// <summary>What has come of a pull so far. Null for every other operation, which is one call.</summary>
+        internal Pull? Pull;
+
+        /// <summary>The request of a pull's steps after the first.</summary>
+        internal CallRequest? Following;
+
+        /// <summary>The step a pull has come to, with a key of its own. Null at the first, which is the review itself.</summary>
+        internal Checked? Step;
     }
 
     public async Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct)
@@ -121,13 +130,16 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var expires) ? expires : session.Now + ReviewLifetime,
             Destination = operation.Layer == Layer.None ? null : await DestinationAsync(changeset, ct).ConfigureAwait(false),
             NotShown = NotShown(operation, json.RootElement),
+            Pull = Pull.Is(operation) ? new Pull(session.BaseUrl) : null,
+            Following = Pull.Is(operation) ? Following(found, call) : null,
         };
     }
 
     /// <summary>
     /// A review is sent by one call at a time. A second call while it is being sent, or after it has ended, gives the same outcome and sends nothing.
     /// </summary>
-    public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct)
+    /// <param name="progress">Gets a sentence after each step of a pull. Every other operation is one call and says nothing.</param>
+    public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null)
     {
         if (review is not Checked mine || !ReferenceEquals(mine.Maker, this))
         {
@@ -143,11 +155,79 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
             // A run that threw was cancelled before anything was sent.
             if (mine.Run is null || (mine.Run.IsCompleted && (!mine.Run.IsCompletedSuccessfully || mine.Run.Result is Outcome.Unknown)))
             {
-                mine.Run = Task.Run(() => DeliverAsync(mine, ct), CancellationToken.None);
+                mine.Run = Task.Run(() => mine.Pull is { } pull ? PullAsync(mine, pull, progress, ct) : DeliverAsync(mine, ct), CancellationToken.None);
             }
             run = mine.Run;
         }
         return await run.ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The steps of a pull, one after the other, each delivered as any other call. A step without an answer stays with the review, so running it again asks for
+    /// that one first.
+    /// </summary>
+    private async Task<Outcome> PullAsync(Checked review, Pull pull, IProgress<string>? progress, CancellationToken ct)
+    {
+        while (true)
+        {
+            var step = review.Step ?? review;
+            Outcome outcome;
+            try
+            {
+                outcome = await DeliverAsync(step, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested && review.Step is { MayHaveRun: false })
+            {
+                // Stopped before this step was sent.
+                return pull.Stopped();
+            }
+            if (outcome is not Outcome.Done done)
+            {
+                return pull.Ended(outcome);
+            }
+            var end = pull.Take(done);
+            if (end is null)
+            {
+                review.Step = StepAfter(review);
+            }
+            try
+            {
+                progress?.Report(pull.Progress);
+            }
+            catch (Exception)
+            {
+                // The step is done whether anyone could be told or not.
+            }
+            if (end is not null || ct.IsCancellationRequested)
+            {
+                return end ?? pull.Stopped();
+            }
+        }
+    }
+
+    /// <summary>
+    /// A later step of the pull that a person agreed to. The review's age and its confirm token count for the first one only, so this one never becomes too old.
+    /// </summary>
+    private static Checked StepAfter(Checked review) => new()
+    {
+        Maker = review.Maker,
+        Request = review.Following!,
+        ConfirmToken = null,
+        Made = TimeSpan.MaxValue,
+        Until = DateTimeOffset.MaxValue,
+        Environment = review.Environment,
+        EnvironmentKind = review.EnvironmentKind,
+        Operation = review.Operation,
+        Call = review.Call,
+        Preview = review.Preview,
+        Consent = review.Consent,
+    };
+
+    private CallRequest Following(HostOperation found, OperationCall call)
+    {
+        var following = Pull.Following(call);
+        using var input = CallRequest.Input(following);
+        return CallRequest.Make(session.BaseUrl, found, following, input.RootElement);
     }
 
     private async Task<Outcome> DeliverAsync(Checked review, CancellationToken ct)
@@ -357,6 +437,10 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
     private static List<string> NotShown(Operation operation, JsonElement answer)
     {
         var sentences = new List<string>();
+        if (Pull.Is(operation))
+        {
+            sentences.Add(Pull.NotShown);
+        }
         if (operation.Name == "jobs.run")
         {
             sentences.Add("The dry run only shows that the job can be queued, and not what the job will do.");

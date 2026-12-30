@@ -42,6 +42,12 @@ namespace Aronia.DevTools.Demo;
 // MayHaveRun from a check:
 //   schema.apply {"allowDestructive":true,"plan":"sha256:no-dry-run"}
 //   CheckAsync throws DevToolsException with MayHaveRun = true.
+//
+// A pull, which is four pages and a step that ends it, with a sentence after each step:
+//   sync.pull {"source":"staging"}
+//   RunAsync gives Outcome.Done. In development the content is published, and elsewhere it waits for approval.
+//   With the source "lost-answer" the third step first gives Outcome.Unknown, and the second RunAsync goes on from it.
+//   With the source "refused" the third step gives Outcome.Refused, and with "needs-confirmation" the last one gives Outcome.Stale.
 
 /// <summary>
 /// The operations of the made-up hosts. Names, inputs and answers follow the Authoring API's own operations.
@@ -120,6 +126,7 @@ public sealed class DemoOperations
             "entries.find" => ReadEntries(doc.RootElement),
             "entries.get" => ReadEntry(doc.RootElement),
             "statistics.pages" => ReadStatistics(doc.RootElement),
+            "sync.sources" => Host.Answers.Read(operation.Name, SyncSourcesJson()),
             _ => throw new DevToolsException(Failure.NotFound, $"There is no reader for '{operation.Name}' in the demo."),
         };
     }
@@ -170,7 +177,8 @@ public sealed class DemoOperations
     /// A review is sent by one call at a time. A second call while it runs, or after it has ended, gives the same
     /// outcome and sends nothing. Only a review whose last sending was Unknown goes on.
     /// </summary>
-    public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct)
+    /// <param name="progress">Gets a sentence after each step of a pull.</param>
+    public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null)
     {
         if (review is not DemoReview mine || !ReferenceEquals(mine.Owner, this))
         {
@@ -185,14 +193,14 @@ public sealed class DemoOperations
         {
             if (mine.Run is null || (mine.Run.IsCompleted && (!mine.Run.IsCompletedSuccessfully || mine.Run.Result is Outcome.Unknown)))
             {
-                mine.Run = Task.Run(() => DeliverAsync(mine, ct), CancellationToken.None);
+                mine.Run = Task.Run(() => DeliverAsync(mine, progress, ct), CancellationToken.None);
             }
             run = mine.Run;
         }
         return await run.ConfigureAwait(false);
     }
 
-    private async Task<Outcome> DeliverAsync(DemoReview review, CancellationToken ct)
+    private async Task<Outcome> DeliverAsync(DemoReview review, IProgress<string>? progress, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var now = _now();
@@ -207,6 +215,10 @@ public sealed class DemoOperations
         }
         var operation = For(review.Call);
         using var doc = Parse(review.Call);
+        if (Host.Pull.Is(operation))
+        {
+            return await PullAsync(review, Str(doc.RootElement, "source"), progress, ct).ConfigureAwait(false);
+        }
         try
         {
             await _ask("run", operation.Name, ct).ConfigureAwait(false);
@@ -247,6 +259,103 @@ public sealed class DemoOperations
         return new Outcome.Done(Host.Answers.Read(operation.Name, json), Repeated: repeated,
             Run: operation.Name == "jobs.run" ? RunIdOf(review.Number) : null);
     }
+
+    private async Task<Outcome> PullAsync(DemoReview review, string? source, IProgress<string>? progress, CancellationToken ct)
+    {
+        var pull = review.Pull ??= new Host.Pull(_environment.Url);
+        while (true)
+        {
+            var number = review.Steps + 1;
+            try
+            {
+                await _ask("run", Host.Pull.Name, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                review.MayHaveRun = true;
+                return pull.Ended(Unknown("The waiting was stopped, and not the call."));
+            }
+            if (number == 3 && source == "lost-answer" && !review.MayHaveRun)
+            {
+                review.MayHaveRun = true;
+                return pull.Ended(Unknown("The connection closed before the host answered."));
+            }
+            if (number == 3 && source == "refused")
+            {
+                return pull.Ended(new Outcome.Refused(new DevToolsException(Failure.Refused, "The source refused this host's token.", "Give the source a new token in this host's configuration.")));
+            }
+            if (number == PullPages + 1 && source == "needs-confirmation")
+            {
+                return pull.Ended(new Outcome.Stale("The call needs a confirm token."));
+            }
+            var end = pull.Take(new Outcome.Done(Host.Answers.Read(Host.Pull.Name, SyncPullJson(source, number, dryRun: false)), review.MayHaveRun));
+            (review.Steps, review.MayHaveRun) = (number, false);
+            progress?.Report(pull.Progress);
+            if (end is not null || ct.IsCancellationRequested)
+            {
+                return end ?? pull.Stopped();
+            }
+        }
+    }
+
+    private const int PullPages = 4;
+
+    /// <summary>The answer of one step: a page of 25 entries, or what ends the pull.</summary>
+    private string SyncPullJson(string? source, int number, bool dryRun) => Json(w =>
+    {
+        var (pages, waits) = (number <= PullPages, _kind != "development");
+        w.WriteStartObject();
+        w.WriteString("source", source);
+        w.WriteString("step", pages ? "pulled" : waits ? "awaitingApproval" : "published");
+        w.WriteString("changeset", SampleChangesetId);
+        w.WriteStartArray("applied");
+        for (var i = 0; pages && i < 25; i++)
+        {
+            w.WriteStartObject();
+            w.WriteString("entry", _content.Types[0].Id((number * 25) + i));
+            w.WriteString("outcome", i % 5 == 0 ? "created" : i % 7 == 0 ? "unchanged" : "updated");
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        w.WriteStartArray("conflicts");
+        if (number == 2)
+        {
+            foreach (var (row, reason, detail) in new[] { (3, "changedHere", "The heading was changed here since the last pull."), (8, "missingReference", "It refers to an author that isn't here.") })
+            {
+                w.WriteStartObject();
+                w.WriteString("entry", _content.Types[0].Id(row));
+                w.WriteString("type", _content.Types[0].Key);
+                w.WriteString("reason", reason);
+                w.WriteString("detail", detail);
+                w.WriteEndObject();
+            }
+        }
+        w.WriteEndArray();
+        w.WriteBoolean("more", pages);
+        w.WriteString("cursor", $"84.{number * 25}");
+        if (!pages && waits)
+        {
+            w.WriteString("approvalPath", $"/admin/changesets/{SampleChangesetId}");
+        }
+        w.WriteBoolean("dryRun", dryRun);
+        w.WriteEndObject();
+    });
+
+    /// <summary>Local has one source, staging has two, and production has none, so that each way to open the form can be seen.</summary>
+    private string SyncSourcesJson() => Json(w =>
+    {
+        w.WriteStartObject();
+        w.WriteStartArray("items");
+        w.WriteEndArray();
+        w.WriteStartArray("configured");
+        foreach (var name in _kind switch { "development" => ["staging"], "staging" => ["archive", "production"], _ => Array.Empty<string>() })
+        {
+            w.WriteStringValue(name);
+        }
+        w.WriteEndArray();
+        w.WriteEndObject();
+    });
 
     private static Outcome.Unknown Unknown(string why) =>
         new($"It may have been carried out. {why}", "Ask again: the call is sent with the same key, so that it isn't done twice.");
@@ -713,6 +822,10 @@ public sealed class DemoOperations
     private static IReadOnlyList<string> NotShownOf(Operation operation, JsonElement answer)
     {
         var sentences = new List<string>();
+        if (Host.Pull.Is(operation))
+        {
+            sentences.Add(Host.Pull.NotShown);
+        }
         if (operation.Name == "jobs.run")
         {
             sentences.Add("The dry run only shows that the job can be queued, and not what the job will do.");
@@ -749,6 +862,7 @@ public sealed class DemoOperations
         "schema.apply" => SchemaApplyJson(dryRun),
         "system.reset" => SystemResetJson(dryRun),
         "forms.list" => """{"items":[]}""",
+        Host.Pull.Name => SyncPullJson(Str(input, "source"), 1, dryRun),
         _ => "{}",
     };
 
@@ -1795,6 +1909,27 @@ public sealed class DemoOperations
                 Layer = Layer.None, Destructive = true,
                 Examples = [Example("Start the local database over", "{}")],
             },
+            new("sync.sources",
+                "List the sources this environment pulls from, with where each pull has come to.",
+                Effect.Read,
+                [])
+            {
+                Layer = Layer.None,
+                Examples = [Example("The sources", "{}")],
+            },
+            new("sync.pull",
+                "Pull another environment's published content into this one, a step at a time: a page of changes into a changeset, and at the end its publish.",
+                Effect.Write,
+                [
+                    new("source", InputKind.Text, true) { Description = "The source's name in Aronia:Sync:Sources." },
+                    new("theirs", InputKind.Switch, false) { Nullable = true, Description = "Take the source's state for entries that were changed here since the last sync, and not leave them as conflicts." },
+                    new("scrub", InputKind.Switch, false) { Nullable = true, Description = "Replace the values of fields with personal data." },
+                    new("reset", InputKind.Switch, false) { Nullable = true, Description = "Read the source's changes from the start." },
+                ])
+            {
+                Layer = Layer.None,
+                Examples = [Example("Pull what is new in staging", """{ "source": "staging" }""")],
+            },
             new("forms.list",
                 "List the forms of a site.",
                 Effect.Unknown,
@@ -1831,6 +1966,9 @@ public sealed class DemoOperations
         public Lock Lock { get; } = new();
         public Task<Outcome>? Run { get; set; }
         public bool MayHaveRun { get; set; }
+        public Host.Pull? Pull { get; set; }
+        /// <summary>How many steps of a pull are done.</summary>
+        public int Steps { get; set; }
     }
 }
 

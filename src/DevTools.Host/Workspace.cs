@@ -513,7 +513,7 @@ public sealed class Workspace : IWorkspace
 
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => _writer.CheckAsync(call, ct);
 
-    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => _writer.RunAsync(review, typedName, ct);
+    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => _writer.RunAsync(review, typedName, ct, progress);
 
     public IReadOnlyList<Listing> Listings => _listings;
 
