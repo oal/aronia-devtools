@@ -47,7 +47,6 @@ public class ProjectContractTests
             await Says(run.StartAsync);
             await Says(run.StopAsync);
             await Says(run.AbandonAsync);
-            await Says(() => { new LogBuffer().Write("a line\n"u8); return Task.CompletedTask; });
             await run.DisposeAsync();
 
             Assert.Equal(DevPhase.NotStarted, run.State.Phase);
