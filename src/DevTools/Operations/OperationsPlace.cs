@@ -62,6 +62,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
 
     public string Title => "Operations";
     public string Icon => Ui.Server;
+    public bool NeedsEnvironment => true;
     public Control View => _view;
     public Control? Side => null;
     public string? Subject => _work is null ? Title : _work.Operation.Name;

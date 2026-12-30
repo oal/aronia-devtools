@@ -14,7 +14,7 @@ public class DemoOperationChecks
     private static async Task<(DemoEnvironments Environments, IWorkspace Workspace)> OpenAsync(Uri environment, Pace? pace = null, int articles = 3000)
     {
         var environments = new DemoEnvironments(pace ?? new NoPace(), articles, uncounted: false);
-        var list = await environments.ListAsync(Ct);
+        var list = await environments.ListAsync(null, Ct);
         var chosen = list.First(e => e.Url == environment);
         return (environments, await environments.OpenAsync(chosen, Ct));
     }

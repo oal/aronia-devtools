@@ -35,7 +35,7 @@ public class EnvironmentTests
             ("http://localhost:5280/", "user", """{"user":{"token":"user-other","expiresAt":"2099-01-01T00:00:00Z","savedAt":"2026-01-01T00:00:00Z"}}""")));
         var context = TestCli.Make(config, nested);
         var environments = new Environments(context);
-        var list = await environments.ListAsync(CancellationToken.None);
+        var list = await environments.ListAsync(null, CancellationToken.None);
 
         Assert.Equal(5, list.Count);
         Assert.Equal("local", list[0].Name);
@@ -71,7 +71,7 @@ public class EnvironmentTests
             ("http://localhost:5280/", "user", """{"user":{"token":"t1","expiresAt":"2099-01-01T00:00:00Z","savedAt":"2026-01-01T00:00:00Z"}}"""),
             ("https://remote.example.com/", "user", """{"user":{"token":"t2","expiresAt":"2099-01-01T00:00:00Z","savedAt":"2026-01-01T00:00:00Z"}}"""),
             ("http://127.0.0.1:5290/", "user", """{"user":{"token":"t3","expiresAt":"2099-01-01T00:00:00Z","savedAt":"2026-01-01T00:00:00Z"}}""")));
-        var list = await new Environments(TestCli.Make(config, work)).ListAsync(CancellationToken.None);
+        var list = await new Environments(TestCli.Make(config, work)).ListAsync(null, CancellationToken.None);
         Assert.Equal(["remote.example.com", "127.0.0.1:5290", "localhost:5280"], list.Select(e => e.Name));
     }
 
@@ -87,7 +87,7 @@ public class EnvironmentTests
             ("https://expired.example.com/", "user", """{"user":{"token":"t1","expiresAt":"2020-01-01T00:00:00Z","savedAt":"2020-01-01T00:00:00Z"}}"""),
             ("https://refresh.example.com/", "user", """{"user":{"token":"t2","refreshToken":"r2","expiresAt":"2020-01-01T00:00:00Z","savedAt":"2020-01-01T00:00:00Z"}}"""),
             ("https://good.example.com/", "user", """{"user":{"token":"t3","expiresAt":"2099-01-01T00:00:00Z","savedAt":"2026-01-01T00:00:00Z"}}""")));
-        var list = await new Environments(TestCli.Make(config, work)).ListAsync(CancellationToken.None);
+        var list = await new Environments(TestCli.Make(config, work)).ListAsync(null, CancellationToken.None);
         Assert.Equal(3, list.Count);
         Assert.False(list.Single(e => e.Name == "expired.example.com").SignedIn);
         Assert.True(list.Single(e => e.Name == "refresh.example.com").SignedIn);
@@ -108,11 +108,11 @@ public class EnvironmentTests
 
         // CLAUDECODE alone must not pick the agent token.
         var personList = await new Environments(TestCli.Make(config, work,
-            new Dictionary<string, string?> { ["CLAUDECODE"] = "1" })).ListAsync(CancellationToken.None);
+            new Dictionary<string, string?> { ["CLAUDECODE"] = "1" })).ListAsync(null, CancellationToken.None);
         Assert.True(personList[0].SignedIn);
 
         var agentList = await new Environments(TestCli.Make(config, work,
-            new Dictionary<string, string?> { ["CLAUDECODE"] = "1", ["ARONIA_AGENT"] = "1" })).ListAsync(CancellationToken.None);
+            new Dictionary<string, string?> { ["CLAUDECODE"] = "1", ["ARONIA_AGENT"] = "1" })).ListAsync(null, CancellationToken.None);
         Assert.Single(agentList);
         Assert.False(agentList[0].SignedIn);
     }
@@ -128,7 +128,7 @@ public class EnvironmentTests
         File.WriteAllText(Path.Combine(config, "credentials.json"), Credentials(
             ("https://expired.example.com/", "user", """{"user":{"token":"t1","expiresAt":"2020-01-01T00:00:00Z","savedAt":"2020-01-01T00:00:00Z"}}""")));
         var list = await new Environments(TestCli.Make(config, work,
-            new Dictionary<string, string?> { ["ARONIA_TOKEN"] = "env-token" })).ListAsync(CancellationToken.None);
+            new Dictionary<string, string?> { ["ARONIA_TOKEN"] = "env-token" })).ListAsync(null, CancellationToken.None);
         Assert.Single(list);
         Assert.True(list[0].SignedIn);
     }

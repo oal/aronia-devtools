@@ -21,6 +21,7 @@ public sealed class MainWindow : Window, IFrame
 {
     public const string Product = "Aronia DevTools";
     private readonly IEnvironments _environments;
+    private readonly IProjects _projects;
     private readonly Border _top = new() { Height = 3, Background = Brushes.Transparent }, _side = Ui.Box(null, Ui.Raised, border: new(0, 0, 1, 0)), _chip = new(), _state = new() { Background = Ui.Surface };
     private readonly Panel _body = new();
     private readonly TextBlock _who = Ui.Text("", 12, Ui.Ink3), _said = Ui.Text("", 12, Ui.Ink2), _traffic = Ui.Text("", 11.5, Ui.Ink3, mono: true);
@@ -64,9 +65,9 @@ public sealed class MainWindow : Window, IFrame
     public string Message => _said.Text ?? "";
     public ContentPlace Content_ => _content;
 
-    public MainWindow(IEnvironments environments, Settings settings)
+    public MainWindow(IEnvironments environments, Settings settings, IProjects projects)
     {
-        (_environments, Settings) = (environments, settings);
+        (_environments, Settings, _projects) = (environments, settings, projects);
         Place = _content = new ContentPlace(this);
         Title = Product;
         (Width, Height, MinWidth, MinHeight) = (settings.Width, settings.Height, 760, 480);
@@ -141,7 +142,7 @@ public sealed class MainWindow : Window, IFrame
 
     private async Task<DevToolsException?> ReadEnvironmentsAsync()
     {
-        try { _known = await Task.Run(() => _environments.ListAsync(CancellationToken.None)); return null; }
+        try { _known = await Task.Run(() => _environments.ListAsync(null, CancellationToken.None)); return null; }
         catch (Exception e) { return e as DevToolsException ?? new(Failure.Unexpected, e.Message); }
     }
 

@@ -9,7 +9,8 @@ public sealed record EnvironmentRef(string Name, Uri Url, string? Project, bool 
 public interface IEnvironments
 {
     /// <summary>The environments known on this machine, without asking any host.</summary>
-    Task<IReadOnlyList<EnvironmentRef>> ListAsync(CancellationToken ct);
+    /// <param name="projectFolder">A project whose environments come first. Null looks for one from the working directory up.</param>
+    Task<IReadOnlyList<EnvironmentRef>> ListAsync(string? projectFolder, CancellationToken ct);
 
     /// <summary>
     /// Opens an environment: signs in with the stored token, and reads who the host is, its types and their counts.
@@ -106,7 +107,8 @@ public interface IWorkspace : IDisposable
     /// sent, cancelling stops the waiting and not the call, and gives <see cref="Outcome.Unknown"/>.
     /// </summary>
     /// <param name="typedName">What the person typed, when the review asks for <see cref="Consent.Name"/>. It must be the environment's name, or nothing is sent.</param>
-    Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct);
+    /// <param name="progress">Gets a sentence after each step of a call that takes several. Raised on any thread.</param>
+    Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null);
 
     /// <summary>How long the latest answers from the host took, and how many there were, for the status line.</summary>
     (int Requests, double LastMilliseconds) Traffic { get; }

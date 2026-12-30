@@ -10,6 +10,9 @@ public interface IPlace
     string Icon { get; }
     Control View { get; }
 
+    /// <summary>Whether the place has nothing to show until an environment is open. The frame then covers it with what stands in the way.</summary>
+    bool NeedsEnvironment { get; }
+
     /// <summary>What the place puts in the sidebar.</summary>
     Control? Side { get; }
 
