@@ -1,28 +1,75 @@
-# Aronia explorer (prototype)
+# Aronia DevTools
 
-A desktop tool for developers to look through the content of an Aronia host. This branch is a spike that answers one
-question: which layout should it have? The code is throwaway. The content is made up and in memory, and nothing talks to a host.
+A desktop app for developers to look through the content of an Aronia host: every type and entry, with its fields, JSON, references and
+history. It only reads. It is written in C# with Avalonia, without XAML, and compiles to a native program.
 
 ```sh
-dotnet run -c Release --project src/Explorer                  # add -- --variant B, --dark or --light
+dotnet run -c Release --project src/Explorer                  # the environments the Aronia CLI knows
+dotnet run -c Release --project src/Explorer -- --demo        # made-up content, without a network
 ```
 
-F1, F2 and F3 switch between the three, and F6 between light and dark.
+## Finding entries
 
-- **A, workbench.** A tree of types, tabs, a grid and an inspector.
-- **B, query line.** One line picks the type, filters and sorts. Tab completes. Each column shows its commonest values or a
-  histogram, and a click on one filters by it. Space opens the entry below the grid.
-- **C, trail.** Following a reference opens a pane to the right, and so does "Referenced by".
+Ctrl+O lists the environments. The app uses the CLI's sign-ins, and offers to sign in when there is none. A production host has
+a red frame around its name and the word "production" beside it.
 
-In the grid: arrows, Page Up and Down, Home and End, Ctrl+Home and Ctrl+End, Shift to select more rows, Ctrl+C to copy, Enter or a double click to
-follow a reference. Drag a header's edge to resize a column, or double-click it to fit.
+One line decides what the grid shows. The first word is the type, and the rest filters and sorts:
 
-A query is `status:changed,draft words>1000 author:moe -kind:news no:hero sort:-updatedAt harbour`.
+```
+article status:changed,draft words>1000 author:moe -kind:news no:hero sort:-updatedAt harbour
+```
+
+| Term | Entries |
+|---|---|
+| `harbour` | whose title has the word |
+| `field:value` | whose field has the text, or one of several with commas between |
+| `words>1000`, `updatedAt>=2026-12` | whose number or date is beyond a limit |
+| `has:field`, `no:field` | with and without a value |
+| `-term` | that the term leaves out |
+| `sort:field`, `sort:-field` | all of them, first first or last first |
+
+Tab completes a suggestion, and Up in an unedited line brings back earlier queries. Each column shows its commonest values or a histogram, and a
+click on one filters by it. Columns can be sorted, resized, fitted, moved and hidden, and are kept for each type.
+
+Space opens the selected entry below the grid or beside it. Following a reference adds a step to the trail, and Alt+Left goes back.
+
+F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd takes the place of Ctrl.
+
+## What is read, and when
+
+A host gives the fields of one entry for each request, and allows a person so many requests a minute. A large type therefore takes minutes to read. The
+entries on the screen come first. The line over the grid says how many are read, how many a filter can't decide yet, when reading goes on after a pause, how
+many entries couldn't be read, and whether the list was cut. A grey bar in a cell means that it isn't read yet, and `null` that it has no value.
+
+The app doesn't ask the host for news by itself. F5 reads what has changed.
+
+## Settings
+
+The window's size, the theme, the columns and recent queries are kept in `settings.json`, in the folder `aronia-devtools` under the platform's
+configuration folder. The demo has a `demo.json` of its own. A missing or broken file gives the usual settings.
+
+| Argument | |
+|---|---|
+| `--demo` | made-up content |
+| `--config <folder>` | another folder for the settings |
+| `--dark`, `--light` | the theme |
+| `--size 1440x900` | the window's size |
+| `--cpu`, `--gpu` | draw with the processor or the graphics card. Without either, a small window uses the processor, which takes less memory |
+| `--bench` | with `--demo`: scroll 600 frames, print the cost and stop |
+
+## The code
+
+- `src/Explorer.Core` has the contract between the app and a host, the queries and the facets.
+- `src/Explorer.Host` signs in and reads from a host.
+- `src/Explorer` is the app. `Frame` has the window, the environments, the commands and the overlays. `Content` is a place in it, and `Demo` the made-up content.
+- `tests/Explorer.Ui.Tests` drives the real window without a screen, and takes pictures of it.
+
+A new place implements `IPlace` and gives its commands. The shortcuts overlay and the command palette are drawn from those.
 
 ```sh
 dotnet publish src/Explorer -c Release -r linux-x64 -p:PublishAot=true -o artifacts/aot
-artifacts/aot/aronia-explorer --variant A --bench             # scrolls 600 frames in a window and prints the cost
-dotnet run --project tools/Shots -- artifacts/shots           # pictures of each, and checks with pointer and key events
+artifacts/aot/aronia-devtools --demo --bench
+dotnet run -c Release --project tests/Explorer.Ui.Tests       # the checks, and the pictures in artifacts/shots
 ```
 
 Figtree and JetBrains Mono are under the SIL Open Font License, beside the fonts in `src/Explorer/Assets`.

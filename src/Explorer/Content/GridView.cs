@@ -57,6 +57,8 @@ public sealed class GridSurface : Control
         /// <summary>The column's place in the table, which its facet has too.</summary>
         public readonly int Index = index;
         public double Width = width;
+        /// <summary>The width it was given, which a narrow grid may not have room for.</summary>
+        public double Wished = width;
         public double X;
         public Facet? Facet;
         public bool Unread;
@@ -275,8 +277,8 @@ public sealed class GridSurface : Control
 
     private void Resize(int lane, double width)
     {
-        _lanes[lane].Width = Math.Round(Math.Max(48, width));
-        _setup.Find(c => c.Key == _lanes[lane].Column.Key)!.Width = _lanes[lane].Width;
+        _lanes[lane].Width = _lanes[lane].Wished = Math.Round(Math.Max(48, width));
+        _setup.Find(c => c.Key == _lanes[lane].Column.Key)!.Width = _lanes[lane].Wished;
         _cells.Clear();
         Place();
         ScrollTo(_x, _y);
@@ -296,7 +298,16 @@ public sealed class GridSurface : Control
         ColumnsChanged?.Invoke();
     }
 
-    private void Place() { double x = 0; foreach (var l in _lanes) { l.X = x; x += l.Width; } }
+    private void Place()
+    {
+        if (_lanes.Count == 0) { return; }
+        // The pinned column leaves room for the others, or a narrow window could never show them.
+        var most = _lanes.Count == 1 || Bounds.Width <= 0 ? double.MaxValue : Math.Max(120, Math.Round(Bounds.Width * .55));
+        var pin = Math.Min(_lanes[0].Wished, most);
+        if (pin != _lanes[0].Width) { _lanes[0].Width = pin; _cells.Clear(); }
+        double x = 0; 
+        foreach (var l in _lanes) { l.X = x; x += l.Width; }
+    }
 
     // The selection and the scroll position.
 
@@ -352,6 +363,7 @@ public sealed class GridSurface : Control
         var result = base.ArrangeOverride(size);
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
+            Place();
             ScrollTo(_x, _y);
             // A drawer that opens below must not cover the entry it shows.
             var page = Bounds.Height - Head - End;
@@ -419,7 +431,7 @@ public sealed class GridSurface : Control
                 if (state == Cell.Pending)
                 {
                     // Nothing more comes: the bar would promise a value.
-                    if (gone) { _cells.Label("not read", inner, 11, Mono).Draw(c, Ui.Ink3, new Point(left, y + 4)); continue; }
+                    if (gone) { var none = _cells.Label("not read", inner, 11, Mono); none.Draw(c, Ui.Ink3, new Point(right ? x + lane.Width - Gap - none.Width : left, y + 4)); continue; }
                     // Not read yet: a bar where the text will be. Its length varies a little, so that it doesn't look like a value.
                     var width = Math.Min(inner, 28 + row * 7 % 5 * 9);
                     c.FillRectangle(Ui.Sunken, new Rect(right ? x + lane.Width - Gap - width : left, y + 8, width, 6), 3);
@@ -487,7 +499,7 @@ public sealed class GridSurface : Control
     private void DrawFacet(DrawingContext c, int index, Lane lane, double x, double w)
     {
         var facet = lane.Facet;
-        if (lane.Unread && facet is not null) { _cells.Label("still reading", w, 11, Mono).Draw(c, Ui.Ink3, new Point(x, HeaderSize + (facet.Histogram ? 0 : 2 * FacetRow) - .5)); }
+        if (lane.Unread && facet is not null) { _cells.Label(w < 90 ? "reading" : "still reading", w, 11, Mono).Draw(c, Ui.Ink3, new Point(x, HeaderSize + (facet.Histogram ? 0 : 2 * FacetRow) - .5)); }
         if (facet is null || facet.Buckets.Count == 0) { return; }
         var most = 1;
         foreach (var b in facet.Buckets) { most = Math.Max(most, b.Count); }

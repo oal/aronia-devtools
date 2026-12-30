@@ -59,7 +59,7 @@ public class FrameChecks
 
     [Theory]
     [InlineData("archive", "archive can't be reached", "No answer from old.example.net.")]
-    [InlineData("guarded", "guarded refused", "Ask an administrator")]
+    [InlineData("guarded", "guarded refused access", "Ask an administrator")]
     public Task Failures_say_what_happened(string name, string heading, string text) => TestApp.Run(async bed =>
     {
         await bed.Ready();

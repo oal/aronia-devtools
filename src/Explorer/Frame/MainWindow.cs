@@ -203,7 +203,7 @@ public sealed class MainWindow : Window, IFrame
         {
             Failure.NotSignedIn => $"You are not signed in to {name}",
             Failure.Unreachable => $"{name} can't be reached",
-            Failure.Refused => $"{name} refused",
+            Failure.Refused => $"{name} refused access",
             Failure.NotAronia => $"{name} isn't an Aronia host",
             _ => _environment is null ? "The environments can't be read" : $"{name} can't be opened",
         }, text, buttons);

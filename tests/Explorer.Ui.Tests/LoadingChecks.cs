@@ -102,10 +102,12 @@ public class LoadingChecks
         -
           url: https://example.com
           tags: none
+        (c)
+          hidden: false
         """.ReplaceLineEndings("\n").Replace("text: One\n      two", "text:\n        One\n        two"), Outline.Of("""
         [{"key":"a","type":"linkList","sys":{"ref":null},"fields":{"links":[{"key":"b","type":"link","fields":{
           "to":{"id":"01950000-0000-7000-9000-000000000001","type":"article","sys":{"title":"The night bakery"}},
           "text":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"One"}]},{"type":"paragraph","content":[{"type":"text","text":"two"}]}]},
-          "wide":null}}]}},{"url":"https://example.com","tags":[]}]
+          "wide":null}}]}},{"url":"https://example.com","tags":[]},{"key":"c","fields":{"hidden":false}}]
         """));
 }

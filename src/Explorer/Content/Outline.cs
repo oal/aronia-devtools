@@ -41,7 +41,8 @@ public static class Outline
         }
         if (IsComponent(value))
         {
-            Line(to, depth, value.GetProperty("type").GetString() + (value.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.String ? $" ({key.GetString()})" : ""));
+            var (type, key) = (String(value, "type"), String(value, "key"));
+            Line(to, depth, type is null ? $"({key})" : key is null ? type : $"{type} ({key})");
             Write(to, value.GetProperty("fields"), depth + 1);
             return;
         }
@@ -52,7 +53,7 @@ public static class Outline
         }
     }
 
-    private static bool IsComponent(JsonElement v) => v.ValueKind == JsonValueKind.Object && String(v, "type") is not null && v.TryGetProperty("fields", out var f) && f.ValueKind == JsonValueKind.Object;
+    private static bool IsComponent(JsonElement v) => v.ValueKind == JsonValueKind.Object && (String(v, "type") ?? String(v, "key")) is not null && v.TryGetProperty("fields", out var f) && f.ValueKind == JsonValueKind.Object;
     private static string? String(JsonElement v, string name) => v.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
 
     /// <summary>What fits without lines of its own: plain values, rich text as its text, and a reference as what it refers to.</summary>
@@ -63,9 +64,10 @@ public static class Outline
             case JsonValueKind.String: return v.GetString() is { Length: > 0 } s ? s : "empty text";
             case JsonValueKind.Array: return v.GetArrayLength() == 0 ? "none" : null;
             case JsonValueKind.Object:
+                if (IsComponent(v)) { return null; }
                 if (String(v, "type") is not { } type) { return v.EnumerateObject().Any() ? null : "empty"; }
                 if (type == "doc" && v.TryGetProperty("content", out var content)) { var text = new StringBuilder(); Words(text, content); return text.ToString().Trim() is { Length: > 0 } words ? words : "empty text"; }
-                if (String(v, "id") is not { } id || IsComponent(v)) { return null; }
+                if (String(v, "id") is not { } id) { return null; }
                 var title = v.TryGetProperty("sys", out var sys) && sys.ValueKind == JsonValueKind.Object ? String(sys, "title") : null;
                 return $"{type} {title ?? id}";
             default: return v.GetRawText();

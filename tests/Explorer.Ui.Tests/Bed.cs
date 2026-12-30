@@ -106,6 +106,9 @@ public sealed class Bed(MainWindow window, HeldPace pace)
 
     public Task Ready() => Until(() => window.Workspace is not null && Place.Table is not null && !Place.Busy && Grid.Table is not null, "the first table");
 
+    /// <summary>Waits for the answer to a large table's query, which comes from another thread.</summary>
+    public Task Answered() => Until(() => !Place.Busy, "the answer");
+
     public async Task Go(string text) { Place.Go(text); await Until(() => Place.Table is not null && !Place.Busy, text); }
 
     /// <summary>Types with real key and text events, after what is in the line.</summary>

@@ -40,7 +40,7 @@ public class GridChecks
     {
         await bed.Ready();
         var g = bed.Grid;
-        async Task Header() => await bed.Click(g, g.LeftOf("words") + 40, 12);
+        async Task Header() { await bed.Click(g, g.LeftOf("words") + 40, 12); await bed.Answered(); }
         await Header();
         Assert.Contains("sort:-words", bed.Line.Text);
         Assert.True(g.SortedBy.Descending);
@@ -59,11 +59,14 @@ public class GridChecks
         await bed.Ready();
         var g = bed.Grid;
         await bed.Click(g, g.LeftOf("status") + 20, GridSurface.HeaderSize + 8);
+        await bed.Answered();
         Assert.Contains("status:published", bed.Line.Text);
         Assert.InRange(g.Count, 1800, 2200);
         await bed.Click(g, g.LeftOf("status") + 20, GridSurface.HeaderSize + 8);
+        await bed.Answered();
         Assert.Equal(3000, g.Count);
         await bed.Click(g, g.LeftOf("words") + 50, GridSurface.HeaderSize + 30);
+        await bed.Answered();
         Assert.Contains("words>=", bed.Line.Text);
     });
 
@@ -243,6 +246,16 @@ public class GridChecks
         Assert.Contains(said, bed.Place.Summary);
         Assert.Equal(count, bed.Place.Types.CountOf("article"));
     }, environment: DemoEnvironments.Staging, environments: new DemoEnvironments(new HeldPace(), 25_000, uncounted));
+
+    [Fact]
+    public Task A_narrow_grid_has_room_beside_the_pinned_column() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        Assert.True(bed.Grid.Bounds.Width < 380);
+        Assert.True(bed.Grid.LeftOf("status") < bed.Grid.Bounds.Width - 100);
+        bed.Window.Width = 1440;
+        await bed.Until(() => bed.Grid.WidthOf(bed.Grid.Table!.Columns[0].Key) == 380, "its usual width");
+    }, settings: new Settings { Drawer = true, DrawerRight = true }, size: (1024, 700));
 
     [Fact]
     public Task Refresh_asks_once_at_a_time() => TestApp.Run(async bed =>
