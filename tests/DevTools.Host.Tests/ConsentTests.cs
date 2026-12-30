@@ -29,5 +29,6 @@ public sealed class ConsentTests
         Assert.Equal(Consent.Click, Consents.For("development", here, Write with { Effect = Effect.Publish, Destructive = true }));
         Assert.Equal(Consent.Click, Consents.For("development", here, Write with { Effect = Effect.Destructive }));
         Assert.Equal(Consent.Enter, Consents.For("development", here, Write with { Effect = Effect.Publish }));
+        Assert.Equal(Consent.Click, Consents.For("development", here, Write with { Name = SyncPull.Name }));
     }
 }

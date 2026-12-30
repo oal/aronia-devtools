@@ -79,7 +79,7 @@ short list that signing in needs. No argument, link or file makes the tool write
 - The dry run is asked for in the header and the query. If the answer doesn't say that it was one, the window says that the call may have been carried out.
 - Its confirm token, if any, goes with the real call. After ten minutes, or when the content has changed, there is a new dry run and a new question. Without a token
   the host doesn't compare, so only the ten minutes hold.
-- What a dry run can't show is said in words: what a job will do, a plan too large to try, the later pages of a pull, which go on under the same review with a key for each step. `sync push` has none, so its review
+- What a dry run can't show is said in words: what a job will do, a plan too large to try, the later pages of a pull, which go on under the same review with a key for each step. A step answered over ten minutes late is the last. `sync push` has none, so its review
   lists the changes to send. A plan's dry run does upload its files.
 
 **Drafts (step 5)** are saved through `Writer` without a question, by a short list of operations. Each names an open changeset and the revision that was read. A
