@@ -13,6 +13,7 @@ namespace Aronia.DevTools.Demo;
 /// <item><c>old-cli</c>: the aronia CLI is too old for this window (<c>ToolProblem</c> with the update command).</item>
 /// <item><c>no-host</c>: aronia.json names no host project (<c>DevProblem</c>).</item>
 /// <item><c>build-fails</c>: a start that fails at the host's build.</item>
+/// <item><c>build-waits</c>: the host's build fails while it starts, and dotnet watch waits for a file to be saved. That is held on <c>Pace</c>'s <c>dev:saved</c> and then takes <see cref="UntilSaved"/>.</item>
 /// <item><c>port-in-use</c>: a start that fails because the host's port is in use.</item>
 /// <item><c>elsewhere</c>: one running elsewhere (<c>DevPhase.Elsewhere</c>).</item>
 /// <item><c>crash</c>: a crash after a while.</item>
@@ -21,8 +22,9 @@ namespace Aronia.DevTools.Demo;
 /// <item><c>old-dev</c>: an older CLI (<c>SafeAfterCrash</c> false).</item>
 /// </list>
 /// <see cref="Pace"/> is asked with <c>what</c>: <c>project</c> (about: folder), <c>setup</c> (about: environment),
-/// <c>dev</c> (about: <c>start</c>, <c>running</c> or <c>crash</c>), <c>stop</c> (about: project name) and
+/// <c>dev</c> (about: <c>start</c>, <c>saved</c>, <c>running</c> or <c>crash</c>), <c>stop</c> (about: project name) and
 /// <c>abandon</c> (about: project name).
+/// A folder outside <c>/projects</c> gives <c>example</c>, so that no real path is ever shown.
 /// </summary>
 public sealed class DemoProjects(Pace? pace = null) : IProjects
 {
@@ -31,6 +33,7 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
     public const string OldCliFolder = "old-cli";
     public const string NoHostFolder = "no-host";
     public const string BuildFailsFolder = "build-fails";
+    public const string BuildWaitsFolder = "build-waits";
     public const string PortInUseFolder = "port-in-use";
     public const string ElsewhereFolder = "elsewhere";
     public const string CrashFolder = "crash";
@@ -40,6 +43,9 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
     public const string ToolVersion = "0.4.0";
 
     private readonly Pace _pace = pace ?? new();
+
+    /// <summary>How long the person of <c>build-waits</c> takes to fix the error.</summary>
+    public TimeSpan UntilSaved { get; init; } = TimeSpan.FromSeconds(20);
 
     /// <summary>Fills a log with a million made-up lines, for the demo's "a million lines" command.</summary>
     public static void FillLog(LogBuffer log, int lines = 1_000_000)
@@ -72,7 +78,7 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
     public async Task<Project> OpenAsync(string folder, CancellationToken ct)
     {
         await _pace.Wait("project", folder, ct).ConfigureAwait(false);
-        var full = string.IsNullOrEmpty(folder) ? "/projects/" + ExampleFolder : folder;
+        var full = folder?.StartsWith("/projects/", StringComparison.Ordinal) == true ? folder : "/projects/" + ExampleFolder;
         var trimmed = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var name = Path.GetFileName(trimmed);
         if (string.IsNullOrEmpty(name))
@@ -127,7 +133,7 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
         // The demo starts nothing, so there is nothing to trust.
     }
 
-    public IDevRun Dev(Project project) => new DemoDevRun(project, _pace);
+    public IDevRun Dev(Project project) => new DemoDevRun(project, _pace, UntilSaved);
 
     public async Task<SetupReport> CheckSetupAsync(Project project, EnvironmentRef environment, CancellationToken ct)
     {
@@ -160,6 +166,7 @@ public sealed class DemoDevRun : IDevRun
 {
     private readonly Project _project;
     private readonly Pace _pace;
+    private readonly TimeSpan _untilSaved;
     private readonly Lock _gate = new();
     private readonly LogBuffer _log = new();
     private readonly string _kind;
@@ -167,8 +174,9 @@ public sealed class DemoDevRun : IDevRun
     private CancellationTokenSource? _run;
     private Task _stopTask = Task.CompletedTask;
 
-    internal DemoDevRun(Project project, Pace pace)
+    internal DemoDevRun(Project project, Pace pace, TimeSpan untilSaved)
     {
+        _untilSaved = untilSaved;
         _project = project;
         _pace = pace;
         var trimmed = project.Folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -249,8 +257,21 @@ public sealed class DemoDevRun : IDevRun
                     return;
                 case DemoProjects.ElsewhereFolder:
                     _log.Write(Encoding.UTF8.GetBytes("Another aronia dev runs this project.\n"));
-                    SetState(new DevState(DevPhase.Elsewhere, false, null, safe, DateTimeOffset.UtcNow));
+                    SetState(new DevState(DevPhase.Elsewhere, false, new DevToolsException(Failure.Refused, $"An aronia dev is already running for {_project.Folder}."), safe, DateTimeOffset.UtcNow));
                     return;
+                case DemoProjects.BuildWaitsFolder:
+                    _log.Write(Encoding.UTF8.GetBytes($"""
+                        Host: dotnet watch in Example.Cms at http://localhost:5180
+                        [host] dotnet watch 🔨 Build failed: {_project.Folder}/Example.Cms/Example.Cms.csproj
+                        [host] dotnet watch ❌ {_project.Folder}/Example.Cms/Program.cs(84,15): error CS1002: ; expected [{_project.Folder}/Example.Cms/Example.Cms.csproj]
+                        [host] dotnet watch 🔨 Build FAILED.
+                        [host] dotnet watch ⏳ Waiting for a file to change before restarting ...
+
+                        """));
+                    await _pace.Wait("dev", "saved", token).ConfigureAwait(false);
+                    await Task.Delay(_untilSaved, token).ConfigureAwait(false);
+                    _log.Write(Encoding.UTF8.GetBytes("[host] dotnet watch 🔨 Build succeeded.\n"));
+                    break;
             }
 
             _log.Write(Encoding.UTF8.GetBytes("Host: dotnet watch in Example.Cms at http://localhost:5180\n"));

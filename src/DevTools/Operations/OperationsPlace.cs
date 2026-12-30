@@ -158,7 +158,6 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             new("Operations", "Fill in an example", "Ctrl+E", () => Form!.ShowExamples(), () => Typing() && _work!.Operation.Examples.Count > 0),
             new("Operations", "Agree to a review, on this machine only", "Enter", null),
             new("Operations", "Back to the input, and then to the list", "Escape", null),
-            new("Operations", "Pull content from another environment", null, () => _ = PullAsync(), () => Open() && _all.Any(o => o is { Name: SyncPull.Name, Blocked: null })),
             new("Operations", "Read the operations again", "F5, Ctrl+R", () => { if (_over.IsVisible) { _ = ReadAsync(); } }, () => Open() && _over.IsVisible),
         ];
         Lay();
@@ -176,15 +175,19 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         _settled.Stop();
         (_workspace, _reading, _all, _work, _wanted, _next, _page.Child, Folded, _sources, _ways.IsVisible) = (workspace, null, [], null, null, null, null, false, [], false);
         _list.Show([], []);
+        _read = null;
         if (workspace is not null) { _ = ReadAsync(); }
     }
 
     /// <summary>Reads the list. The palette asks for it too, and one question is enough for both.</summary>
-    public async Task ReadAsync()
+    public Task ReadAsync() => _read is { IsCompleted: false } ? _read : _read = ReadOnceAsync();
+    // Until the list is kept, and not only until the host has answered.
+    private Task? _read;
+
+    private async Task ReadOnceAsync()
     {
         if (_workspace is not { } workspace) { return; }
         if (_all.Count > 0) { return; }
-        if (_reading is { IsCompleted: false }) { try { await _reading; } catch (Exception) { } return; }
         Cover(new Notice("Reading the operations", null));
         try
         {
@@ -472,10 +475,13 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         _frame.Update();
     }
 
-    // Pulling from another environment.
+    // Pulling from another environment. The command is the window's, since it is offered in every place.
+
+    /// <summary>Why this host can't be pulled into, or null when it can. Known once the operations are read.</summary>
+    public string? NoPull => _all.FirstOrDefault(SyncPull.Is) is not { } pull ? _all.Count == 0 ? "The operations can't be read" : "This host can't pull content" : pull.Blocked;
 
     /// <summary>Opens the form of a pull with what this host can pull from: the only source filled in, or several to choose from.</summary>
-    private async Task PullAsync()
+    public async Task PullAsync()
     {
         if (_workspace is not { } workspace) { return; }
         var call = new OperationCall(SyncPull.Name, "{}");
