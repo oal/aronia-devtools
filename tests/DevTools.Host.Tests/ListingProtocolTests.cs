@@ -120,11 +120,12 @@ public class ListingProtocolTests
         var detail = await workspace.RecordAsync("changesets", PlaceSample.ChangesetId, CancellationToken.None);
         Assert.Equal("CS", detail.Title);
         Assert.Equal("open", detail.State?.Text);
-        Assert.NotNull(PlaceSample.Fact(detail, "State"));
+        Assert.DoesNotContain(detail.Facts, f => f.Label == "State");
         Assert.NotNull(PlaceSample.Section<RecordsSection>(detail, "entries"));
         var diff = PlaceSample.Section<ChangesSection>(detail, "diff");
         Assert.Empty(diff.Changes);
         Assert.NotNull(diff.Note);
+        Assert.Equal(Tone.Bad, diff.NoteTone);
         Assert.Contains("Cannot read this diff", diff.Note, StringComparison.Ordinal);
         Assert.Contains("Ask the owner", diff.Note, StringComparison.Ordinal);
         Assert.Contains("\n  \"id\"", detail.Json, StringComparison.Ordinal);
@@ -174,10 +175,11 @@ public class ListingProtocolTests
         using var workspace = await Sample.OpenWorkspaceAsync(handler);
         var detail = await workspace.RecordAsync("handlers", "h1", CancellationToken.None);
         Assert.Equal("h1", detail.Title);
-        Assert.Equal("declared", detail.State?.Text);
+        Assert.Equal("up to date", detail.State?.Text);
         Assert.Equal("entry.published", PlaceSample.Fact(detail, "Events").Value.Text);
         var failures = PlaceSample.Section<RecordsSection>(detail, "failures");
         Assert.Empty(failures.Records);
+        Assert.Equal(Tone.Bad, failures.NoteTone);
         Assert.Contains("Cannot read failures", failures.Note, StringComparison.Ordinal);
         Assert.Contains("Ask the owner", failures.Note, StringComparison.Ordinal);
     }
@@ -204,6 +206,7 @@ public class ListingProtocolTests
         Assert.Equal("hooks.example.com", new Uri(PlaceSample.Fact(detail, "URL").Value.Text!).Host);
         var deliveries = PlaceSample.Section<RecordsSection>(detail, "deliveries");
         Assert.Empty(deliveries.Records);
+        Assert.Equal(Tone.Bad, deliveries.NoteTone);
         Assert.Contains("Cannot read deliveries", deliveries.Note, StringComparison.Ordinal);
         Assert.Contains("Ask the owner", deliveries.Note, StringComparison.Ordinal);
     }

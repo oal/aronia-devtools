@@ -60,6 +60,13 @@ internal static class RecordReader
     public static Value Number(long? number, Tone tone = Tone.Plain) =>
         number is null ? new Value(null) : new Value(number.Value.ToString(CultureInfo.InvariantCulture), number.Value, tone);
 
+    /// <summary>A count, shown with the UI's thousands separator; its number stays the raw count.</summary>
+    public static Value Count(int? number, Tone tone = Tone.Plain) =>
+        number is null ? new Value(null) : new Value(number.Value.ToString("N0", CultureInfo.InvariantCulture), number.Value, tone);
+
+    public static Value Count(long? number, Tone tone = Tone.Plain) =>
+        number is null ? new Value(null) : new Value(number.Value.ToString("N0", CultureInfo.InvariantCulture), number.Value, tone);
+
     /// <summary>A time as the entry table shows it, with UTC ticks to sort by.</summary>
     public static Value Time(long ticks, Tone tone = Tone.Plain) =>
         ticks == 0 ? new Value(null) : new Value(DateData.Format(ticks, withTime: true), ticks, tone);
@@ -146,6 +153,52 @@ internal static class RecordReader
     {
         var values = Strings(obj, name);
         return nameOf is null ? Join(values) : Join([.. values.Select(nameOf)]);
+    }
+
+    /// <summary>An array's values, or null when it is missing or empty.</summary>
+    public static string? FilterText(JsonElement obj, string name, Func<string, string>? nameOf = null)
+    {
+        var values = Strings(obj, name);
+        if (values.Count == 0)
+        {
+            return null;
+        }
+        return nameOf is null ? Join(values) : Join([.. values.Select(nameOf)]);
+    }
+
+    /// <summary>An array's values, "all" when it is present and empty (no filter), null when it is missing.</summary>
+    public static string? FilterAllText(JsonElement obj, string name, Func<string, string>? nameOf = null)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var array) || array.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+        var values = Strings(obj, name);
+        if (values.Count == 0)
+        {
+            return "all";
+        }
+        return nameOf is null ? Join(values) : Join([.. values.Select(nameOf)]);
+    }
+
+    /// <summary>The first line of a text, for a cell or a fact that may quote a stack trace.</summary>
+    public static string? FirstLine(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+        var end = text.IndexOfAny(['\r', '\n']);
+        return end < 0 ? text : text[..end];
+    }
+
+    /// <summary>Adds a fact unless its value has nothing to show (null or empty text).</summary>
+    public static void AddFact(List<Fact> facts, string label, Value? value)
+    {
+        if (value?.Text is { Length: > 0 })
+        {
+            facts.Add(new Fact(label, value));
+        }
     }
 
     public static string? Link(string? title, string? url)

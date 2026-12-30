@@ -66,11 +66,11 @@ internal static class WebhookListing
                     RecordReader.Text(JsonValues.String(hook, "source")),
                     RecordReader.Text(JsonValues.String(hook, "url")),
                     RecordReader.Text(enabled ? "enabled" : "disabled", enabled ? Tone.Good : Tone.Attention),
-                    RecordReader.Number(failures, (failures ?? 0) > 0 ? Tone.Attention : Tone.Plain),
-                    RecordReader.Text(RecordReader.ListText(hook, "events")),
-                    RecordReader.Text(RecordReader.ListText(hook, "sites", workspace.SiteName)),
-                    RecordReader.Text(RecordReader.ListText(hook, "types")),
-                    RecordReader.Text(RecordReader.ListText(hook, "locales")),
+                    RecordReader.Count(failures, (failures ?? 0) > 0 ? Tone.Attention : Tone.Plain),
+                    RecordReader.Text(RecordReader.FilterText(hook, "events")),
+                    RecordReader.Text(RecordReader.FilterAllText(hook, "sites", workspace.SiteName)),
+                    RecordReader.Text(RecordReader.FilterAllText(hook, "types")),
+                    RecordReader.Text(RecordReader.FilterAllText(hook, "locales")),
                     RecordReader.Text(JsonValues.String(hook, "disabledReason")),
                     RecordReader.Time(hook, "updatedAt"),
                     RecordReader.Text(id),
@@ -88,7 +88,7 @@ internal static class WebhookListing
         {
             using var doc = await RecordReader.GetAdminAsync(workspace, $"{basePath}/deliveries?limit=100", ct).ConfigureAwait(false);
             return DeliveriesSection(doc.RootElement);
-        }, note => new RecordsSection("deliveries", "Deliveries", DeliveryColumns, []) { Note = note });
+        }, note => new RecordsSection("deliveries", "Deliveries", DeliveryColumns, []) { Note = note, NoteTone = Tone.Bad });
         await Task.WhenAll(mainTask, deliveriesTask).ConfigureAwait(false);
         using var doc = await mainTask.ConfigureAwait(false);
         var root = doc.RootElement;
@@ -96,30 +96,26 @@ internal static class WebhookListing
         var name = JsonValues.String(root, "name");
         var enabled = JsonValues.Bool(root, "enabled");
         var failures = RecordReader.Int(root, "failures");
-        var facts = new List<Fact>
-        {
-            new("Id", RecordReader.Text(JsonValues.String(root, "id") ?? id)),
-            new("Name", RecordReader.Text(name)),
-            new("Kind", RecordReader.Text(JsonValues.String(root, "kind"))),
-            new("Source", RecordReader.Text(JsonValues.String(root, "source"))),
-            new("URL", RecordReader.Text(JsonValues.String(root, "url"))),
-            new("Enabled", RecordReader.YesNo(RecordReader.Bool(root, "enabled"), enabled ? Tone.Good : Tone.Attention)),
-            new("Failures", RecordReader.Number(failures, (failures ?? 0) > 0 ? Tone.Attention : Tone.Plain)),
-            new("Disabled reason", RecordReader.Text(JsonValues.String(root, "disabledReason"), JsonValues.String(root, "disabledReason") is { Length: > 0 } ? Tone.Bad : Tone.Plain)),
-            new("Events", RecordReader.Text(RecordReader.ListText(root, "events"))),
-            new("Sites", RecordReader.Text(RecordReader.ListText(root, "sites", workspace.SiteName))),
-            new("Types", RecordReader.Text(RecordReader.ListText(root, "types"))),
-            new("Locales", RecordReader.Text(RecordReader.ListText(root, "locales"))),
-            new("Headers", RecordReader.Text(HeaderNames(root))),
-            new("Include", RecordReader.Text(JsonValues.String(root, "include"))),
-            new("Select", RecordReader.Text(JsonValues.String(root, "select"))),
-            new("Visibility", RecordReader.Text(JsonValues.String(root, "visibility"))),
-            new("Reader", RecordReader.Text(ReaderName(root))),
-            new("Document warning", RecordReader.Text(JsonValues.String(root, "documentWarning"), JsonValues.String(root, "documentWarning") is { Length: > 0 } ? Tone.Attention : Tone.Plain)),
-            new("Failing since", RecordReader.Time(root, "failingSince")),
-            new("Created", RecordReader.Time(root, "createdAt")),
-            new("Updated", RecordReader.Time(root, "updatedAt")),
-        };
+        var facts = new List<Fact>();
+        RecordReader.AddFact(facts, "Id", RecordReader.Text(JsonValues.String(root, "id") ?? id));
+        RecordReader.AddFact(facts, "Kind", RecordReader.Text(JsonValues.String(root, "kind")));
+        RecordReader.AddFact(facts, "Source", RecordReader.Text(JsonValues.String(root, "source")));
+        RecordReader.AddFact(facts, "URL", RecordReader.Text(JsonValues.String(root, "url")));
+        RecordReader.AddFact(facts, "Failures", RecordReader.Count(failures, (failures ?? 0) > 0 ? Tone.Attention : Tone.Plain));
+        RecordReader.AddFact(facts, "Disabled reason", RecordReader.Text(JsonValues.String(root, "disabledReason"), JsonValues.String(root, "disabledReason") is { Length: > 0 } ? Tone.Bad : Tone.Plain));
+        RecordReader.AddFact(facts, "Events", RecordReader.Text(RecordReader.FilterText(root, "events")));
+        RecordReader.AddFact(facts, "Sites", RecordReader.Text(RecordReader.FilterAllText(root, "sites", workspace.SiteName)));
+        RecordReader.AddFact(facts, "Types", RecordReader.Text(RecordReader.FilterAllText(root, "types")));
+        RecordReader.AddFact(facts, "Locales", RecordReader.Text(RecordReader.FilterAllText(root, "locales")));
+        RecordReader.AddFact(facts, "Headers", RecordReader.Text(HeaderNames(root)));
+        RecordReader.AddFact(facts, "Include", RecordReader.Text(JsonValues.String(root, "include")));
+        RecordReader.AddFact(facts, "Select", RecordReader.Text(JsonValues.String(root, "select")));
+        RecordReader.AddFact(facts, "Visibility", RecordReader.Text(JsonValues.String(root, "visibility")));
+        RecordReader.AddFact(facts, "Reader", RecordReader.Text(ReaderName(root)));
+        RecordReader.AddFact(facts, "Document warning", RecordReader.Text(JsonValues.String(root, "documentWarning"), JsonValues.String(root, "documentWarning") is { Length: > 0 } ? Tone.Attention : Tone.Plain));
+        RecordReader.AddFact(facts, "Failing since", RecordReader.Time(root, "failingSince"));
+        RecordReader.AddFact(facts, "Created", RecordReader.Time(root, "createdAt"));
+        RecordReader.AddFact(facts, "Updated", RecordReader.Time(root, "updatedAt"));
         return new RecordDetail(
             id,
             name ?? id,
@@ -130,24 +126,31 @@ internal static class WebhookListing
     }
 
     /// <summary>Header names only: the host sends names, and a header value is never shown.</summary>
-    private static string HeaderNames(JsonElement root)
+    private static string? HeaderNames(JsonElement root)
     {
         if (!root.TryGetProperty("headers", out var headers))
         {
-            return "";
+            return null;
         }
+        var names = new List<string>();
         if (headers.ValueKind == JsonValueKind.Array)
         {
-            return string.Join(", ", headers.EnumerateArray()
-                .Where(h => h.ValueKind == JsonValueKind.String)
-                .Select(h => h.GetString())
-                .Where(h => !string.IsNullOrEmpty(h)));
+            foreach (var header in headers.EnumerateArray())
+            {
+                if (header.ValueKind == JsonValueKind.String && header.GetString() is { Length: > 0 } name)
+                {
+                    names.Add(name);
+                }
+            }
         }
-        if (headers.ValueKind == JsonValueKind.Object)
+        else if (headers.ValueKind == JsonValueKind.Object)
         {
-            return string.Join(", ", headers.EnumerateObject().Select(p => p.Name));
+            foreach (var header in headers.EnumerateObject())
+            {
+                names.Add(header.Name);
+            }
         }
-        return "";
+        return names.Count == 0 ? null : string.Join(", ", names);
     }
 
     private static string? ReaderName(JsonElement root)
@@ -177,7 +180,7 @@ internal static class WebhookListing
                     RecordReader.Text(JsonValues.String(delivery, "id")),
                     RecordReader.Text(JsonValues.String(delivery, "type")),
                     RecordReader.Text(state, DeliveryTone(state)),
-                    RecordReader.Number(RecordReader.Int(delivery, "attempts")),
+                    RecordReader.Count(RecordReader.Int(delivery, "attempts")),
                     RecordReader.Number(RecordReader.Int(delivery, "lastStatus")),
                     RecordReader.Text(JsonValues.String(delivery, "lastResponse")),
                     RecordReader.Text(lastError, lastError is { Length: > 0 } ? Tone.Bad : Tone.Plain),

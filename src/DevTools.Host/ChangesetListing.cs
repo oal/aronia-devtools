@@ -11,6 +11,7 @@ internal static class ChangesetListing
     public const string CompareNextPrefix = "compare:";
     public const int ComparePageSize = 10;
     public const int VersionConcurrency = 6;
+    public const int ConflictQuoteLength = 60;
 
     public static readonly Listing Info = new("changesets", "Changesets",
         "Changesets under way and finished, with their state, review and what publishing would change.");
@@ -67,7 +68,7 @@ internal static class ChangesetListing
                     RecordReader.Text(state, StateTone(state)),
                     RecordReader.Text(JsonValues.String(item, "kind")),
                     RecordReader.Text(item.TryGetProperty("owner", out var owner) ? RecordReader.ActorName(owner) : null),
-                    RecordReader.Text(RecordReader.ListText(item, "sites", workspace.SiteName)),
+                    RecordReader.Text(RecordReader.FilterText(item, "sites", workspace.SiteName)),
                     RecordReader.Time(item, "publishAt"),
                     RecordReader.Time(item, "updatedAt"),
                     RecordReader.Time(item, "createdAt"),
@@ -87,14 +88,14 @@ internal static class ChangesetListing
         var root = mainDoc.RootElement;
         var state = JsonValues.String(root, "state");
         var diff = string.Equals(state, "published", StringComparison.Ordinal)
-            ? await ReadCompareSectionAsync(workspace, id, null, ct).ConfigureAwait(false)
-            : await ReadDiffSectionAsync(workspace, id, null, ct).ConfigureAwait(false);
+            ? await ReadCompareSectionAsync(workspace, id, null, ct, more: false).ConfigureAwait(false)
+            : await ReadDiffSectionAsync(workspace, id, null, ct, more: false).ConfigureAwait(false);
         return new RecordDetail(
             id,
             Name(root),
             RecordReader.Text(state, StateTone(state)),
             Facts(root, workspace),
-            [EntriesSection(root, id), diff],
+            [diff, EntriesSection(root, id)],
             JsonValues.Pretty(root));
     }
 
@@ -102,26 +103,31 @@ internal static class ChangesetListing
     {
         if (after.StartsWith(CompareNextPrefix, StringComparison.Ordinal))
         {
-            return ReadCompareSectionAsync(workspace, id, after[CompareNextPrefix.Length..], ct);
+            return ReadCompareSectionAsync(workspace, id, after[CompareNextPrefix.Length..], ct, more: true);
         }
-        return ReadDiffSectionAsync(workspace, id, after, ct);
+        return ReadDiffSectionAsync(workspace, id, after, ct, more: true);
     }
 
-    private static async Task<Section> ReadDiffSectionAsync(Workspace workspace, string id, string? cursor, CancellationToken ct)
+    private static async Task<Section> ReadDiffSectionAsync(Workspace workspace, string id, string? cursor, CancellationToken ct, bool more)
     {
         var path = $"api/authoring/v1/changesets/{Uri.EscapeDataString(id)}/diff?limit={RecordReader.PageSize}";
         if (!string.IsNullOrEmpty(cursor))
         {
             path += "&cursor=" + Uri.EscapeDataString(cursor);
         }
+        if (more)
+        {
+            using var doc = await RecordReader.GetAsync(workspace, path, ct).ConfigureAwait(false);
+            return DiffSection(doc.RootElement, id);
+        }
         return await RecordReader.SectionAsync(async () =>
         {
             using var doc = await RecordReader.GetAsync(workspace, path, ct).ConfigureAwait(false);
             return DiffSection(doc.RootElement, id);
-        }, note => new ChangesSection("diff", "Changes", []) { Note = note }).ConfigureAwait(false);
+        }, note => new ChangesSection("diff", "Changes", []) { Note = note, NoteTone = Tone.Bad }).ConfigureAwait(false);
     }
 
-    private static async Task<Section> ReadCompareSectionAsync(Workspace workspace, string id, string? cursor, CancellationToken ct)
+    private static async Task<Section> ReadCompareSectionAsync(Workspace workspace, string id, string? cursor, CancellationToken ct, bool more)
     {
         var path = $"api/authoring/v1/changesets/{Uri.EscapeDataString(id)}/compare?limit={ComparePageSize}";
         if (!string.IsNullOrEmpty(cursor))
@@ -141,12 +147,16 @@ internal static class ChangesetListing
         {
             throw;
         }
+        catch (DevToolsException) when (more)
+        {
+            throw;
+        }
         catch (DevToolsException e)
         {
             var note = e.Failure == Failure.NotFound
                 ? $"This host doesn't have changesets.compare, so a published changeset's changes can't be read. ({RecordReader.ProblemText(e)})"
                 : RecordReader.ProblemText(e);
-            return new ChangesSection("diff", "Changes", []) { Note = note };
+            return new ChangesSection("diff", "Changes", []) { Note = note, NoteTone = Tone.Bad };
         }
     }
 
@@ -169,54 +179,41 @@ internal static class ChangesetListing
 
     private static List<Fact> Facts(JsonElement root, Workspace workspace)
     {
-        var state = JsonValues.String(root, "state");
-        var facts = new List<Fact>
-        {
-            new("State", RecordReader.Text(state, StateTone(state))),
-            new("Kind", RecordReader.Text(JsonValues.String(root, "kind"))),
-            new("Owner", RecordReader.Text(root.TryGetProperty("owner", out var owner) ? RecordReader.ActorName(owner) : null)),
-            new("Sites", RecordReader.Text(RecordReader.ListText(root, "sites", workspace.SiteName))),
-            new("Schedule", RecordReader.Time(root, "publishAt")),
-            new("Created", RecordReader.Time(root, "createdAt")),
-            new("Updated", RecordReader.Time(root, "updatedAt")),
-            new("Published", RecordReader.Time(root, "publishedAt")),
-            new("Conflicts", RecordReader.Number(RecordReader.Int(root, "conflicts"), (RecordReader.Int(root, "conflicts") ?? 0) > 0 ? Tone.Attention : Tone.Plain)),
-            new("Version", RecordReader.Number(RecordReader.Long(root, "version"))),
-            new("Content hash", RecordReader.Text(JsonValues.String(root, "contentHash"))),
-        };
-        if (JsonValues.String(root, "description") is { Length: > 0 } description)
-        {
-            facts.Add(new Fact("Description", RecordReader.Text(description)));
-        }
+        var facts = new List<Fact>();
+        RecordReader.AddFact(facts, "Kind", RecordReader.Text(JsonValues.String(root, "kind")));
+        RecordReader.AddFact(facts, "Owner", RecordReader.Text(root.TryGetProperty("owner", out var owner) ? RecordReader.ActorName(owner) : null));
+        RecordReader.AddFact(facts, "Sites", RecordReader.Text(RecordReader.FilterText(root, "sites", workspace.SiteName)));
+        RecordReader.AddFact(facts, "Schedule", RecordReader.Time(root, "publishAt"));
+        RecordReader.AddFact(facts, "Created", RecordReader.Time(root, "createdAt"));
+        RecordReader.AddFact(facts, "Updated", RecordReader.Time(root, "updatedAt"));
+        RecordReader.AddFact(facts, "Published", RecordReader.Time(root, "publishedAt"));
+        RecordReader.AddFact(facts, "Conflicts", RecordReader.Count(RecordReader.Int(root, "conflicts"), (RecordReader.Int(root, "conflicts") ?? 0) > 0 ? Tone.Attention : Tone.Plain));
+        RecordReader.AddFact(facts, "Version", RecordReader.Number(RecordReader.Long(root, "version")));
+        RecordReader.AddFact(facts, "Content hash", RecordReader.Text(JsonValues.String(root, "contentHash")));
+        RecordReader.AddFact(facts, "Description", RecordReader.Text(JsonValues.String(root, "description")));
         if (root.TryGetProperty("review", out var review) && review.ValueKind == JsonValueKind.Object)
         {
             var (reviewText, reviewTone) = ReviewState(review);
-            facts.Add(new Fact("Review", RecordReader.Text(reviewText, reviewTone)));
+            RecordReader.AddFact(facts, "Review", RecordReader.Text(reviewText, reviewTone));
             if (review.TryGetProperty("requested", out var requested) && requested.ValueKind == JsonValueKind.Object)
             {
-                facts.Add(new Fact("Review requested", RecordReader.Time(requested, "at")));
-                if (RecordReader.ActorName(requested.TryGetProperty("by", out var by) ? by : default) is { Length: > 0 } who)
-                {
-                    facts.Add(new Fact("Requested by", RecordReader.Text(who)));
-                }
+                RecordReader.AddFact(facts, "Review requested", RecordReader.Time(requested, "at"));
+                RecordReader.AddFact(facts, "Requested by", RecordReader.Text(RecordReader.ActorName(requested.TryGetProperty("by", out var by) ? by : default)));
             }
             if (review.TryGetProperty("approvals", out var approvals) && approvals.ValueKind == JsonValueKind.Array)
             {
-                facts.Add(new Fact("Approvals", RecordReader.Number(approvals.GetArrayLength())));
+                RecordReader.AddFact(facts, "Approvals", RecordReader.Count(approvals.GetArrayLength()));
             }
             if (review.TryGetProperty("rejected", out var rejected) && rejected.ValueKind == JsonValueKind.Object)
             {
-                facts.Add(new Fact("Rejected", RecordReader.Time(rejected, "at")));
-                if (JsonValues.String(rejected, "comment") is { Length: > 0 } comment)
-                {
-                    facts.Add(new Fact("Rejection comment", RecordReader.Text(comment)));
-                }
+                RecordReader.AddFact(facts, "Rejected", RecordReader.Time(rejected, "at"));
+                RecordReader.AddFact(facts, "Rejection comment", RecordReader.Text(JsonValues.String(rejected, "comment")));
             }
         }
         if (root.TryGetProperty("failure", out var failure) && failure.ValueKind == JsonValueKind.Object)
         {
             var detail = JsonValues.String(failure, "detail") ?? JsonValues.String(failure, "title") ?? JsonValues.Compact(failure, 300);
-            facts.Add(new Fact("Failure", RecordReader.Text(detail, Tone.Bad)));
+            RecordReader.AddFact(facts, "Failure", RecordReader.Text(detail, Tone.Bad));
         }
         return facts;
     }
@@ -293,7 +290,7 @@ internal static class ChangesetListing
                     RecordReader.Text(type),
                     RecordReader.Text(what, Tone.Plain),
                     RecordReader.Text(string.Join("; ", fields)),
-                    RecordReader.Number(conflicts, conflicts > 0 ? Tone.Attention : Tone.Plain),
+                    RecordReader.Count(conflicts, conflicts > 0 ? Tone.Attention : Tone.Plain),
                     RecordReader.Text(created ? "true" : "false"),
                 ]));
             }
@@ -367,7 +364,7 @@ internal static class ChangesetListing
                                 var field = JsonValues.String(conflict, "field") ?? "";
                                 var theirs = conflict.TryGetProperty("theirs", out var theirsValue) ? JsonValues.ValueText(theirsValue) : null;
                                 var mine = conflict.TryGetProperty("mine", out var mineValue) ? JsonValues.ValueText(mineValue) : null;
-                                notes.Add(RecordReader.Text($"conflict on {field}: published now {theirs ?? "(none)"}, this draft {mine ?? "(none)"}", Tone.Bad));
+                                notes.Add(RecordReader.Text($"conflict on {field}: published now {ConflictQuote(theirs)}, this draft {ConflictQuote(mine)}", Tone.Bad));
                             }
                         }
                     }
@@ -388,6 +385,26 @@ internal static class ChangesetListing
             Total = RecordReader.Int(root, "total"),
             Note = changes.Count == 0 ? "No changes." : null,
         };
+    }
+
+    /// <summary>A short start of a conflict's value, on one line, cut without splitting a surrogate pair.</summary>
+    private static string ConflictQuote(string? value)
+    {
+        if (value is null)
+        {
+            return "(none)";
+        }
+        var line = value.ReplaceLineEndings(" ");
+        if (line.Length <= ConflictQuoteLength)
+        {
+            return $"\"{line}\"";
+        }
+        var cut = ConflictQuoteLength;
+        if (char.IsHighSurrogate(line[cut - 1]))
+        {
+            cut--;
+        }
+        return $"\"{line[..cut].TrimEnd()}…\"";
     }
 
     private static IEnumerable<Value> PublishUntilNotes(JsonElement entry)

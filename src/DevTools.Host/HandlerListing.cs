@@ -25,13 +25,12 @@ internal static class HandlerListing
 
     private static readonly IReadOnlyList<RecordColumn> FailureColumns =
     [
-        new("handler", ColumnKind.Text),
         new("event", ColumnKind.Id),
         new("eventType", ColumnKind.Text),
         new("state", ColumnKind.Status),
+        new("error", ColumnKind.Text),
         new("attempts", ColumnKind.Number),
         new("reason", ColumnKind.Text),
-        new("error", ColumnKind.Text),
         new("firstFailedAt", ColumnKind.Date),
         new("lastFailedAt", ColumnKind.Date),
         new("nextAttemptAt", ColumnKind.Date),
@@ -55,12 +54,12 @@ internal static class HandlerListing
                 [
                     RecordReader.Text(name),
                     RecordReader.Text(state, tone),
-                    RecordReader.Text(RecordReader.ListText(handler, "events")),
-                    RecordReader.Number(RecordReader.Int(handler, "pending")),
+                    RecordReader.Text(RecordReader.FilterText(handler, "events")),
+                    RecordReader.Count(RecordReader.Long(handler, "pending")),
                     RecordReader.Time(handler, "oldestPendingAt"),
-                    RecordReader.Number(RecordReader.Int(handler, "parked"), (RecordReader.Int(handler, "parked") ?? 0) > 0 ? Tone.Attention : Tone.Plain),
-                    RecordReader.Number(RecordReader.Int(handler, "retrying")),
-                    RecordReader.Number(RecordReader.Int(handler, "replaying")),
+                    RecordReader.Count(RecordReader.Int(handler, "parked"), (RecordReader.Int(handler, "parked") ?? 0) > 0 ? Tone.Attention : Tone.Plain),
+                    RecordReader.Count(RecordReader.Int(handler, "retrying")),
+                    RecordReader.Count(RecordReader.Int(handler, "replaying")),
                     RecordReader.Text(WaitingText(handler)),
                     RecordReader.Time(handler, "cursorUpdatedAt"),
                 ]));
@@ -68,11 +67,9 @@ internal static class HandlerListing
         }
         var runnerOn = RecordReader.Bool(root, "runnerOn");
         var restored = RecordReader.Bool(root, "restored");
-        var facts = new List<Fact>
-        {
-            new("Runner", RecordReader.Text(runnerOn == true ? "on" : runnerOn == false ? "off" : null, runnerOn == true ? Tone.Good : Tone.Plain)),
-            new("Restored", RecordReader.YesNo(restored, restored == true ? Tone.Attention : Tone.Plain)),
-        };
+        var facts = new List<Fact>();
+        RecordReader.AddFact(facts, "Runner", RecordReader.Text(runnerOn == true ? "on" : runnerOn == false ? "off" : null, runnerOn == true ? Tone.Good : Tone.Plain));
+        RecordReader.AddFact(facts, "Restored", RecordReader.YesNo(restored, restored == true ? Tone.Attention : Tone.Plain));
         var about = new RecordDetail("handlers", "Event handlers",
             RecordReader.Text(runnerOn == true ? "runner on" : runnerOn == false ? "runner off" : null,
                 runnerOn == true ? Tone.Good : Tone.Plain),
@@ -88,7 +85,7 @@ internal static class HandlerListing
         {
             using var doc = await RecordReader.GetAdminAsync(workspace, failuresPath, ct).ConfigureAwait(false);
             return FailuresSection(doc.RootElement);
-        }, note => new RecordsSection("failures", "Failures", FailureColumns, []) { Note = note });
+        }, note => new RecordsSection("failures", "Failures", FailureColumns, []) { Note = note, NoteTone = Tone.Bad });
         await Task.WhenAll(mainTask, failuresTask).ConfigureAwait(false);
         using var doc = await mainTask.ConfigureAwait(false);
         var root = doc.RootElement;
@@ -112,33 +109,36 @@ internal static class HandlerListing
             throw new DevToolsException(Failure.NotFound, $"There is no event handler '{id}' on {workspace.Environment.Name}.");
         }
         var (state, tone) = StateOf(found);
-        var facts = new List<Fact>
+        var waitingError = WaitingError(found);
+        var facts = new List<Fact>();
+        RecordReader.AddFact(facts, "Waiting on", RecordReader.Text(WaitingText(found)));
+        RecordReader.AddFact(facts, "Pending", RecordReader.Count(RecordReader.Long(found, "pending")));
+        RecordReader.AddFact(facts, "Oldest pending", RecordReader.Time(found, "oldestPendingAt"));
+        RecordReader.AddFact(facts, "Parked", RecordReader.Count(RecordReader.Int(found, "parked"), (RecordReader.Int(found, "parked") ?? 0) > 0 ? Tone.Attention : Tone.Plain));
+        RecordReader.AddFact(facts, "Retrying", RecordReader.Count(RecordReader.Int(found, "retrying"), (RecordReader.Int(found, "retrying") ?? 0) > 0 ? Tone.Attention : Tone.Plain));
+        RecordReader.AddFact(facts, "Replaying", RecordReader.Count(RecordReader.Int(found, "replaying")));
+        RecordReader.AddFact(facts, "Declared", RecordReader.YesNo(Declared(found), Declared(found) ? Tone.Plain : Tone.Attention));
+        RecordReader.AddFact(facts, "Description", RecordReader.Text(JsonValues.String(found, "description")));
+        RecordReader.AddFact(facts, "Events", RecordReader.Text(RecordReader.FilterText(found, "events")));
+        RecordReader.AddFact(facts, "Sites", RecordReader.Text(RecordReader.FilterAllText(found, "sites", workspace.SiteName)));
+        RecordReader.AddFact(facts, "Types", RecordReader.Text(RecordReader.FilterAllText(found, "types")));
+        RecordReader.AddFact(facts, "Kinds", RecordReader.Text(RecordReader.FilterAllText(found, "kinds")));
+        RecordReader.AddFact(facts, "Locales", RecordReader.Text(RecordReader.FilterAllText(found, "locales")));
+        RecordReader.AddFact(facts, "On failure", RecordReader.Text(JsonValues.String(found, "onFailure")));
+        RecordReader.AddFact(facts, "Max attempts", RecordReader.Number(RecordReader.Int(found, "maxAttempts")));
+        RecordReader.AddFact(facts, "Timeout (s)", RecordReader.Number(RecordReader.Int(found, "timeoutSeconds")));
+        RecordReader.AddFact(facts, "Start at", RecordReader.Text(JsonValues.String(found, "startAt")));
+        RecordReader.AddFact(facts, "Runs when restored", RecordReader.YesNo(RecordReader.Bool(found, "runsWhenRestored")));
+        RecordReader.AddFact(facts, "Include own events", RecordReader.YesNo(RecordReader.Bool(found, "includeOwnEvents")));
+        RecordReader.AddFact(facts, "Cursor", RecordReader.Text(JsonValues.String(found, "cursor")));
+        RecordReader.AddFact(facts, "Cursor updated", RecordReader.Time(found, "cursorUpdatedAt"));
+        var sections = new List<Section>();
+        if (waitingError is { Length: > 0 })
         {
-            new("Name", RecordReader.Text(id)),
-            new("State", RecordReader.Text(state, tone)),
-            new("Declared", RecordReader.YesNo(Declared(found), Declared(found) ? Tone.Plain : Tone.Attention)),
-            new("Description", RecordReader.Text(JsonValues.String(found, "description"))),
-            new("Events", RecordReader.Text(RecordReader.ListText(found, "events"))),
-            new("Sites", RecordReader.Text(RecordReader.ListText(found, "sites", workspace.SiteName))),
-            new("Types", RecordReader.Text(RecordReader.ListText(found, "types"))),
-            new("Kinds", RecordReader.Text(RecordReader.ListText(found, "kinds"))),
-            new("Locales", RecordReader.Text(RecordReader.ListText(found, "locales"))),
-            new("On failure", RecordReader.Text(JsonValues.String(found, "onFailure"))),
-            new("Max attempts", RecordReader.Number(RecordReader.Int(found, "maxAttempts"))),
-            new("Timeout (s)", RecordReader.Number(RecordReader.Int(found, "timeoutSeconds"))),
-            new("Start at", RecordReader.Text(JsonValues.String(found, "startAt"))),
-            new("Runs when restored", RecordReader.YesNo(RecordReader.Bool(found, "runsWhenRestored"))),
-            new("Include own events", RecordReader.YesNo(RecordReader.Bool(found, "includeOwnEvents"))),
-            new("Cursor", RecordReader.Text(JsonValues.String(found, "cursor"))),
-            new("Cursor updated", RecordReader.Time(found, "cursorUpdatedAt")),
-            new("Pending", RecordReader.Number(RecordReader.Long(found, "pending"))),
-            new("Oldest pending", RecordReader.Time(found, "oldestPendingAt")),
-            new("Parked", RecordReader.Number(RecordReader.Int(found, "parked"), (RecordReader.Int(found, "parked") ?? 0) > 0 ? Tone.Attention : Tone.Plain)),
-            new("Retrying", RecordReader.Number(RecordReader.Int(found, "retrying"), (RecordReader.Int(found, "retrying") ?? 0) > 0 ? Tone.Attention : Tone.Plain)),
-            new("Replaying", RecordReader.Number(RecordReader.Int(found, "replaying"))),
-            new("Waiting on", RecordReader.Text(WaitingText(found))),
-        };
-        return new RecordDetail(id, id, RecordReader.Text(state, tone), facts, [failures], JsonValues.Pretty(found));
+            sections.Add(new TextSection("error", "Latest error", waitingError));
+        }
+        sections.Add(failures);
+        return new RecordDetail(id, id, RecordReader.Text(state, tone), facts, sections, JsonValues.Pretty(found));
     }
 
     private static bool Declared(JsonElement handler) => RecordReader.Bool(handler, "declared") ?? true;
@@ -154,8 +154,15 @@ internal static class HandlerListing
         {
             return (state, FailureTone(state));
         }
-        return ("declared", Tone.Plain);
+        return (RecordReader.Long(handler, "pending") ?? 0) > 0
+            ? ("behind", Tone.Attention)
+            : ("up to date", Tone.Good);
     }
+
+    private static string? WaitingError(JsonElement handler) =>
+        handler.TryGetProperty("waitingOn", out var waiting) && waiting.ValueKind == JsonValueKind.Object
+            ? JsonValues.String(waiting, "error")
+            : null;
 
     private static string? WaitingText(JsonElement handler)
     {
@@ -165,7 +172,7 @@ internal static class HandlerListing
         }
         var eventType = JsonValues.String(waiting, "eventType") ?? "event";
         var eventId = JsonValues.String(waiting, "event");
-        var error = JsonValues.String(waiting, "error");
+        var error = RecordReader.FirstLine(JsonValues.String(waiting, "error"));
         var attempts = RecordReader.Int(waiting, "attempts") ?? 0;
         var reason = JsonValues.String(waiting, "reason");
         var tried = reason is null ? $"failed {attempts} time(s)"
@@ -190,13 +197,12 @@ internal static class HandlerListing
                 var error = JsonValues.String(failure, "error");
                 rows.Add(new Record(null,
                 [
-                    RecordReader.Text(JsonValues.String(failure, "handler")),
                     RecordReader.Text(JsonValues.String(failure, "event")),
                     RecordReader.Text(JsonValues.String(failure, "eventType")),
                     RecordReader.Text(state, FailureTone(state)),
-                    RecordReader.Number(RecordReader.Int(failure, "attempts")),
-                    RecordReader.Text(JsonValues.String(failure, "reason")),
                     RecordReader.Text(error, error is { Length: > 0 } ? Tone.Bad : Tone.Plain),
+                    RecordReader.Count(RecordReader.Int(failure, "attempts")),
+                    RecordReader.Text(JsonValues.String(failure, "reason")),
                     RecordReader.Time(failure, "firstFailedAt"),
                     RecordReader.Time(failure, "lastFailedAt"),
                     RecordReader.Time(failure, "nextAttemptAt"),

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Aronia.DevTools.Core;
 
@@ -53,7 +54,7 @@ internal static class SchemaListing
                 RecordReader.Text(key),
                 RecordReader.Text(Label(type)),
                 RecordReader.Text(JsonValues.String(type, "kind")),
-                RecordReader.Number(fields),
+                RecordReader.Count(fields),
                 RecordReader.Text(JsonValues.String(type, "description")),
             ]));
         }
@@ -77,11 +78,13 @@ internal static class SchemaListing
         }
         catch (DevToolsException e)
         {
-            return new PlanRead(null, null, null, null, new ChangesSection("plan", "Pending plan", []) { Note = RecordReader.ProblemText(e) }, true);
+            return new PlanRead(null, null, null, null,
+                new ChangesSection("plan", "Pending plan", []) { Note = RecordReader.ProblemText(e), NoteTone = Tone.Bad }, true);
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException)
         {
-            return new PlanRead(null, null, null, null, new ChangesSection("plan", "Pending plan", []) { Note = e.Message }, true);
+            return new PlanRead(null, null, null, null,
+                new ChangesSection("plan", "Pending plan", []) { Note = e.Message, NoteTone = Tone.Bad }, true);
         }
     }
 
@@ -104,26 +107,38 @@ internal static class SchemaListing
                     continue;
                 }
                 var kind = JsonValues.String(step, "kind") ?? JsonValues.String(step, "action") ?? "";
+                var type = JsonValues.String(step, "type");
                 var what = StepTarget(step);
-                var title = what is { Length: > 0 } ? what : JsonValues.String(step, "description") ?? kind;
+                var title = what is { Length: > 0 } ? what : kind;
                 var destructive = JsonValues.Bool(step, "destructive");
                 var breaking = RecordReader.Bool(step, "breaking") ?? (RecordReader.Bool(step, "consumerSafe") == false);
                 var supported = RecordReader.Bool(step, "supported");
                 var notes = new List<Value>();
+                if (JsonValues.String(step, "description") is { Length: > 0 } description)
+                {
+                    notes.Add(RecordReader.Text(description, Tone.Plain));
+                }
+                if (RecordReader.Int(step, "affectedCount") is { } affected)
+                {
+                    notes.Add(RecordReader.Text($"{affected.ToString("N0", CultureInfo.InvariantCulture)} {(affected == 1 ? "entry" : "entries")} affected", Tone.Plain));
+                }
                 if (destructive)
                 {
-                    notes.Add(RecordReader.Text("destructive", Tone.Bad));
+                    notes.Add(RecordReader.Text("Destructive: it removes stored data or widens who can read it.", Tone.Bad));
                 }
                 if (breaking)
                 {
-                    notes.Add(RecordReader.Text("breaking", Tone.Attention));
+                    notes.Add(RecordReader.Text("Breaking for consumers: front ends built against the previous manifest may stop working.", Tone.Attention));
                 }
-                if (supported == false)
+                if (supported == false && !string.Equals(kind, "unsupported", StringComparison.OrdinalIgnoreCase))
                 {
-                    notes.Add(RecordReader.Text("unsupported", Tone.Bad));
+                    notes.Add(RecordReader.Text("Unsupported: it can't be applied automatically.", Tone.Bad));
                 }
-                var actionTone = destructive || supported == false ? Tone.Bad : breaking ? Tone.Attention : Tone.Plain;
-                changes.Add(new Change(title, RecordReader.Text(kind, actionTone), null, []) { Notes = notes });
+                var actionTone = destructive || supported == false || string.Equals(kind, "unsupported", StringComparison.OrdinalIgnoreCase)
+                    ? Tone.Bad
+                    : breaking ? Tone.Attention : Tone.Plain;
+                Target? target = type is { Length: > 0 } ? new RecordTarget("schema", type) : null;
+                changes.Add(new Change(title, RecordReader.Text(kind, actionTone), target, []) { Notes = notes });
             }
         }
         var section = new ChangesSection("plan", "Pending plan", changes)
@@ -174,19 +189,17 @@ internal static class SchemaListing
             : applied == false ? "not applied"
             : null;
         var tone = state is "up to date" or "applied" ? Tone.Good : state is null ? Tone.Plain : Tone.Attention;
-        var facts = new List<Fact>
-        {
-            new("Hash", RecordReader.Text(hash)),
-            new("Applied hash", RecordReader.Text(appliedHash)),
-            new("Applied revision", RecordReader.Number(plan.Revision
-                ?? RecordReader.Int(root, "revision") ?? RecordReader.Int(root, "appliedRevision"))),
-            new("Applied", RecordReader.YesNo(applied, applied == true ? Tone.Good : Tone.Attention)),
-            new("Matches code", RecordReader.YesNo(agree, agree == true ? Tone.Good : agree == false ? Tone.Attention : Tone.Plain)),
-            new("Up to date", RecordReader.YesNo(plan.UpToDate, plan.UpToDate == true ? Tone.Good : plan.UpToDate == false ? Tone.Attention : Tone.Plain)),
-            new("Plan hash", RecordReader.Text(plan.PlanHash)),
-            new("Plan approved", RecordReader.YesNo(plan.Approved, plan.Approved == true ? Tone.Good : Tone.Plain)),
-            new("Pending steps", RecordReader.Number(plan.Failed ? null : plan.Section.Changes.Count)),
-        };
+        var facts = new List<Fact>();
+        RecordReader.AddFact(facts, "Hash", RecordReader.Text(hash));
+        RecordReader.AddFact(facts, "Applied hash", RecordReader.Text(appliedHash));
+        RecordReader.AddFact(facts, "Applied revision", RecordReader.Number(plan.Revision
+            ?? RecordReader.Int(root, "revision") ?? RecordReader.Int(root, "appliedRevision")));
+        RecordReader.AddFact(facts, "Applied", RecordReader.YesNo(applied, applied == true ? Tone.Good : Tone.Attention));
+        RecordReader.AddFact(facts, "Matches code", RecordReader.YesNo(agree, agree == true ? Tone.Good : agree == false ? Tone.Attention : Tone.Plain));
+        RecordReader.AddFact(facts, "Up to date", RecordReader.YesNo(plan.UpToDate, plan.UpToDate == true ? Tone.Good : plan.UpToDate == false ? Tone.Attention : Tone.Plain));
+        RecordReader.AddFact(facts, "Plan hash", RecordReader.Text(plan.PlanHash));
+        RecordReader.AddFact(facts, "Plan approved", RecordReader.YesNo(plan.Approved, plan.Approved == true ? Tone.Good : Tone.Plain));
+        RecordReader.AddFact(facts, "Pending steps", plan.Failed ? null : RecordReader.Count(plan.Section.Changes.Count));
         var retired = Retired(root);
         if (retired.Count > 0)
         {
@@ -247,25 +260,20 @@ internal static class SchemaListing
             }
         }
         var fieldCount = rows.Count;
-        var facts = new List<Fact>
-        {
-            new("Key", RecordReader.Text(JsonValues.String(found, "key") ?? id)),
-            new("Label", RecordReader.Text(Label(found))),
-            new("Kind", RecordReader.Text(JsonValues.String(found, "kind"))),
-            new("Title field", RecordReader.Text(JsonValues.String(found, "titleField"))),
-            new("Fields", RecordReader.Number(fieldCount)),
-        };
-        if (JsonValues.String(found, "description") is { Length: > 0 } description)
-        {
-            facts.Add(new Fact("Description", RecordReader.Text(description)));
-        }
+        var facts = new List<Fact>();
+        RecordReader.AddFact(facts, "Key", RecordReader.Text(JsonValues.String(found, "key") ?? id));
+        RecordReader.AddFact(facts, "Label", RecordReader.Text(Label(found)));
+        RecordReader.AddFact(facts, "Kind", RecordReader.Text(JsonValues.String(found, "kind")));
+        RecordReader.AddFact(facts, "Title field", RecordReader.Text(JsonValues.String(found, "titleField")));
+        RecordReader.AddFact(facts, "Fields", RecordReader.Count(fieldCount));
+        RecordReader.AddFact(facts, "Description", RecordReader.Text(JsonValues.String(found, "description")));
         if (RecordReader.Bool(found, "localized") is { } localizedType)
         {
-            facts.Add(new Fact("Localized", RecordReader.YesNo(localizedType)));
+            RecordReader.AddFact(facts, "Localized", RecordReader.YesNo(localizedType));
         }
         if (RecordReader.Bool(found, "retired") is { } retired)
         {
-            facts.Add(new Fact("Retired", RecordReader.YesNo(retired, retired ? Tone.Attention : Tone.Plain)));
+            RecordReader.AddFact(facts, "Retired", RecordReader.YesNo(retired, retired ? Tone.Attention : Tone.Plain));
         }
         var section = new RecordsSection("fields", "Fields", FieldColumns, rows)
         {
