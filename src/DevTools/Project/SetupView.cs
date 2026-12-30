@@ -114,7 +114,7 @@ public sealed class SetupView : UserPanel
             FindingTone.Ok => (Ui.Sign(Tone.Good, 16)!, "In order"), _ => (Ui.Icon(Ui.Info, Ui.Ink3, 16), "Note"),
         };
         sign.VerticalAlignment = VerticalAlignment.Top;
-        var about = f.Environment is null || f.Environment == checkedOne.Name ? f.Check : $"{f.Check}, {f.Environment}";
+        var about = f.Environment is null || f.Environment == checkedOne.Name || Uri.TryCreate(f.Environment, UriKind.Absolute, out var url) && url == checkedOne.Url ? f.Check : $"{f.Check}, {f.Environment}";
         var words = Ui.Down(3, Ui.Selectable(f.Message, 13.5), Ui.Text($"{word}, {about}", 12, Ui.Ink3));
         if (f.Fix is { Length: > 0 } fix)
         {

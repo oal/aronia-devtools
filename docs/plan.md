@@ -42,7 +42,7 @@ allow 1,200 a minute. The rows on screen are read first, and part of the limit i
    `schema apply`, and `users`, `roles`, `token`, `clients` and `connections` without places of their own.
 4. **The project on this machine,** in two parts.
    First: open its folder, start and stop it with its log, check its setup, and pull content from another environment. `dev` seeds an empty database by itself.
-   CLI: `dev`, `doctor`, `sync pull`.
+   *Built.* CLI: `dev`, `doctor`, `sync pull`.
    Then: seed or reset it, apply a plan, and write entries back into the seed. CLI: `seed`, `reset`, `apply`, `export`.
 5. **Editing content** in a changeset that the window always names. First plain fields in the drawer, with Markdown and JSON as text, then new entries and files,
    then one field for up to 500 selected entries, as one plan so that all or none are written.

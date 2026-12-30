@@ -230,7 +230,7 @@ public sealed class MainWindow : Window, IProjectFrame
             // Another environment may have been chosen while the browser was open.
             var restore = _restore?.Environment == environment.Url ? _restore : null;
             _restore = null;
-            if (Place == _project) { Show(_project); }
+            if (Place == _project) { Show(_project); Say($"{environment.Name} is open"); }
             else if (restore is null)
             {
                 Show(_last == OperationsKey ? Operations : workspace.Listings.FirstOrDefault(l => l.Key == _last) is { } last ? List(last) : _content);

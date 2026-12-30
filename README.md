@@ -89,9 +89,22 @@ means that it isn't read yet, and `null` that it has no value.
 
 The app doesn't ask the host for news by itself. F5 reads what has changed.
 
+## The project on this machine
+
+"Project" in the top bar, or Alt+P, works without an environment too. Open a folder that has an `aronia.json` with Ctrl+Shift+O, or drop it on the window.
+Opening it only reads it. "Start" runs the project's own `aronia dev`, and the app asks once for each folder before it runs any of its code.
+
+The log keeps the latest lines, up to a fixed amount of memory. Ctrl+F finds in it, and F8 goes to the first error. When a build fails, the error stays at the top until
+the file is fixed and saved. "Check the setup" runs `aronia doctor` and shows what it found, with the commands that fix it to copy.
+
+Closing the window stops the project first. With an older CLI, a project goes on running if the app crashes, and the page says so. On Windows, `aronia dev` needs a CLI
+with `--stop-on-stdin-end`.
+
+"Pull content from another environment" (Ctrl+P) copies published content from a source that the open host knows, after a review. It takes several steps, and says how far it is.
+
 ## Settings
 
-The window's size, the theme, the columns and recent queries are kept in `settings.json`, in the folder `aronia-devtools` under the platform's
+The window's size, the theme, the columns, recent queries, the latest projects and the folders whose code may run are kept in `settings.json`, in the folder `aronia-devtools` under the platform's
 configuration folder. The demo has a `demo.json` of its own. A missing or broken file gives the usual settings.
 
 | Argument | |
@@ -107,7 +120,7 @@ configuration folder. The demo has a `demo.json` of its own. A missing or broken
 
 - `src/DevTools.Core` has the contract between the app and a host, the queries and the facets.
 - `src/DevTools.Host` signs in, reads from a host and sends what a person agreed to.
-- `src/DevTools` is the app. `Frame` has the window, the environments, the commands and the overlays. `Content`, `Records` and `Operations` are the places in it, and `Demo` the made-up content.
+- `src/DevTools` is the app. `Frame` has the window, the environments, the commands and the overlays. `Content`, `Records`, `Operations` and `Project` are the places in it, and `Demo` the made-up content.
 - `tests/DevTools.Ui.Tests` drives the real window without a screen, and takes pictures of it.
 
 A new place implements `IPlace` and gives its commands. The shortcuts overlay and the command palette are drawn from those.
