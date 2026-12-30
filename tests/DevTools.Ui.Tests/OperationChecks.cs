@@ -681,6 +681,21 @@ public class OperationChecks
     private static void AskToPull(Bed bed) => bed.Window.Run("Pull content from another environment");
 
     [Fact]
+    public Task A_pull_is_offered_in_every_place() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        foreach (var go in (Func<Task>[])[() => Task.CompletedTask, () => bed.Open("Jobs"), () => bed.Press(PhysicalKey.P, Bed.Alt)])
+        {
+            await go();
+            var from = bed.Window.Place;
+            AskToPull(bed);
+            await bed.Until(() => bed.Window.Place == bed.Ops && bed.Ops.Work?.Operation.Name == Pull, "the form");
+            await bed.Click(bed.Button("Back to the place before"));
+            Assert.Same(from, bed.Window.Place);
+        }
+    });
+
+    [Fact]
     public Task The_only_source_is_filled_in_and_nothing_is_checked() => TestApp.Run(async bed =>
     {
         await bed.Operations();
