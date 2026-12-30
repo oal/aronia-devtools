@@ -652,15 +652,19 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             {
                 Same(i);
             }
+            var known = places.Select(p => Path.GetDirectoryName(p)!).Distinct().SelectMany(PlanCopy.Backups).ToHashSet(StringComparer.Ordinal);
             moving = true;
             batch.Commit(ct, i =>
             {
+                // What was moved away is looked at, and not what stood there a moment before. So nothing that was saved meanwhile is lost.
+                var old = PlanCopy.Backups(Path.GetDirectoryName(places[i])!).FirstOrDefault(known.Add);
+                if (files[i].Before is { } before ? old is null || !PlanCopy.Holds(old, before) : old is not null)
+                {
+                    changed = files[i].Name;
+                    throw new ChangedFile();
+                }
                 moved = i + 1;
                 Moved?.Invoke(i);
-                if (moved < files.Count)
-                {
-                    Same(moved);
-                }
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or OperationCanceledException or DevToolsException or ChangedFile)

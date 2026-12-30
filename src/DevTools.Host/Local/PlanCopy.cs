@@ -244,14 +244,23 @@ internal sealed class PlanCopy
             {
                 return false;
             }
-            using var stream = Open(original.RealPath);
-            return Copy(stream, null, original.Size, CancellationToken.None) == original.Hash;
+            return Holds(original.RealPath, original);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or DevToolsException)
         {
             return false;
         }
     }
+
+    /// <summary>Whether a file has the content that an original had.</summary>
+    public static bool Holds(string path, Original original)
+    {
+        using var stream = Open(path);
+        return Copy(stream, null, original.Size, CancellationToken.None) == original.Hash;
+    }
+
+    /// <summary>The old files that <see cref="Aronia.Cli.Plans.FileBatch"/> has moved away in a folder, until it is done.</summary>
+    public static IEnumerable<string> Backups(string folder) => Directory.Exists(folder) ? Directory.EnumerateFiles(folder, ".aronia-*.backup") : [];
 
     /// <summary>Where a file of the copy belongs in the project, with links followed. Throws when that is outside the plan's folder.</summary>
     public string PlaceOf(string name)
