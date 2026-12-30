@@ -23,9 +23,51 @@ internal static class RedirectListing
         new("movedAt", ColumnKind.Date),
     ];
 
+    private static readonly IReadOnlyList<RecordColumn> SiteColumns = [new("site", ColumnKind.Text), .. Columns];
+
+    /// <summary>
+    /// The host answers for one site at a time, and refuses to choose when it serves several. Then the sites follow
+    /// each other, each row says whose it is, and <c>Next</c> is the site and the host's cursor in it.
+    /// </summary>
     public static async Task<RecordList> ListAsync(Workspace workspace, string? after, CancellationToken ct)
     {
-        var path = RecordReader.PageUrl("api/authoring/v1/redirects?limit=" + RecordReader.PageSize, "cursor", after);
+        var sites = workspace.SiteIds;
+        if (sites.Count < 2)
+        {
+            return await PageAsync(workspace, null, after, ct).ConfigureAwait(false);
+        }
+        var cut = after?.IndexOf(' ', StringComparison.Ordinal) ?? -1;
+        var index = cut < 0 ? 0 : sites.IndexOf(after![..cut]);
+        if (index < 0)
+        {
+            throw new DevToolsException(Failure.NotFound, "The site this page belongs to is gone.", "Refresh the list.");
+        }
+        var cursor = cut < 0 ? null : after![(cut + 1)..];
+        while (true)
+        {
+            var page = await PageAsync(workspace, sites[index], cursor, ct).ConfigureAwait(false);
+            if (page.Next is { } next)
+            {
+                return page with { Next = sites[index] + " " + next };
+            }
+            index++;
+            if (index == sites.Count)
+            {
+                return page;
+            }
+            // A site without redirects isn't a page of its own.
+            if (page.Records.Count > 0)
+            {
+                return page with { Next = sites[index] + " " };
+            }
+            cursor = null;
+        }
+    }
+
+    private static async Task<RecordList> PageAsync(Workspace workspace, string? site, string? cursor, CancellationToken ct)
+    {
+        var path = "api/authoring/v1/redirects?limit=" + RecordReader.PageSize;
+        path = RecordReader.PageUrl(RecordReader.PageUrl(path, "site", site), "cursor", cursor);
         using var doc = await RecordReader.GetAsync(workspace, path, ct).ConfigureAwait(false);
         var root = doc.RootElement;
         var changeset = JsonValues.String(root, "changeset");
@@ -54,8 +96,10 @@ internal static class RedirectListing
                 var entryStatus = item.TryGetProperty("entry", out var entry) && entry.ValueKind == JsonValueKind.Object
                     ? JsonValues.String(entry, "status")
                     : origin == "moved" ? "moved" : null;
+                Value[] owner = site is null ? [] : [RecordReader.Text(workspace.SiteName(site))];
                 records.Add(new Record(null,
                 [
+                    .. owner,
                     RecordReader.Text(JsonValues.String(item, "from")),
                     RecordReader.Text(toText, !hasTo ? Tone.Quiet : Tone.Plain, target),
                     RecordReader.Text(toUrl),
@@ -71,7 +115,7 @@ internal static class RedirectListing
                 ]));
             }
         }
-        return new RecordList(Columns, records, JsonValues.String(root, "next"));
+        return new RecordList(site is null ? Columns : SiteColumns, records, JsonValues.String(root, "next"));
     }
 
     public static Tone EntryTone(string? status) => status switch

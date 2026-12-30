@@ -1005,6 +1005,46 @@ public class ListingTests
     }
 
     [Fact(Timeout = 20000)]
+    public async Task RedirectsOfSeveralSitesFollowEachOther()
+    {
+        var handler = PlaceSample.Host(request =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath == "/api/authoring/v1/sites")
+            {
+                return Reply.Json("""{"items":[{"id":"main","label":"Example","locales":["en"]},{"id":"empty","locales":["en"]},{"id":"docs","label":"Docs","locales":["en"]}]}""");
+            }
+            if (uri.AbsolutePath != "/api/authoring/v1/redirects")
+            {
+                return null;
+            }
+            return Reply.Json((UrlQuery.Value(uri, "site"), UrlQuery.Value(uri, "cursor")) switch
+            {
+                ("main", null) => """{"items":[{"from":"/a","origin":"manual"}],"next":"more of main"}""",
+                ("main", "more of main") => """{"items":[{"from":"/b","origin":"manual"}]}""",
+                ("empty", null) => """{"items":[]}""",
+                ("docs", null) => """{"items":[{"from":"/c","origin":"manual"}]}""",
+                var other => throw new InvalidOperationException(other.ToString()),
+            });
+        });
+        using var workspace = await Sample.OpenWorkspaceAsync(handler);
+
+        var rows = new List<string>();
+        string? next = null;
+        do
+        {
+            var page = await workspace.ListAsync("redirects", next, CancellationToken.None);
+            Assert.Equal("site", page.Columns[0].Key);
+            Assert.All(page.Records, r => Assert.Equal(page.Columns.Count, r.Cells.Count));
+            rows.AddRange(page.Records.Select((_, i) => PlaceSample.Cell(page, i, "site").Text + PlaceSample.Cell(page, i, "from").Text));
+            next = page.Next;
+        }
+        while (next is not null);
+
+        Assert.Equal(["Example/a", "Example/b", "Docs/c"], rows);
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task MissingOptionalPropertiesAndUnknownStatesAreNotErrors()
     {
         var handler = PlaceSample.Host(request =>
