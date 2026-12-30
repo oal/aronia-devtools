@@ -42,6 +42,28 @@ internal sealed class DetailQueue(Func<int[]> preferred)
     private readonly Queue<int> _queue = new();
     private TaskCompletionSource? _signal;
     private bool _accepting = true;
+    private bool _held;
+
+    /// <summary>
+    /// Gives out no row until <see cref="Release"/> or <see cref="Complete"/>, not even one on screen: the listing is
+    /// bringing the fields itself.
+    /// </summary>
+    public void Hold()
+    {
+        lock (_lock)
+        {
+            _held = true;
+        }
+    }
+
+    public void Release()
+    {
+        lock (_lock)
+        {
+            _held = false;
+            WakeLocked();
+        }
+    }
 
     public void Add(int row)
     {
@@ -57,6 +79,7 @@ internal sealed class DetailQueue(Func<int[]> preferred)
         lock (_lock)
         {
             _accepting = false;
+            _held = false;
             WakeLocked();
         }
     }
@@ -84,7 +107,7 @@ internal sealed class DetailQueue(Func<int[]> preferred)
             Task? wait = null;
             lock (_lock)
             {
-                next = TakeLocked(state);
+                next = _held ? -1 : TakeLocked(state);
                 if (next < 0)
                 {
                     if (_queue.Count == 0 && !_accepting)
@@ -446,6 +469,7 @@ internal sealed class EntryTable : ITable, IDisposable
                     // The first request is plain so the rows show as fast as before. The selected pages
                     // that follow bring the fields, starting over because a page with fields may hold
                     // fewer entries than a plain one.
+                    initial.Queue.Hold();
                     var added = hasItems ? AddPreviewPage(items) : 0;
                     _firstPage.TrySetResult();
                     if (added > 0)
@@ -685,6 +709,7 @@ internal sealed class EntryTable : ITable, IDisposable
                 queue.Add(row);
             }
         }
+        queue.Release();
     }
 
     private int[] PreferredSnapshot() => Volatile.Read(ref _preferred);

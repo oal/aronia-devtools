@@ -200,12 +200,17 @@ public class SelectTests
         Assert.Equal(2, table.Count);
         Assert.Equal("Title 0", table.Title(0));
         Assert.Equal(Cell.Pending, Column(table, "heading").State(0));
+        // The window asks for the rows it shows as soon as they are there. Their fields are on the way, so nothing reads them one by one.
+        table.Prefer([0, 1]);
+        await Task.Delay(100);
+        Assert.Equal(0, EntryRequests(handler));
         var first = handler.Requests.First(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal));
         Assert.Null(UrlQuery.Value(new Uri(Sample.Base + first.PathAndQuery.TrimStart('/')), "select"));
 
         gate.SetResult();
         await Sample.WaitCompleteAsync(table, 10000);
         Assert.Equal(2, table.Loading.Detailed);
+        Assert.Equal(0, EntryRequests(handler));
         Assert.Equal("Heading 0", Column(table, "heading").Text(0));
         Assert.Equal("Heading 1", Column(table, "heading").Text(1));
     }
