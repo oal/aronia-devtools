@@ -55,6 +55,16 @@ public class DemoProjectChecks
     [InlineData(DemoProjects.SlowStopFolder)]
     [InlineData(DemoProjects.ContainerLeftFolder)]
     [InlineData(DemoProjects.OldDevFolder)]
+    [InlineData(DemoProjects.PlanLargeFolder)]
+    [InlineData(DemoProjects.PlanSameFolder)]
+    [InlineData(DemoProjects.PlanDeletesFolder)]
+    [InlineData(DemoProjects.SeedBrokenFolder)]
+    [InlineData(DemoProjects.SeedMissingFolder)]
+    [InlineData(DemoProjects.SeedDiffersFolder)]
+    [InlineData(DemoProjects.ResetHalfFolder)]
+    [InlineData(DemoProjects.ResetLostFolder)]
+    [InlineData(DemoProjects.ResetAdminFolder)]
+    [InlineData(DemoProjects.FilesChangedFolder)]
     public async Task EveryDemoFolderOpens(string folderName)
     {
         var project = await new DemoProjects(new NoPace()).OpenAsync(Folder(folderName), CancellationToken.None);
@@ -297,6 +307,65 @@ public class DemoProjectChecks
         }
         Assert.Contains(report.Findings, f => f.Fix == "dotnet build Example.Model");
         Assert.Contains(report.Findings, f => f.Fix == "Start the project, then check the setup again.");
+    }
+
+    private static async Task<(DemoProjects Projects, Project Project, IWorkspace Workspace)> OpenedAsync(string folder)
+    {
+        var projects = new DemoProjects(new NoPace());
+        var workspace = await new DemoEnvironments(new NoPace(), 100).OpenAsync(new("local", DemoEnvironments.Local, null, true), CancellationToken.None);
+        return (projects, await projects.OpenAsync(Folder(folder), CancellationToken.None), workspace);
+    }
+
+    [Fact]
+    public async Task TheWorkWithTheContentNeedsTheProjectsOwnEnvironment()
+    {
+        var (projects, project, workspace) = await OpenedAsync(DemoProjects.ExampleFolder);
+        var staging = await new DemoEnvironments(new NoPace(), 100).OpenAsync(new("staging", DemoEnvironments.Staging, null, true), CancellationToken.None);
+        foreach (var work in Enum.GetValues<ProjectWork>())
+        {
+            Assert.Null(projects.WhyNot(project, workspace, work));
+            Assert.NotNull(projects.WhyNot(project, null, work));
+            Assert.NotNull(projects.WhyNot(project, staging, work));
+            Assert.Equal(work != ProjectWork.ApplyPlan, projects.WhyNot(project with { Seed = null }, workspace, work) is not null);
+        }
+    }
+
+    [Fact]
+    public async Task AStepOfAPlanSaysOnlyWhatTheHostSays()
+    {
+        var (projects, project, workspace) = await OpenedAsync(DemoProjects.PlanDeletesFolder);
+        var review = await projects.CheckAsync(project, workspace, ProjectWork.ApplyPlan, project.Seed, CancellationToken.None);
+
+        var steps = Assert.IsType<RecordsSection>(Assert.Single(review.Preview.Sections));
+        Assert.Equal(["index", "action", "entry", "outcome"], steps.Columns.Select(c => c.Key));
+        Assert.Equal(ProjectWork.ApplyPlan, review.Work);
+        Assert.Equal(Consent.Click, review.Consent);
+    }
+
+    [Fact]
+    public async Task AReviewThatWasLeftRunsNoMore()
+    {
+        var (projects, project, workspace) = await OpenedAsync(DemoProjects.ResetLostFolder);
+        var review = await projects.CheckAsync(project, workspace, ProjectWork.Reset, null, CancellationToken.None);
+        Assert.Equal(1, projects.Open);
+        Assert.IsType<Outcome.Unknown>(await projects.RunAsync(review, CancellationToken.None));
+        projects.Leave(review);
+        projects.Leave(review);
+        Assert.Equal(0, projects.Open);
+        Assert.IsType<Outcome.Refused>(await projects.RunAsync(review, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ASeedOfAHundredThousandLinesHasTenThousandChanges()
+    {
+        var (projects, project, workspace) = await OpenedAsync(DemoProjects.SeedDiffersFolder);
+        var review = await projects.CheckAsync(project, workspace, ProjectWork.WriteSeed, null, CancellationToken.None);
+
+        var lines = Assert.IsType<LinesSection>(Assert.Single(review.Preview.Sections)).Lines;
+        Assert.Equal(10_000, lines.Count(l => l.Added));
+        Assert.Equal(10_000, lines.Count(l => !l.Added));
+        Assert.InRange(lines[^1].Number, 99_000, 100_000);
+        Assert.Equal(1, review.Files);
     }
 
     [Fact]

@@ -72,26 +72,34 @@ public sealed class OutcomeView : UserPanel
     /// <summary>What to add when an earlier sending of the same call had no answer. A refusal now says nothing of that one.</summary>
     private const string Doubt = "An earlier sending of this call had no answer, and may still have been carried out. Look at the content before you run it again.";
 
+    private const string Gone = "The content was deleted, and the seed wasn't applied";
+    /// <summary>A project's work has no input to go back to.</summary>
+    private static string Back_(ProjectWork? work, string input) => work is null ? input : "Back";
+
     // One for each outcome.
 
-    public static OutcomeView Done(IWorkHelp help, Review review, Outcome.Done done, DateTimeOffset at, Action edit, Action<Guid>? follow, Action<string> copy, Action<Uri> browse)
+    public static OutcomeView Done(IWorkHelp help, Review review, Outcome.Done done, DateTimeOffset at, Action edit, Action<Guid>? follow, Action<string> copy, Action<Uri> browse, string? title = null, Action? seed = null)
     {
         var name = review.Operation.Name;
-        var where = $"{name} in {review.Environment.Name}, at {at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)}.";
-        var secret = SecretOf(done);
+        var where = $"{title ?? ReviewView.NameOf(review)} {(review.Work == ProjectWork.WriteSeed ? "from" : "in")} {review.Environment.Name}, at {at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)}.";
+        var secret = review.Work is null ? SecretOf(done) : null;
         OutcomeView? view = null;
         view = done switch
         {
+            // This comes before everything else there is to say of it.
+            { SeedNotApplied: true } => new OutcomeView(help, Tone.Bad, Gone, [where, done.Answer.State?.Text], done.Answer with { State = null }, known: name),
             // A pull tells in its state why the content isn't published.
             { Answer.State.Text: { } left } when SyncPull.Is(review.Operation) => new OutcomeView(help, Tone.Attention, "The pull isn't finished", [where, left], done.Answer with { State = null }, known: name),
             { Repeated: true } => new OutcomeView(help, Tone.Good, "It was already done", [where, "The host had carried out this call when it was asked again, and did nothing twice.", MakesSecret(review) ? "A secret that the call made is only shown the first time, so it isn't here. If you don't have it, make a new one." : null], done.Answer, known: name),
+            _ when review.Work == ProjectWork.WriteSeed => new OutcomeView(help, Tone.Good, $"{review.Files:N0} {(review.Files == 1 ? "file was" : "files were")} written", [where, review.WritesTo, done.Answer.State?.Text], done.Answer with { State = null }, known: name),
             { Run: not null } => new OutcomeView(help, Tone.Good, "The host has started it", [where, "It goes on by itself on the host, and isn't finished yet. This page doesn't follow it."], done.Answer, known: name),
             _ => new OutcomeView(help, Tone.Good, "Done", [where], done.Answer, secret is null ? null : Once(secret, text => { copy(text); view!._copied = true; view.Refused(null); }), known: name) { Secret = secret },
         };
         return view.With(
+            done.SeedNotApplied && seed is not null ? Ui.Button("Apply the seed", seed, true) : null,
             done.Run is { } run && follow is not null ? Ui.Button("See how it goes", () => follow(run), true) : null,
             done.Answer.Actions.OfType<PageAction>().FirstOrDefault() is { } page ? Ui.Button(page.Label, () => browse(page.Page), true) : null,
-            Ui.Button("Back to the input", () => { if (view.Leaves()) { edit(); } }));
+            Ui.Button(Back_(review.Work, "Back to the input"), () => { if (view.Leaves()) { edit(); } }));
     }
 
     private bool _copied, _warned;
@@ -108,29 +116,42 @@ public sealed class OutcomeView : UserPanel
     private void Refused(string? why) => (_why.Text, _why.IsVisible) = (why, why is not null);
 
     /// <param name="moved">Whether earlier steps of a pull were done, so that something was changed.</param>
-    public static OutcomeView Refused(IWorkHelp help, Review review, DevToolsException problem, bool doubt, bool moved, Action edit, Action signIn) =>
-        new OutcomeView(help, Tone.Bad, moved ? "The pull stopped before the end" : doubt ? "The host refused it this time" : "The host refused, and nothing was changed", [problem.Message, Listed(problem.Errors), Hint(problem), doubt && !moved ? Doubt : null], null)
-            .With(problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, true) : null, Ui.Button("Change the input", edit, !problem.NeedsAdmin));
+    /// <param name="emptied">Whether a reset had deleted the content before it was refused.</param>
+    public static OutcomeView Refused(IWorkHelp help, Review review, DevToolsException problem, bool doubt, bool moved, Action edit, Action signIn, bool emptied = false, Action? seed = null) =>
+        new OutcomeView(help, Tone.Bad, emptied ? Gone : review.Work is not null ? doubt ? "It was refused this time" : "Nothing was changed" : moved ? "The pull stopped before the end" : doubt ? "The host refused it this time" : "The host refused, and nothing was changed", [problem.Message, Listed(problem.Errors), Hint(problem), doubt && !moved && !emptied ? Doubt : null], null)
+            .With(emptied && seed is not null ? Ui.Button("Apply the seed", seed, true) : null, problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, !emptied) : null, Ui.Button(Back_(review.Work, "Change the input"), edit, !problem.NeedsAdmin && !emptied));
 
-    /// <param name="moved">As for <see cref="Refused(IWorkHelp, Review, DevToolsException, bool, bool, Action, Action)"/>.</param>
-    public static OutcomeView Stale(IWorkHelp help, string message, bool doubt, bool moved, Action edit, Action again)
+    /// <param name="moved">As for <see cref="Refused(IWorkHelp, Review, DevToolsException, bool, bool, Action, Action, bool, Action)"/>.</param>
+    public static OutcomeView Stale(IWorkHelp help, string message, bool doubt, bool moved, Action edit, Action again, ProjectWork? work = null)
     {
-        var view = new OutcomeView(help, Tone.Attention, moved ? "The pull isn't finished" : doubt ? "The review no longer holds" : "The review no longer holds, and nothing was changed", [message, "The input is kept.", doubt && !moved ? Doubt : null], null);
-        return view.With(view.Sure("Check again", true, false, again), Ui.Button("Change the input", edit));
+        var view = new OutcomeView(help, Tone.Attention, moved ? "The pull isn't finished" : doubt ? "The review no longer holds" : "The review no longer holds, and nothing was changed", [message, work is null ? "The input is kept." : null, doubt && !moved ? Doubt : null], null);
+        return view.With(view.Sure("Check again", true, false, again), Ui.Button(Back_(work, "Change the input"), edit));
     }
 
-    public static OutcomeView Unknown(IWorkHelp help, Review review, Outcome.Unknown unknown, Action edit, Action again)
+    /// <param name="again">Null when the review was left, so that the same call can't be sent again.</param>
+    public static OutcomeView Unknown(IWorkHelp help, Review review, Outcome.Unknown unknown, Action edit, Action? again, string? title = null)
     {
         var place = Danger.Of(review.EnvironmentKind, review.Environment);
         var view = new OutcomeView(help, Tone.Attention, "It may have been carried out",
-            [$"{review.Operation.Name} in {review.Environment.Name}: {unknown.Message}", unknown.Hint ?? "Asking again sends the same call with the same key, so the host does nothing twice."], null);
-        return view.With(view.Sure($"Ask again in {review.Environment.Name}", review.Consent == Consent.Enter, place.Production, again), Ui.Button("Back to the input", edit));
+            [$"{title ?? ReviewView.NameOf(review)} in {review.Environment.Name}: {unknown.Message}", unknown.Hint ?? (again is null ? "Look at the content before you do it again." : "Asking again sends the same call with the same key, so the host does nothing twice.")], null);
+        return view.With(again is null ? null : view.Sure($"Ask again in {review.Environment.Name}", review.Consent == Consent.Enter, place.Production, again), Ui.Button(Back_(review.Work, "Back to the input"), edit));
     }
 
     /// <summary>A check whose answer didn't say that it was one.</summary>
-    public static OutcomeView MayHaveRun(IWorkHelp help, OperationCall call, string environment, DevToolsException problem, Action edit) =>
+    public static OutcomeView MayHaveRun(IWorkHelp help, OperationCall call, string environment, DevToolsException problem, Action edit, ProjectWork? work = null) =>
         new OutcomeView(help, Tone.Bad, "The check may itself have been carried out", [$"{call.Operation} in {environment}: {problem.Message}", Hint(problem) is { Length: > 0 } hint ? hint : "Look at the content before you do anything more."], null)
-            .With(Ui.Button("Back to the input", edit));
+            .With(Ui.Button(Back_(work, "Back to the input"), edit));
+
+    /// <summary>A project's work that couldn't be checked, so there is nothing to agree to. What is wrong in a plan stands below, each with its place in it.</summary>
+    public static OutcomeView NotChecked(IWorkHelp help, string heading, DevToolsException problem, Action back, Action? again, Action signIn)
+    {
+        // One error may be the message itself.
+        var errors = problem.Errors.Where(e => e.Pointer.Length > 0 || e.Message != problem.Message).ToList();
+        var answer = errors.Count == 0 ? null : new RecordDetail("", heading, null, [],
+            [new RecordsSection("errors", "What is wrong", [new("where", ColumnKind.Text), new("what", ColumnKind.Text)], [.. errors.Select(e => new Record(null, [new(e.Pointer.Length == 0 ? "the whole plan" : e.Pointer), new(e.Message)]))])], "");
+        return new OutcomeView(help, Tone.Attention, heading, [problem.Message, Hint(problem), "Nothing was changed."], answer)
+            .With(problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, true) : again is null ? null : Ui.Button("Check again", again, true), Ui.Button("Back", back, !problem.NeedsAdmin && again is null));
+    }
 
     public static OutcomeView Read(IWorkHelp help, Operation operation, RecordDetail answer, Action edit, Action again, Action? next)
     {

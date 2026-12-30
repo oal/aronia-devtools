@@ -7,6 +7,7 @@ using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.TextFormatting;
 using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools;
@@ -125,7 +126,7 @@ public sealed class RecordPane : UserPanel
         Code();
     }
 
-    private static int Rows(RecordDetail d) => d.Facts.Count + d.Sections.Sum(s => s switch { RecordsSection r => r.Records.Count, ChangesSection c => c.Changes.Sum(x => 1 + x.Fields.Count), TextSection t => t.Text.Length / 100, _ => 1 });
+    private static int Rows(RecordDetail d) => d.Facts.Count + d.Sections.Sum(s => s switch { RecordsSection r => r.Records.Count, ChangesSection c => c.Changes.Sum(x => 1 + x.Fields.Count), TextSection t => t.Text.Length / 100, LinesSection l => l.Lines.Count, _ => 1 });
 
     public void Stop() => _asked.Cancel();
 
@@ -177,7 +178,7 @@ public sealed class RecordPane : UserPanel
         var before = blocks.Count;
         var (first, rest) = Weighed ? (detail.Facts.Where(f => Needs(f.Value.Tone)).ToList(), detail.Facts.Where(f => !Needs(f.Value.Tone)).ToList()) : ([.. detail.Facts], []);
         blocks.AddRange(Facts(first));
-        foreach (var section in detail.Sections.Where(s => Weighed && Weighs(s)).OrderBy(s => s is ChangesSection)) { blocks.AddRange(Part(detail, section)); }
+        foreach (var section in detail.Sections.Where(s => Weighed && Weighs(s)).OrderBy(s => s is ChangesSection or LinesSection)) { blocks.AddRange(Part(detail, section)); }
         blocks.AddRange(Facts(rest));
         foreach (var section in Weighed ? detail.Sections.Where(s => !Weighs(s)) : detail.Sections) { blocks.AddRange(Part(detail, section)); }
         if (blocks.Count == before) { blocks.Add(Words("The host says nothing more of this.", Ui.Ink3)); }
@@ -186,7 +187,7 @@ public sealed class RecordPane : UserPanel
     }
 
     /// <summary>Warnings and changes. A list whose rows ask for attention is a warning, whatever it is called.</summary>
-    private static bool Weighs(Section s) => s is ChangesSection || Loud(s);
+    private static bool Weighs(Section s) => s is ChangesSection or LinesSection || Loud(s);
 
     /// <summary>Whether a section says something to notice before anything else.</summary>
     public static bool Loud(Section s) => Needs(s.NoteTone) || s switch
@@ -281,7 +282,7 @@ public sealed class RecordPane : UserPanel
     private Control Title(Reading reading, double width)
     {
         var (count, total, more) = (reading.Count, reading.First.Total, reading.Next is not null);
-        var said = reading.First is TextSection ? more ? "there is more" : "" : count == 0 && !more ? "" : total > count ? $"{count:N0} of {total:N0}" : more ? $"{count:N0}, there are more" : $"{count:N0}";
+        var said = reading.First is LinesSection lines ? Counted(lines) : reading.First is TextSection ? more ? "there is more" : "" : count == 0 && !more ? "" : total > count ? $"{count:N0} of {total:N0}" : more ? $"{count:N0}, there are more" : $"{count:N0}";
         var line = Ui.Cells("Auto,Auto,*,Auto", "Auto", Ui.Text(reading.First.Title, 13, weight: FontWeight.SemiBold).At(), Ui.Text(said, 12, Ui.Ink3, mono: true).Margin(8).At(1));
         if (reading.Noted > 0)
         {
@@ -291,7 +292,14 @@ public sealed class RecordPane : UserPanel
         }
         if (reading.Count > 0 && reading.Columns?.LeftOut(width - 2 * Side) is > 0 and var more_) { line.Children.Add(Ui.Text($"{more_} more {(more_ == 1 ? "column" : "columns")} in an opened row", 12, Ui.Ink3).At(3)); }
         if (reading.First is TextSection && reading.Texts.Count > 0) { line.Children.Add(new Tap(Ui.Text("Copy", 12.5, Ui.Accent), () => _records.Copy(string.Join('\n', reading.Texts), reading.Next is null ? "the text" : "the part of the text that is read"), $"Copy {reading.First.Title}", new(6, 1)).At(3)); }
+        if (reading.First is LinesSection { Lines.Count: > 0 } changed) { line.Children.Add(new Tap(Ui.Text("Copy", 12.5, Ui.Accent), () => _records.Copy(string.Join('\n', changed.Lines.Select(l => $"{(l.Added ? '+' : '-')} {l.Text}")), "the changed lines"), $"Copy the changed lines of {changed.Title}", new(6, 1)).At(3)); }
         return line.Margin(Side, 14, Side, 4);
+    }
+
+    private static string Counted(LinesSection section)
+    {
+        var added = section.Lines.Count(l => l.Added);
+        return $"{section.Lines.Count - added:N0} removed, {added:N0} new";
     }
 
     private static Control Names(RowColumns columns, double width)
@@ -352,6 +360,11 @@ public sealed class RecordPane : UserPanel
                     blocks.Add(new(piece.Lines * 16, (_, _) => Ui.Box(Ui.Selectable(text.Text[piece.From..piece.To], 12, mono: true), Ui.Raised, new(12, 0)).Margin(Side, 0, Side)));
                 }
                 return new(blocks, 0, 0, text.Text);
+            case LinesSection { Lines: { Count: > 0 } lines }:
+                var digits = Math.Max(3, lines.Max(l => l.Number).ToString(CultureInfo.InvariantCulture).Length);
+                foreach (var (from, to) in LineRows.Pieces(lines)) { blocks.Add(new((to - from) * LineRows.RowSize, (_, _) => new LineRows(lines, from, to, digits))); }
+                // They are counted in the title, by what happens to them.
+                return new(blocks, 0, 0, null);
             default: return new(blocks, 0, 0, null);
         }
     }
@@ -501,6 +514,137 @@ public sealed class RecordPane : UserPanel
             var run = new Run(text[at..to]) { Foreground = changed ? now ? Ui.Good : Ui.Bad : Ui.Ink2 };
             if (changed && !alone) { (run.Background, run.TextDecorations) = (now ? Ui.GoodSoft : Ui.BadSoft, now ? TextDecorations.Underline : TextDecorations.Strikethrough); }
             block.Inlines!.Add(run);
+        }
+    }
+}
+
+/// <summary>
+/// Some of the lines that would go and come in a text file, drawn in one go. A long line goes on below itself, so that nothing of it is out of sight. A long
+/// file is many of these, of which the sheet keeps the ones near the screen.
+/// </summary>
+public sealed class LineRows : Control
+{
+    public const double RowSize = 17;
+    /// <summary>More than this of a line is for copying.</summary>
+    private const int LongText = 4000, Most = 16;
+    private const double Side = 16, Size_ = 12, Apart = 7;
+    private static readonly Typeface Mono = new(Ui.Mono);
+    private static readonly double Letter = Advance();
+    private readonly IReadOnlyList<ChangedLine> _lines;
+    private readonly int _from, _to, _digits;
+    private readonly double _gutter;
+    private readonly List<Row> _rows = [];
+    private double _wide;
+
+    /// <param name="Skipped">Whether unchanged lines were left out above it.</param>
+    /// <param name="Pieces">The line in rows, or none when it is shaped as a whole because its letters have widths of their own.</param>
+    private sealed record Row(ChangedLine Line, double Top, double Height, bool Skipped, List<CellText> Pieces, TextLayout? Shaped) : IDisposable
+    {
+        public void Dispose() { foreach (var p in Pieces) { p.Dispose(); } Shaped?.Dispose(); }
+    }
+
+    /// <param name="digits">Of the largest number in the file, so that all pieces line up.</param>
+    public LineRows(IReadOnlyList<ChangedLine> lines, int from, int to, int digits)
+    {
+        (_lines, _from, _to, _digits, _gutter) = (lines, from, to, digits, (digits + 4) * Letter);
+        ClipToBounds = true;
+        AutomationProperties.SetName(this, Said());
+    }
+
+    /// <summary>The lines as pieces of about as much text each.</summary>
+    public static IEnumerable<(int From, int To)> Pieces(IReadOnlyList<ChangedLine> lines)
+    {
+        var (from, rows) = (0, 0);
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var more = 1 + Math.Min(lines[i].Text.Length, LongText) / 100;
+            if (rows > 0 && rows + more > Most) { yield return (from, i); (from, rows) = (i, 0); }
+            rows += more;
+        }
+        if (from < lines.Count) { yield return (from, lines.Count); }
+    }
+
+    private static double Advance() => new CellText("m", Mono, Size_, 100, Brushes.Black) is var m ? m.Width : 0;
+
+    /// <summary>For a screen reader, which has nothing else to read here.</summary>
+    private string Said()
+    {
+        var said = new System.Text.StringBuilder();
+        for (var i = _from; i < _to && said.Length < 4000; i++)
+        {
+            var line = _lines[i];
+            said.Append(line.Added ? "New line " : "Removed line ").Append(line.Number).Append(": ").Append(line.Text.AsSpan(0, Math.Min(line.Text.Length, 400))).Append('\n');
+        }
+        return said.ToString();
+    }
+
+    private bool Skips(int at)
+    {
+        if (at == 0) { return _lines[0].Number > 1; }
+        var (before, now) = (_lines[at - 1], _lines[at]);
+        return before.Added == now.Added ? now.Number != before.Number + 1 : before.Added;
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e) { base.OnAttachedToVisualTree(e); Ui.Changed += InvalidateVisual; }
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e) { base.OnDetachedFromVisualTree(e); Ui.Changed -= InvalidateVisual; Forget(); }
+    private void Forget() { foreach (var row in _rows) { row.Dispose(); } _rows.Clear(); _wide = 0; }
+
+    protected override Size MeasureOverride(Size size)
+    {
+        var width = double.IsFinite(size.Width) ? size.Width : 600;
+        if (width != _wide)
+        {
+            Forget();
+            _wide = width;
+            var top = 0.0;
+            for (var i = _from; i < _to; i++) { var row = Lay(i, top); _rows.Add(row); top += row.Height; }
+        }
+        return new(width, _rows.Count == 0 ? 0 : _rows[^1].Top + _rows[^1].Height);
+    }
+
+    private Row Lay(int at, double top)
+    {
+        var line = _lines[at];
+        var skipped = Skips(at);
+        var room = Math.Max(80, _wide - 2 * Side - _gutter);
+        var text = line.Text.Replace("\t", "  ");
+        if (text.Length > LongText) { text = $"{text[..(char.IsHighSurrogate(text[LongText - 1]) ? LongText - 1 : LongText)]}… The line has {line.Text.Length:N0} characters in all. Copy the changed lines to get them."; }
+        var ink = line.Added ? Ui.Good : Ui.Bad;
+        List<CellText> pieces = [];
+        TextLayout? shaped = null;
+        var height = RowSize;
+        if (text.All(c => c is < '\u0300' and >= ' ' or >= '\u2010' and <= '\u2027'))
+        {
+            var columns = Math.Max(8, (int)(room / Letter));
+            for (var from = 0; from < text.Length;)
+            {
+                var to = Math.Min(text.Length, from + columns);
+                // A word near the end of the row goes on whole in the next one.
+                if (to < text.Length && text.LastIndexOf(' ', to - 1, Math.Min(24, to - from)) is var space && space > from) { to = space + 1; }
+                pieces.Add(new(text[from..to], Mono, Size_, room + 1, ink));
+                from = to;
+            }
+            height = Math.Max(1, pieces.Count) * RowSize;
+        }
+        else
+        {
+            shaped = new(text, Mono, Size_, ink, textWrapping: TextWrapping.Wrap, maxWidth: room);
+            height = Math.Max(RowSize, Math.Ceiling(shaped.Height) + 2);
+        }
+        return new(line, top, height + (skipped ? Apart : 0), skipped, pieces, shaped);
+    }
+
+    public override void Render(DrawingContext c)
+    {
+        foreach (var row in _rows)
+        {
+            var (top, height) = row.Skipped ? (row.Top + Apart, row.Height - Apart) : (row.Top, row.Height);
+            var ink = row.Line.Added ? Ui.Good : Ui.Bad;
+            c.FillRectangle(row.Line.Added ? Ui.GoodSoft : Ui.BadSoft, new Rect(Side, top, Math.Max(0, _wide - 2 * Side), height));
+            // Made anew each time a piece comes on the screen, and never for one that isn't there.
+            using (var mark = new CellText((row.Line.Added ? "+ " : "- ") + row.Line.Number.ToString(CultureInfo.InvariantCulture).PadLeft(_digits), Mono, Size_, _gutter, ink)) { mark.Draw(c, ink, new Point(Side + 6, top)); }
+            if (row.Shaped is { } shaped) { shaped.Draw(c, new Point(Side + _gutter, top)); }
+            for (var i = 0; i < row.Pieces.Count; i++) { row.Pieces[i].Draw(c, ink, new Point(Side + _gutter, top + i * RowSize)); }
         }
     }
 }

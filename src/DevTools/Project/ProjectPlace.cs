@@ -19,10 +19,14 @@ public interface IProjectFrame : IFrame
     void OpenProject(string folder);
     /// <summary>Opens an environment and goes to its content.</summary>
     void GoTo(EnvironmentRef environment);
+    /// <summary>Opens an environment and stays in the place that is shown.</summary>
+    void Open(EnvironmentRef environment);
+    /// <summary>Lets the person choose a plan, starting in a folder. Null when they don't.</summary>
+    Task<string?> ChoosePlanAsync(string folder);
 }
 
 /// <summary>
-/// A project on this machine: starting and stopping it, its log, and the check of its setup. It works when no host answers. Opening a folder only
+/// A project on this machine: starting and stopping it, its log, the check of its setup, and what its plans do to the content. It works when no host answers. Opening a folder only
 /// reads it. Whatever runs the project's code goes through <see cref="Allowed"/> first.
 /// </summary>
 public sealed class ProjectPlace : IPlace
@@ -37,6 +41,7 @@ public sealed class ProjectPlace : IPlace
     private readonly IProjects _projects;
     private readonly LogView _log;
     private readonly SetupView _setup;
+    private readonly PlanView _plans;
     private readonly Panel _view = new();
     private readonly Grid _open;
     private readonly ScrollViewer _headScroll;
@@ -46,7 +51,7 @@ public sealed class ProjectPlace : IPlace
     private readonly Decorator _sign = new();
     private readonly WrapPanel _buttons = new() { ItemSpacing = 8, LineSpacing = 6 }, _links = new() { ItemSpacing = 14, LineSpacing = 2 };
     private readonly Border _trouble;
-    private readonly Tap _tabLog, _tabSetup, _errors;
+    private readonly Tap _tabLog, _tabSetup, _tabContent, _errors;
     private readonly TextBlock _errorCount = Ui.Text("", 13, Ui.Bad);
     private readonly Decorator _tools = new(), _page = new();
     private readonly DispatcherTimer _clock;
@@ -80,6 +85,7 @@ public sealed class ProjectPlace : IPlace
     public bool Busy => State.Phase is DevPhase.Starting or DevPhase.Running or DevPhase.Stopping;
     public LogView Log => _log;
     public SetupView Setup => _setup;
+    public PlanView Plans => _plans;
     public string Heading => _state.Text ?? "";
     public string Detail => _detail.IsVisible ? _detail.Text ?? "" : "";
     public string Time => _time.Text ?? "";
@@ -88,7 +94,7 @@ public sealed class ProjectPlace : IPlace
     public Control Head => _headScroll;
 
     /// <summary>The window closes when this has stopped.</summary>
-    public bool Closing { get; set { field = value; Paint(); } }
+    public bool Closing { get; set { field = value; _plans.Closing = value; Paint(); } }
 
     /// <summary>A project was opened, or read again.</summary>
     public event Action? Changed;
@@ -101,6 +107,8 @@ public sealed class ProjectPlace : IPlace
         void Choose(Control anchor, IEnumerable<Menu.Item> items) => Menu.Show(frame.Overlays, anchor, "Choose", items);
         _log = new(frame.Copy, frame.Say, Choose);
         _setup = new(projects, Check, frame.Copy, Choose);
+        _plans = new(frame, projects, Allowed, () => (Host, State.HostReady || State.Phase == DevPhase.Elsewhere));
+        _plans.Changed += () => { Fold(); Paint(); };
 
         _state = Ui.Text("", 15, weight: FontWeight.SemiBold, wrap: true);
         (_state.MaxLines, _state.TextTrimming, _error.MaxLines, _error.TextTrimming) = (4, TextTrimming.CharacterEllipsis, 3, TextTrimming.CharacterEllipsis);
@@ -130,11 +138,12 @@ public sealed class ProjectPlace : IPlace
 
         _tabLog = Tab("Log", ShowLog);
         _tabSetup = Tab("Setup", ShowSetup);
-        var tabs = Ui.Box(Ui.Cells("Auto,*", "Auto", Ui.Across(2, _tabLog, _tabSetup).At(), _tools.Margin(14).At(1)), Ui.Raised, new(10, 4), new(0, 1, 0, 1));
+        _tabContent = Tab("Content", ShowContent);
+        var tabs = Ui.Box(Ui.Cells("Auto,*", "Auto", Ui.Across(2, _tabLog, _tabSetup, _tabContent).At(), _tools.Margin(14).At(1)), Ui.Raised, new(10, 4), new(0, 1, 0, 1));
         tabs.MinHeight = 38;
         _open = Ui.Cells("*", "Auto,Auto,*", _headScroll.At(), tabs.At(0, 1), _page.At(0, 2));
         // The log keeps at least half of a low window.
-        _view.SizeChanged += (_, e) => _headScroll.MaxHeight = Math.Max(120, e.NewSize.Height * .5);
+        _view.SizeChanged += (_, e) => { _headScroll.MaxHeight = Math.Max(120, e.NewSize.Height * .5); Fold(); };
         _view.PropertyChanged += (_, e) => { if (e.Property == Visual.IsVisibleProperty) { Paint(); _log.Refresh(); } };
         _clock = new(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Paint());
         _clock.Stop();
@@ -151,6 +160,11 @@ public sealed class ProjectPlace : IPlace
             new("Project", "Read the project's folder again", "F5, Ctrl+R", () => _ = AgainAsync(), Has),
             new("Project", "Show the log", "Ctrl+1", ShowLog, Has),
             new("Project", "Show the setup", "Ctrl+2", ShowSetup, Has),
+            new("Project", "Show what can be done with the content", "Ctrl+3", ShowContent, Has),
+            new("Project", "Apply the seed", null, () => { ShowContent(); _plans.ApplySeed(); }, () => _plans.Can(ProjectWork.ApplyPlan, true)),
+            new("Project", "Apply another plan", null, () => { ShowContent(); _plans.ApplyOther(); }, () => _plans.Can(ProjectWork.ApplyPlan, false)),
+            new("Project", "Write into the seed", null, () => { ShowContent(); _plans.WriteSeed(); }, () => _plans.Can(ProjectWork.WriteSeed, true)),
+            new("Project", "Reset the content", null, () => { ShowContent(); _plans.Reset(); }, () => _plans.Can(ProjectWork.Reset, true)),
             new("Project", "Find in the log", "Ctrl+F", () => { ShowLog(); _log.FocusBox(); }, Has),
             new("Project", "The next match", "F3", () => _log.Next(false), OnLog),
             new("Project", "The match before", "Shift+F3", () => _log.Next(true), OnLog),
@@ -170,13 +184,14 @@ public sealed class ProjectPlace : IPlace
         return tap;
     }
 
-    // It has nothing of the environment, except whether the project's own is open.
-    public void Enter(IWorkspace? workspace) => Paint();
+    // Only the work with the content has to do with the environment.
+    public void Enter(IWorkspace? workspace) { _plans.Enter(workspace); Paint(); }
     public void Renew() { }
     public void Focus()
     {
         if (_project is null) { _view.UpdateLayout(); _choose?.Focus(NavigationMethod.Directional); }
         else if (_page.Child == _setup) { _setup.Enter(); }
+        else if (_page.Child == _plans) { _plans.Enter(); }
         // What there is to do comes first, and the log once something runs.
         else if (!Busy && Stops.In(_buttons).FirstOrDefault() is { } first) { first.Focus(NavigationMethod.Directional); }
         else { _log.Page.Focus(NavigationMethod.Directional); }
@@ -184,18 +199,29 @@ public sealed class ProjectPlace : IPlace
 
     private void ShowLog() => Turn(_log, _log.Tools, _tabLog);
     private void ShowSetup() => Turn(_setup, _setup.Tools, _tabSetup);
+    public void ShowContent()
+    {
+        var inside = _page.IsKeyboardFocusWithin || TopLevel.GetTopLevel(_view)?.FocusManager?.GetFocusedElement() is null;
+        Turn(_plans, new Decorator(), _tabContent);
+        // What had the keyboard is gone from the page.
+        if (inside) { _plans.Enter(); }
+    }
     private void Turn(Control page, Control tools, Tap tab)
     {
         (_page.Child, _tools.Child) = (page, tools);
-        foreach (var t in (Tap[])[_tabLog, _tabSetup])
+        foreach (var t in (Tap[])[_tabLog, _tabSetup, _tabContent])
         {
             t.On = t == tab;
             ((TextBlock)t.Child!).Foreground = t.On ? Ui.SoftInk : Ui.Ink2;
             AutomationProperties.SetItemStatus(t, t.On ? "selected" : "");
         }
+        Fold();
         _page.UpdateLayout();
         _log.Refresh();
     }
+
+    /// <summary>In a low window a review and an outcome need the room that says how the project runs.</summary>
+    private void Fold() => _headScroll.IsVisible = _page.Child != _plans || _plans.Stage is not (PlanStage.Review or PlanStage.Outcome) || _view.Bounds.Height is 0 or >= 620;
 
     // The folder.
 
@@ -209,7 +235,8 @@ public sealed class ProjectPlace : IPlace
         {
             var project = await Task.Run(() => _projects.OpenAsync(folder, mine.Token), CancellationToken.None).WaitAsync(mine.Token);
             if (mine != _reading) { return null; }
-            if (Busy && project.Folder != _project!.Folder) { AskToStop(project); } else { Set(project); }
+            if (_plans.Running && project.Folder != _project!.Folder) { TellToWait(project); }
+            else if (Busy && project.Folder != _project!.Folder) { AskToStop(project); } else { Set(project); }
             return null;
         }
         catch (Exception e) { return mine != _reading ? null : e as DevToolsException ?? new(Failure.Unexpected, e.Message); }
@@ -224,6 +251,13 @@ public sealed class ProjectPlace : IPlace
         _frame.Say(await OpenAsync(project.Folder) is { } problem ? problem.Message : $"Read {project.Name} again");
     }
 
+    /// <summary>A real run isn't left for another project, because then nobody would see what came of it.</summary>
+    private void TellToWait(Project next)
+    {
+        var close = Ui.Button("Close", () => _frame.Overlays.Close(), true);
+        _frame.Overlays.Show(Overlays.Card(new QuestionCard($"{_project!.Name} isn't done", $"{_plans.Doing}. Wait until that has ended, or stop it, and then open {next.Name}.", close), 520).Named($"{_project.Name} isn't done"), close);
+    }
+
     private void AskToStop(Project next)
     {
         var (now, cancel) = (_project!, Ui.Button("Cancel", () => _frame.Overlays.Close()));
@@ -232,7 +266,7 @@ public sealed class ProjectPlace : IPlace
             _frame.Overlays.Close(false);
             _log.Page.Focus();
             await StopAsync();
-            if (_project != now || Busy || Closing) { return; }
+            if (_project != now || Busy || Closing || _plans.Running) { return; }
             // What it left behind must be seen.
             if (State.Phase == DevPhase.Failed) { _frame.Say($"{now.Name} didn't stop cleanly, so {next.Name} wasn't opened"); return; }
             Set(next);
@@ -256,7 +290,7 @@ public sealed class ProjectPlace : IPlace
             (_seen, _was, _stand) = (new(), run.State, false);
             _log.Show(run.Log);
         }
-        if (same) { _setup.Renew(project); } else { _setup.Show(project); ShowLog(); }
+        if (same) { _setup.Renew(project); _plans.Renew(project); } else { _setup.Show(project); _plans.Show(project); ShowLog(); }
         _frame.Settings.Opened(project.Folder);
         Paint();
         _frame.Update();
@@ -307,7 +341,14 @@ public sealed class ProjectPlace : IPlace
         try { await run.StartAsync(); } catch (Exception e) { _frame.Say($"The project can't be started: {e.Message}"); }
     });
 
-    private async void Stop() => await StopAsync();
+    private async void Stop()
+    {
+        // The host does the work that is on its way.
+        if (_plans.Running) { _frame.Say(Held); return; }
+        await StopAsync();
+    }
+    private string Held => $"The project can't be stopped now. {_plans.Doing}.";
+
     public async Task StopAsync()
     {
         if (_run is not { } run) { return; }
@@ -366,6 +407,7 @@ public sealed class ProjectPlace : IPlace
         var phase = State.Phase;
         // The time goes by only where somebody sees it.
         _clock.IsEnabled = _view.IsVisible && Busy;
+        _plans.Paint();
         if (_project is not { } project) { PaintNone(); return; }
         if (!_view.IsVisible) { return; }
         if (!_view.Children.Contains(_open)) { _view.Children.Clear(); _view.Children.Add(_open); }
@@ -375,6 +417,7 @@ public sealed class ProjectPlace : IPlace
         ToolTip.SetTip(_tool, project.Tool?.Source switch { ToolSource.DotnetTool => "The project's own .NET tool", ToolSource.NpmPackage => "The project's own npm package", ToolSource.Path => "The aronia on this computer's path", _ => null });
 
         var look = LookOf(project);
+        if (_plans.Running && Busy) { look = look with { Detail = Held, Buttons = [.. look.Buttons.Where(b => b.Label != "Stop")] }; }
         _sign.Child = look.Sign;
         (_sign.IsVisible, _state.Text, _time.Text) = (look.Sign is not null, look.Heading, look.Time ?? "");
         (_detail.Text, _detail.IsVisible) = (look.Detail, !string.IsNullOrEmpty(look.Detail));
@@ -429,7 +472,7 @@ public sealed class ProjectPlace : IPlace
         _choose = Ui.Button("Open a project folder", _frame.ChooseProject, true);
         var list = Ui.Down(1, [.. recent.Select(f => new Tap(Ui.Text(f, 12.5, Ui.Accent, mono: true), () => _frame.OpenProject(f), $"Open {f}", new(6, 3)))]);
         var stack = Ui.Down(8, Ui.Text("No project is open", 18, weight: FontWeight.SemiBold, wrap: true),
-            Ui.Selectable("A project is a folder with an aronia.json. Here you can start and stop it, read its log and check its setup. Opening a folder only reads it.", 14, Ui.Ink2));
+            Ui.Selectable("A project is a folder with an aronia.json. Here you can start and stop it, read its log, check its setup and apply its plans. Opening a folder only reads it.", 14, Ui.Ink2));
         if (_problem is { } problem) { stack.Children.Add(Ui.Selectable($"The last project can't be opened. {problem.Message}", 14, Ui.Warn)); }
         stack.Children.Add(Ui.Across(8, _choose).Margin(0, 8));
         if (recent.Count > 0) { stack.Children.Add(Ui.Text("Opened before", 12.5, Ui.Ink3)); stack.Children.Add(list); }
@@ -484,7 +527,7 @@ public sealed class ProjectPlace : IPlace
         return $"Starts the host in {At(dev.HostFolder)} at {dev.Address.AbsoluteUri}{site} and {(dev.Sqlite ? "its SQLite database" : "a Postgres container")}. An empty database gets the seed.";
     }
 
-    private static string For(TimeSpan t) => t < TimeSpan.FromMinutes(1) ? $"{Math.Max(0, (int)t.TotalSeconds)} s" : t < TimeSpan.FromHours(1) ? $"{(int)t.TotalMinutes} min" : $"{(int)t.TotalHours} h {t.Minutes} min";
+    internal static string For(TimeSpan t) => t < TimeSpan.FromMinutes(1) ? $"{Math.Max(0, (int)t.TotalSeconds)} s" : t < TimeSpan.FromHours(1) ? $"{(int)t.TotalMinutes} min" : $"{(int)t.TotalHours} h {t.Minutes} min";
 }
 
 /// <summary>What the lines of one start say: dev's own latest line, and the errors.</summary>
