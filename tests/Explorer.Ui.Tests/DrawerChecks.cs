@@ -145,13 +145,13 @@ public class DrawerChecks
         bed.Grid.Focus();
         await bed.Press(PhysicalKey.Space);
         await Read(bed);
-        var (id, title) = (bed.Drawer.Current!.Id, bed.Drawer.Current.Title);
+        var id = bed.Drawer.Current!.Id;
         await bed.Until(() => bed.Find("Show the ") is not null, "the references");
         await bed.Click(bed.Button("Show the "));
         await bed.Until(() => bed.Place.Table?.Type.Key != "author" && !bed.Place.Busy && bed.Grid.Count > 0, "the referring entries");
         var column = bed.Place.Table!.Columns.First(c => c.Key == "author");
         for (var v = 0; v < bed.Grid.Count; v++) { Assert.Equal(id, column.Refs(bed.Grid.EntryAt(v))[0].Id); }
-        Assert.Contains(title!, bed.Line.Text);
+        Assert.Equal($"article author:{id}", bed.Line.Text.Trim());
         await bed.Go($"author id:{id}");
         await Read(bed);
         await bed.Go("author");

@@ -408,8 +408,7 @@ public sealed class ContentPlace : IPlace, IEntries
         if (error is not null) { return ("", error + (_answer?.Query.Error is not null && _line.HasFocus && _problem is null ? ". The rows are from before" : "")); }
         if (Table is not { } table || _answer is not { } a) { return ("", ""); }
         var loading = table.Loading;
-        // Without a count from the host, nobody knows whether the list is whole until it has ended.
-        return (Counted(a, table) + (!loading.Complete && loading.Error is null && _type?.Count is null ? " so far" : ""), Remarks(a, loading, _type?.Count, _refreshing));
+        return (Counted(a, table) + (!loading.ListingDone && loading.Error is null && _type?.Count is null ? " so far" : ""), Remarks(a, loading, _type?.Count, _refreshing));
     }
 
     private static string Counted(Answer a, ITable t) => a.Query.Rows.Length == t.Count ? $"{t.Count:N0} {(t.Count == 1 ? "entry" : "entries")}" : $"{a.Query.Rows.Length:N0} of {t.Count:N0}";
@@ -549,14 +548,12 @@ public sealed class ContentPlace : IPlace, IEntries
 
     public void List(Incoming from, Step to)
     {
-        // A query by the title reads well, but the line has no way to write a comma or a quote in a value, and a title
-        // can be shared. The ids are exact, and are used while they still fit in a line.
-        // A reference inside components or text isn't in its column as a title, and a system column may have the field's name.
-        var field = from.Field;
-        var column = !field.AsSpan().ContainsAny('.', '[') && field is not ("title" or "status" or "updatedAt" or "updatedBy" or "site" or "locales" or "url" or "id");
-        var title = to.Title ?? Known(to.Id)?.Title;
-        var byId = $"id:{string.Join(',', from.Entries.Select(e => e.Id))}";
-        Go($"{from.Type} {(!column || title is null || title.AsSpan().ContainsAny(",\"") || from.Entries.Count <= 3 ? byId : $"{field}:{Suggest.Quoted(title)}")}");
+        // The entries' own ids are exact and need no fields read, and are used while they still fit in a line. Beyond that
+        // the field with this entry's id gives the same ones: a column has the references at any depth in its field.
+        var field = from.Field.Split('.', '[')[0];
+        // The table's own columns come first, and a field with the name of one has another key.
+        if (field is "title" or "status" or "updatedAt" or "updatedBy" or "site" or "locales" or "url" or "id") { field = "fields." + field; }
+        Go($"{from.Type} {(from.Entries.Count <= 3 ? $"id:{string.Join(',', from.Entries.Select(e => e.Id))}" : $"{field}:{to.Id}")}");
         Grid.Focus();
     }
 }

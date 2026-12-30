@@ -56,6 +56,13 @@ public sealed class Query
             {
                 var keys = Array.ConvertAll(result, r => { var v = sort.Number(r); return double.IsNaN(v) ? double.MaxValue : v * sign; });
                 Array.Sort(keys, result);
+                // Equal values keep the table's order, or rows would trade places each time more of the table is read.
+                for (var (from, to) = (0, 1); to <= keys.Length; to++)
+                {
+                    if (to < keys.Length && keys[to] == keys[from]) { continue; }
+                    if (to - from > 1) { Array.Sort(result, from, to - from); }
+                    from = to;
+                }
             }
             else { Array.Sort(result, (a, b) => sort.Compare(a, b) is var c && c != 0 ? c * sign : a.CompareTo(b)); }
         }
@@ -71,24 +78,26 @@ public sealed class Query
             var at = body.IndexOf(op, StringComparison.Ordinal);
             if (at <= 0) { continue; }
             var name = body[..at];
-            var value = body[(at + op.Length)..].Trim('"');
-            if (value.Length == 0) { return; }
+            var raw = body[(at + op.Length)..];
+            var value = raw.Trim('"');
+            var any = Values(raw);
+            if (value.Length == 0 || any.Length == 0) { return; }
             if (name == "sort")
             {
                 Descending = value[0] == '-';
                 Sort = Find(table, value.TrimStart('-'));
-                if (Sort is null) { Error = $"{table.Type.Key} has no field '{value.TrimStart('-')}'"; }
+                if (Sort is null) { Error ??= $"{table.Type.Key} has no field '{value.TrimStart('-')}'"; }
                 return;
             }
             if (name is "has" or "no")
             {
-                if (Find(table, value) is not { } present) { Error = $"{table.Type.Key} has no field '{value}'"; return; }
+                if (Find(table, value) is not { } present) { Error ??= $"{table.Type.Key} has no field '{value}'"; return; }
                 var want = (name == "has") != not; _columns.Add(present); _tests.Add(r => present.State(r) == Cell.Value == want);
                 return;
             }
-            if (Find(table, name) is not { } c) { Error = $"{table.Type.Key} has no field '{name}'"; return; }
-            var test = Test(c, op, value);
-            if (test is null) { Error = $"'{value}' isn't a value {name} can be compared with"; return; }
+            if (Find(table, name) is not { } c) { Error ??= $"{table.Type.Key} has no field '{name}'"; return; }
+            var test = Test(c, op, value, any);
+            if (test is null) { Error ??= $"'{value}' isn't a value {name} can be compared with"; return; }
             _columns.Add(c);
             _tests.Add(not ? r => !test(r) : test);
             return;
@@ -99,7 +108,7 @@ public sealed class Query
         _tests.Add(r => table.Title(r).Contains(word, StringComparison.OrdinalIgnoreCase) != not);
     }
 
-    private static Func<int, bool>? Test(Column c, string op, string value)
+    private static Func<int, bool>? Test(Column c, string op, string value, string[] any)
     {
         if (c.Kind == ColumnKind.Number || (c.Kind == ColumnKind.Date && op != ":"))
         {
@@ -120,7 +129,12 @@ public sealed class Query
                 _ => r => c.Number(r) == wanted,
             };
         }
-        var any = value.Split(',');
+        // An id finds what refers to that entry, at any depth in the field: titles can be shared, ids can't.
+        if (any.All(v => Guid.TryParse(v, out _)) && c.Kind != ColumnKind.Id)
+        {
+            var ids = any.Select(Guid.Parse).ToHashSet();
+            return r => c.Refs(r).Any(x => ids.Contains(x.Id)) || (c.Text(r) is { } t && any.Any(v => t.Contains(v, StringComparison.OrdinalIgnoreCase)));
+        }
         if (c.Categories is { } names)
         {
             var closed = c.Kind is ColumnKind.Status or ColumnKind.Enum or ColumnKind.Boolean;
@@ -128,6 +142,25 @@ public sealed class Query
             return r => c.Category(r) is var i && i >= 0 && i < hits.Length && hits[i];
         }
         return r => c.Text(r) is { } text && any.Any(v => text.Contains(v, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>A value as a term takes it: in quotes when it has a space or a comma.</summary>
+    public static string Quoted(string value) => value.AsSpan().ContainsAny(' ', ',') ? $"\"{value}\"" : value;
+
+    /// <summary>The values of a term: commas separate them, except inside quotes.</summary>
+    public static string[] Values(string raw)
+    {
+        var values = new List<string>();
+        var start = 0;
+        var quoted = false;
+        for (var i = 0; i <= raw.Length; i++)
+        {
+            if (i < raw.Length && raw[i] == '"') { quoted = !quoted; }
+            if (i < raw.Length && (raw[i] != ',' || quoted)) { continue; }
+            if (raw[start..i].Trim('"') is { Length: > 0 } value) { values.Add(value); }
+            start = i + 1;
+        }
+        return [.. values];
     }
 
     public static Column? Find(ITable table, string name) => table.Columns.FirstOrDefault(c => c.Key.Equals(name, StringComparison.OrdinalIgnoreCase));

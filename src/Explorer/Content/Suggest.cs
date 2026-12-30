@@ -59,17 +59,15 @@ public static class Suggest
         if (Query.Find(table, name) is not { Categories: { } names } column || op is not (":" or "=")) { return []; }
 
         // Only the last value of a list is being typed.
-        var list = value.Trim('"').Split(',');
-        var typed = list[^1];
-        var before = list.Length > 1 ? string.Join(',', list[..^1]) + "," : "";
+        var (last, quoted) = (0, false);
+        for (var i = 0; i < value.Length; i++) { if (value[i] == '"') { quoted = !quoted; } else if (value[i] == ',' && !quoted) { last = i + 1; } }
+        var (before, typed) = (value[..last], value[last..].Trim('"'));
         var tally = new int[names.Count];
         for (var r = 0; r < table.Count; r++) { if (column.Category(r) is var c && c >= 0 && c < tally.Length) { tally[c]++; } }
         return [.. Enumerable.Range(0, names.Count).Where(i => tally[i] > 0 && names[i].Contains(typed, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(i => names[i].StartsWith(typed, StringComparison.OrdinalIgnoreCase)).ThenByDescending(i => tally[i]).Take(Most)
-            .Select(i => new Suggestion(not + name + op + Quoted(before + names[i]), Ui.Short(tally[i])))];
+            .Select(i => new Suggestion(not + name + op + before + Query.Quoted(names[i]), Ui.Short(tally[i])))];
     }
-
-    public static string Quoted(string value) => value.Contains(' ') ? $"\"{value}\"" : value;
 
     private static IEnumerable<T> Best<T>(IEnumerable<T> all, Func<T, string> name, string typed) =>
         all.Where(t => name(t).Contains(typed, StringComparison.OrdinalIgnoreCase)).OrderByDescending(t => name(t).StartsWith(typed, StringComparison.OrdinalIgnoreCase));

@@ -48,6 +48,19 @@ public class QueryChecks
     });
 
     [Fact]
+    public Task A_list_quotes_each_value_by_itself() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        await bed.Replace("article author:\"Ines Moe\",");
+        await bed.Until(() => bed.Line.Suggestions.Count > 1, "suggestions");
+        var second = bed.Line.Suggestions.First(s => s.Term.Contains(' ') && !s.Term.EndsWith(",\"Ines Moe\"")).Term;
+        Assert.Matches("^author:\"Ines Moe\",\"[^\"]+\"$", second);
+        var table = bed.Place.Table!;
+        var one = Query.Run(table, "author:\"Ines Moe\"").Rows.Length;
+        Assert.True(Query.Run(table, second).Rows.Length > one);
+    });
+
+    [Fact]
     public Task Arrows_choose_a_suggestion_and_Enter_takes_it() => TestApp.Run(async bed =>
     {
         await bed.Ready();

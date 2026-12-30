@@ -148,7 +148,7 @@ public sealed class DemoTable : ITable
     /// <summary>Entries that were asked for, whether their fields could be read or not.</summary>
     public int Tried { get { lock (_lock) { return _done; } } }
     public IReadOnlyList<int> Preferred { get { lock (_lock) { return _preferred; } } }
-    public Loading Loading { get { lock (_lock) { return new(_listed, _done - _failed, _listed == Total && _done == Total, _truncated, _error) { Failed = _failed, WaitingUntil = _waiting }; } } }
+    public Loading Loading { get { lock (_lock) { return new(_listed, _done - _failed, _listed == Total && _done == Total, _truncated, _error) { ListingDone = _listed == Total, Failed = _failed, WaitingUntil = _waiting }; } } }
     public event Action? Changed;
 
     /// <param name="tried">How many entries have been asked for their fields in all.</param>

@@ -26,6 +26,6 @@ public static class Facets
         foreach (var r in rows) { if (column.Category(r) is var v && v >= 0 && v < tally.Length) { tally[v]++; } }
         string Name(int i) => names[i];
         return new([.. tally.Select((n, i) => (n, i)).Where(t => t.n > 0).OrderByDescending(t => t.n).Take(3)
-            .Select(t => new Bucket(Name(t.i), t.n, $"{column.Key}:{(Name(t.i).Contains(' ') ? $"\"{Name(t.i)}\"" : Name(t.i))}"))], false);
+            .Select(t => new Bucket(Name(t.i), t.n, $"{column.Key}:{Query.Quoted(Name(t.i))}"))], false);
     }
 }

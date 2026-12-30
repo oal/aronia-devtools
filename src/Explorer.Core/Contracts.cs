@@ -68,6 +68,9 @@ public sealed record FieldInfo(string Key, string Kind, bool Localized, bool Req
 /// <summary>How far a table has come. <see cref="Detailed"/> counts the entries whose fields are read; until then their cells are <see cref="Cell.Pending"/>.</summary>
 public sealed record Loading(int Listed, int Detailed, bool Complete, bool Truncated, ExplorerException? Error)
 {
+    /// <summary>Whether every entry is listed, so that <see cref="Listed"/> is the type's count. Their fields may still be on their way.</summary>
+    public bool ListingDone { get; init; }
+
     /// <summary>Entries whose fields could not be read. Their cells stay pending. <see cref="Complete"/> is true when nothing more is on its way, so check this too.</summary>
     public int Failed { get; init; }
 
