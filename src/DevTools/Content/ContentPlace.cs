@@ -20,10 +20,9 @@ public sealed class ContentPlace : IPlace, IEntries
     private readonly Runner _runner;
     private readonly TextBlock _count = Ui.Text("", 13, Ui.Ink, FontWeight.SemiBold), _more = Ui.Text("", 13, Ui.Ink2), _columnsLabel = Ui.Text("Columns", 12.5, Ui.Ink2), _localeLabel = Ui.Text("", 12.5, Ui.Ink2);
     private readonly Border _progress = new() { Height = 2, Background = Ui.Accent, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
-    private readonly Border _over = new() { IsVisible = false }, _drawerBox = Ui.Box(null, Ui.Surface);
+    private readonly Border _over = new() { IsVisible = false };
     private readonly Tap _columnsTap, _localeTap;
-    private readonly Grid _work;
-    private readonly Splitter _across, _down;
+    private readonly DrawerDock _work;
     private readonly List<Command> _commands;
     private readonly Dictionary<Guid, EntryDetail> _known = [];
     private readonly Queue<Guid> _oldest = [];
@@ -37,6 +36,9 @@ public sealed class ContentPlace : IPlace, IEntries
     private int _told;
     private Answer? _answer;
     private Action? _changed;
+    // An entry that another place sent the person to. It stays in the drawer until they choose one here.
+    private EntryTarget? _visit;
+    private bool _showing;
 
     public string Title => "Content";
     public string Icon => Ui.Entry;
@@ -72,7 +74,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _line.Changed += OnLine;
         _line.Left += () => { Remember(); Grid.Focus(); };
         Grid.GotFocus += (_, _) => Remember();
-        Grid.SelectionChanged += () => { if (DrawerOpen) { ShowSelected(); } };
+        Grid.SelectionChanged += () => { if (_showing && _visit is not null) { return; } if (DrawerOpen) { ShowSelected(); } };
         Grid.Opened += key =>
         {
             if (!DrawerOpen) { OpenDrawer(); } else if (key == Key.Space) { CloseDrawer(); } else { _drawer.Pane?.Enter(); }
@@ -95,12 +97,8 @@ public sealed class ContentPlace : IPlace, IEntries
         var summary = new Panel { Children = { Ui.Box(bar, Ui.Raised, new(16, 1, 8, 1), new(0, 0, 0, 1)), _progress } };
         _over.Background = Ui.Surface;
         var grid = new Panel { Children = { _view, _over } };
-        _down = new(false, by => { _frame.Settings.DrawerHeight = Math.Clamp(_frame.Settings.DrawerHeight - by, 120, Math.Max(120, _work!.Bounds.Height - 160)); Lay(); _frame.Settings.Touch(); });
-        _across = new(true, by => { _frame.Settings.DrawerWidth = Math.Clamp(_frame.Settings.DrawerWidth - by, 280, Math.Max(280, _work!.Bounds.Width - 260)); Lay(); _frame.Settings.Touch(); });
-        _drawerBox.Child = _drawer;
-        _work = new Grid { Children = { grid, _drawerBox, _down, _across } };
-        // A window that was made smaller must not leave the grid without room.
-        _work.SizeChanged += (_, _) => Lay();
+        _work = new(_frame.Settings, grid, _drawer, _frame.Settings.Touch);
+        _work.Laid += () => { if (_answer is not null) { Say(); } };
         View = Ui.Cells("*", "Auto,Auto,*", _line.At(), summary.At(0, 1), _work.At(0, 2));
         Avalonia.Interactivity.Interactive root = (Grid)View;
         root.AddHandler(InputElement.KeyDownEvent, OnEscape);
@@ -144,17 +142,21 @@ public sealed class ContentPlace : IPlace, IEntries
             new("Entry", "Entry below or beside the grid", "Ctrl+Shift+D", Turn, Open),
             new("Entry", "Close the entry", "Escape", null),
         ];
-        Lay();
     }
 
-    public IEnumerable<Command> Commands => _workspace is null ? _commands
-        : _commands.Concat(_workspace.Types.Select(t => new Command("Types", $"Go to {t.Key}", null, () => { Go(t.Key); Grid.Focus(); })));
+    public IEnumerable<Command> Commands => _commands;
+
+    /// <summary>A command for each type, which other places have too.</summary>
+    public IEnumerable<Command> TypeCommands(IWorkspace workspace) => workspace.Types.Select(t => new Command("Types", $"Go to {t.Key}", null, () => { _frame.Go(this); Go(t.Key); Grid.Focus(); }));
+
+    public bool CanGoBack => DrawerOpen && _drawer.CanGo(-1);
 
     // The environment.
 
     public void Enter(IWorkspace? workspace)
     {
         LeaveTable();
+        Leave();
         _known.Clear();
         _oldest.Clear();
         (_workspace, _type, _locale, _problem) = (workspace, null, null, null);
@@ -210,6 +212,7 @@ public sealed class ContentPlace : IPlace, IEntries
     private void OnLine()
     {
         if (_workspace is null) { return; }
+        Leave();
         var type = TypeOf(_line.Text);
         if (type is null)
         {
@@ -275,7 +278,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _preferred = [];
         Grid.Clear();
         _over.IsVisible = false;
-        if (_type is not null) { _drawer.Clear(); }
+        if (_type is not null) { Leave(); _drawer.Clear(); }
     }
 
     private void OnTable(ITable table)
@@ -316,13 +319,15 @@ public sealed class ContentPlace : IPlace, IEntries
         var first = Grid.Table != q.Table;
         // With the drawer open, the entry in it is what the person is reading.
         if (DrawerOpen && q.Keep) { Grid.Touched = true; }
+        _showing = true;
         Grid.Show(q.Table, _type is not null ? _host.Columns.GetValueOrDefault(_type.Key) : null, answer, q.Keep);
+        _showing = false;
         if (first) { Columns(); }
         var loading = q.Table.Loading;
         if (loading is { Complete: true, Truncated: false } || q.Table.Type.Count is null) { _types.Count(q.Table.Type.Key, q.Table.Count, !loading.Complete || loading.Truncated); }
         Empty();
         Say();
-        if (DrawerOpen && Grid.SelectedEntry < 0) { _drawer.Clear(); }
+        if (DrawerOpen && Grid.SelectedEntry < 0 && _visit is null) { _drawer.Clear(); }
     }
 
     private void Empty()
@@ -479,30 +484,40 @@ public sealed class ContentPlace : IPlace, IEntries
     public bool DrawerOpen => _frame.Settings.Drawer;
 
     private void OpenDrawer() { SetDrawer(true); ShowSelected(); }
-    private void CloseDrawer() { SetDrawer(false); _drawer.Clear(); Grid.Focus(); }
-    private void SetDrawer(bool open) { _frame.Settings.Drawer = open; _frame.Settings.Touch(); Lay(); }
+    private void CloseDrawer() { Leave(); SetDrawer(false); _drawer.Clear(); Grid.Focus(); }
+    private void SetDrawer(bool open) { _frame.Settings.Drawer = open; _frame.Settings.Touch(); _work.Lay(); }
     private void Turn() { _frame.Settings.DrawerRight = !_frame.Settings.DrawerRight; SetDrawer(true); if (_drawer.Current is null) { ShowSelected(); } }
+
+    /// <summary>Shows an entry that another place refers to. The query and the grid stay as they are.</summary>
+    public void Visit(EntryTarget target, string from)
+    {
+        Leave();
+        _visit = target;
+        // What is kept may be the entry in another locale.
+        _known.Remove(target.Entry.Id);
+        SetDrawer(true);
+        _drawer.Clear();
+        _drawer.Heading = $"Entry, opened from {from}";
+        _drawer.Show(new(target.Entry.Id, target.Entry.Type, target.Entry.Title), null, -1, now: true);
+        Dispatcher.UIThread.Post(() => { if (_visit == target) { _drawer.Pane?.Enter(); } }, DispatcherPriority.Background);
+    }
+
+    /// <summary>Ends a visit: the drawer follows the grid again.</summary>
+    private void Leave()
+    {
+        if (_visit is not { } visit) { return; }
+        _visit = null;
+        _known.Remove(visit.Entry.Id);
+        _drawer.Heading = "Entry";
+    }
+
+    private string? LocaleOf(Guid id) => _visit is { Locale: { } locale } v && v.Entry.Id == id ? locale : _locale;
 
     private void ShowSelected()
     {
+        Leave();
         if (Table is not { } table || Grid.SelectedEntry is not (>= 0 and var row)) { _drawer.Clear(); return; }
         _drawer.Show(new(table.Id(row), table.Type.Key, table.Title(row)), table, row);
-    }
-
-    private void Lay()
-    {
-        var s = _frame.Settings;
-        var (open, right) = (s.Drawer, s.DrawerRight);
-        var height = Math.Min(s.DrawerHeight, Math.Max(120, _work.Bounds.Height - 160));
-        var width = Math.Min(s.DrawerWidth, Math.Max(280, _work.Bounds.Width - 260));
-        _work.ColumnDefinitions = ColumnDefinitions.Parse("*,Auto");
-        _work.RowDefinitions = RowDefinitions.Parse("*,Auto");
-        foreach (var part in (Control[])[_drawerBox, _down, _across]) { part.At(right ? 1 : 0, right ? 0 : 1); }
-        (_drawerBox.Width, _drawerBox.Height) = right ? (width, double.NaN) : (double.NaN, height);
-        _drawerBox.BorderThickness = right ? new(1, 0, 0, 0) : new(0, 1, 0, 0);
-        _drawerBox.BorderBrush = Ui.LineStrong;
-        (_drawerBox.IsVisible, _down.IsVisible, _across.IsVisible) = (open, open && !right, open && right);
-        if (_answer is not null) { Say(); }
     }
 
     private void FollowCell(Column c, int row)
@@ -533,10 +548,10 @@ public sealed class ContentPlace : IPlace, IEntries
 
     public async Task<EntryDetail> GetAsync(Guid id, CancellationToken ct)
     {
-        var (workspace, locale) = (_workspace, _locale);
+        var (workspace, locale) = (_workspace, LocaleOf(id));
         var detail = await Call(w => w.GetAsync(id, locale, ct), ct);
         _frame.Update();
-        if (workspace != _workspace || locale != _locale || ct.IsCancellationRequested) { ct.ThrowIfCancellationRequested(); return detail; }
+        if (workspace != _workspace || locale != LocaleOf(id) || ct.IsCancellationRequested) { ct.ThrowIfCancellationRequested(); return detail; }
         // A few answers are kept, so that going back is instant.
         if (_known.TryAdd(id, detail)) { _oldest.Enqueue(id); if (_oldest.Count > 24) { _known.Remove(_oldest.Dequeue()); } }
         Dispatcher.UIThread.Post(_drawer.Update);

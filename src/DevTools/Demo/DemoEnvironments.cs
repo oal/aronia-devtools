@@ -5,11 +5,11 @@ namespace Aronia.DevTools.Demo;
 /// <summary>How slow the made-up hosts are. The checks replace it to decide when each answer comes.</summary>
 public class Pace
 {
-    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c> or <c>history</c>.</param>
+    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c> or <c>more</c>.</param>
     /// <param name="about">The environment, type or id that is asked for.</param>
     public virtual Task Wait(string what, string about, CancellationToken ct) => Task.Delay(what switch
     {
-        "list" => 10, "open" => 350, "signin" => 2500, "table" => 120, "refresh" => 400, "entry" => 70, "references" => 160, "history" => 110, _ => 0,
+        "list" => 10, "open" => 350, "signin" => 2500, "table" => 120, "refresh" => 400, "entry" => 70, "references" => 160, "history" => 110, "listing" => 180, "record" => 90, "more" => 150, _ => 0,
     }, ct);
 
     /// <summary>Loads a table a bit at a time.</summary>
@@ -116,6 +116,12 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public async Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct) { await Ask("entry", id.ToString(), ct); return content.Detail(id, locale); }
     public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct) { await Ask("references", id.ToString(), ct); return content.IncomingTo(id); }
     public async Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) { await Ask("history", id.ToString(), ct); return content.History(id); }
+
+    private readonly Lazy<DemoListings> _listings = new(() => new(content, kind));
+    public IReadOnlyList<Listing> Listings => _listings.Value.All;
+    public async Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct) { await Ask("listing", listing, ct); return _listings.Value.List(listing, after); }
+    public async Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct) { await Ask("record", id, ct); return _listings.Value.Record(listing, id); }
+    public async Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct) { await Ask("more", section, ct); return _listings.Value.More(listing, id, section, after); }
     public void Dispose() => _closed.Cancel();
 }
 

@@ -23,7 +23,7 @@ public static class Ui
         Ink = B("#1b1838", "#eceaf8"), Ink2 = B("#4b4969", "#bab7d6"), Ink3 = B("#5c5a7b", "#9a97ba"), Thumb = B("#a5a3bf", "#5d587f"),
         Accent = B("#4a40b4", "#aeb3f7"), OnAccent = B("#ffffff", "#17152b"), Soft = B("#ebebfa", "#24244f"), SoftInk = B("#33298b", "#ccd0f7"),
         Good = B("#17703f", "#6fd49a"), Warn = B("#8f5200", "#f0b765"), Bad = B("#b4232b", "#ff8c8c"),
-        BadSoft = B("#fcecea", "#3a1719"), Match = B("#fbe3a6", "#5a4312"), Bar = B("#d3d1f0", "#3a3676");
+        BadSoft = B("#fcecea", "#3a1719"), WarnSoft = B("#fdf3e1", "#33260f"), GoodSoft = B("#dff3e7", "#143524"), Match = B("#fbe3a6", "#5a4312"), Bar = B("#d3d1f0", "#3a3676");
 
     public static readonly FontFamily Sans = new("avares://aronia-devtools/Assets#Figtree");
     public static readonly FontFamily Mono = new("avares://aronia-devtools/Assets#JetBrains Mono");
@@ -51,6 +51,18 @@ public static class Ui
     }
 
     public static IBrush Status(string status) => status switch { "published" => Good, "changed" => Warn, "scheduled" => Accent, _ => Ink3 };
+    /// <summary>The ink of a value. What leads somewhere looks like a link, unless its tone says more.</summary>
+    public static IBrush Of(Tone tone, bool leads = false, bool first = false) => tone switch
+    {
+        Tone.Good => Good, Tone.Attention => Warn, Tone.Bad => Bad, _ when leads => Accent, Tone.Quiet => Ink3, _ => first ? Ink : Ink2,
+    };
+
+    /// <summary>A sign with a shape of its own for each tone, so that colour isn't the only difference. Null for the tones that say nothing.</summary>
+    public static Control? Sign(Tone tone, double size = 14) => tone switch
+    {
+        Tone.Good => Icon(Check, Good, size), Tone.Attention => Icon(Warning, Warn, size), Tone.Bad => Icon(Stop, Bad, size), _ => null,
+    };
+
     public static string Short(int n) => n < 1000 ? n.ToString() : n < 10_000 ? $"{Math.Floor(n / 100.0) / 10:0.0}k" : n < 1_000_000 ? $"{n / 1000}k" : $"{n / 1_000_000}M";
 
     public static TextBlock Text(string? text, double size = 13, IBrush? ink = null, FontWeight weight = FontWeight.Normal, bool mono = false, bool wrap = false) =>
@@ -123,6 +135,7 @@ public static class Ui
         Server = "M2.5,3 L13.5,3 L13.5,7 L2.5,7 Z M2.5,9 L13.5,9 L13.5,13 L2.5,13 Z M5,5 L5.5,5 M5,11 L5.5,11", Refresh = "M13,8 A5,5 0 1 1 11.2,4.2 M11.4,1.8 L11.4,4.6 L8.6,4.6",
         Side = "M2.5,3 L13.5,3 L13.5,13 L2.5,13 Z M6,3 L6,13", Below = "M2.5,3 L13.5,3 L13.5,13 L2.5,13 Z M2.5,9 L13.5,9", Beside = "M2.5,3 L13.5,3 L13.5,13 L2.5,13 Z M9.5,3 L9.5,13",
         Columns = "M2.5,3 L13.5,3 L13.5,13 L2.5,13 Z M6.2,3 L6.2,13 M9.8,3 L9.8,13", Question = "M5.8,6 A2.2,2.2 0 1 1 8,8.4 L8,9.6 M8,12 L8,12.1",
+        Warning = "M8,2.5 L14,13 L2,13 Z M8,6.5 L8,9.3 M8,11.1 L8,11.2", Stop = "M8,2 A6,6 0 1 1 7.99,2 M5.8,5.8 L10.2,10.2 M10.2,5.8 L5.8,10.2", Info = "M8,2 A6,6 0 1 1 7.99,2 M8,7.4 L8,11 M8,5 L8,5.1",
         Half = "M8,2.5 A5.5,5.5 0 1 1 7.99,2.5 M8,2.5 L8,13.5 M8,5.5 L12.8,5.5 M8,8 L13.5,8 M8,10.5 L12.8,10.5";
 
     public static Control Icon(string data, IBrush? ink = null, double size = 16) => new Viewbox

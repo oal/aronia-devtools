@@ -26,26 +26,36 @@ public sealed class MainWindow : Window, IFrame
     private readonly TextBlock _who = Ui.Text("", 12, Ui.Ink3), _said = Ui.Text("", 12, Ui.Ink2), _traffic = Ui.Text("", 11.5, Ui.Ink3, mono: true);
     private readonly DispatcherTimer _quiet;
     private readonly List<Command> _commands;
+    private readonly ContentPlace _content;
+    private readonly PlaceBar _placeBar;
+    private readonly Tap _back, _sideTap;
+    // The lists that were opened in this environment, those places that know it, and where Back leads.
+    private readonly Dictionary<string, ListingPlace> _lists = [];
+    private readonly HashSet<IPlace> _entered = [];
+    private readonly List<(IPlace Place, IInputElement? Focus)> _past = [];
+    private List<Command> _ways = [];
+    // The list that was shown in the environment before, which the next one opens too.
+    private string? _last;
     private CancellationTokenSource _opening = new();
     private EnvironmentRef? _environment;
     private IWorkspace? _workspace;
 
     public Settings Settings { get; }
     public Overlays Overlays { get; } = new();
-    public IReadOnlyList<IPlace> Places { get; }
+    /// <summary>Content, and the lists that were opened in this environment.</summary>
+    public IReadOnlyList<IPlace> Places => [_content, .. _lists.Values];
     public IPlace Place { get; private set; }
     public IWorkspace? Workspace => _workspace;
 
     /// <summary>What stands in the way of the place: connecting, signing in, or a failure. Null when an environment is open.</summary>
     public Control? State => _state.Child;
     public string Message => _said.Text ?? "";
-    public ContentPlace Content_ => (ContentPlace)Places[0];
+    public ContentPlace Content_ => _content;
 
     public MainWindow(IEnvironments environments, Settings settings)
     {
         (_environments, Settings) = (environments, settings);
-        Places = [new ContentPlace(this)];
-        Place = Places[0];
+        Place = _content = new ContentPlace(this);
         Title = Product;
         (Width, Height, MinWidth, MinHeight) = (settings.Width, settings.Height, 760, 480);
         (Background, WindowState) = (Ui.Surface, settings.Maximized ? WindowState.Maximized : WindowState.Normal);
@@ -57,7 +67,8 @@ public sealed class MainWindow : Window, IFrame
             new("Window", "Open an environment", "Ctrl+O", ChooseEnvironment),
             new("Window", "Try again", "F5, Ctrl+R", () => Open(_environment!), () => _environment is not null && _workspace is null && !_connecting),
             new("Window", "Run a command", "Ctrl+P", ShowPalette),
-            new("Window", "Show or hide the sidebar", "Ctrl+B", () => { Settings.Sidebar = !Settings.Sidebar; Sidebar(); Settings.Touch(); }),
+            new("Window", "Show or hide the sidebar", "Ctrl+B", () => { Settings.Sidebar = !Settings.Sidebar; Sidebar(); Settings.Touch(); }, () => _workspace is null || Place.Side is not null),
+            new("Window", "Back to the place before", "Alt+Left", Back, () => _past.Count > 0 && !Place.CanGoBack),
             new("Window", "Light or dark theme", "F6", () => Choose(Ui.Dark ? ThemeChoice.Light : ThemeChoice.Dark)),
             new("Window", "Theme: as the system", null, () => Choose(ThemeChoice.System)),
             new("Window", "Theme: light", null, () => Choose(ThemeChoice.Light)),
@@ -65,7 +76,12 @@ public sealed class MainWindow : Window, IFrame
             new("Window", "Keyboard shortcuts", "F1, ?", ShowShortcuts),
         ];
 
-        var bar = Ui.Box(Ui.Cells("Auto,Auto,*,Auto", "Auto", Ui.IconButton(Ui.Side, "Show or hide the sidebar", () => Run("Show or hide the sidebar"), "Ctrl+B").At(), _chip.Margin(6).At(1),
+        _sideTap = Ui.IconButton(Ui.Side, "Show or hide the sidebar", () => Run("Show or hide the sidebar"), "Ctrl+B");
+        _back = Ui.IconButton(Ui.Left, "Back to the place before", Back, "Alt+Left");
+        _placeBar = new(ChoosePlace);
+        var places = Ui.Cells("Auto,*", "Auto", _back.Margin(0, 0, 4).At(), _placeBar.At(1));
+        places.VerticalAlignment = VerticalAlignment.Center;
+        var bar = Ui.Box(Ui.Cells("Auto,Auto,*,Auto", "Auto", _sideTap.At(), _chip.Margin(6).At(1), places.Margin(14, 0, 8).At(2),
             Ui.Across(2,
                 Ui.IconButton(Ui.Search, "Run a command", ShowPalette, "Ctrl+P"),
                 Ui.IconButton(Ui.Half, "Light or dark theme", () => Run("Light or dark theme"), "F6"),
@@ -86,7 +102,7 @@ public sealed class MainWindow : Window, IFrame
         KeyDown += (_, e) => { if (e is { Handled: false, KeySymbol: "?", Source: not TextBox }) { e.Handled = true; ShowShortcuts(); } };
         SizeChanged += (_, _) => { if (IsVisible) { Settings.Pixels = Bounds.Width * Bounds.Height * RenderScaling * RenderScaling; } if (WindowState == WindowState.Normal && IsVisible) { (Settings.Width, Settings.Height) = (Bounds.Width, Bounds.Height); Settings.Touch(); } };
         PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty && WindowState != WindowState.Minimized) { Settings.Maximized = WindowState == WindowState.Maximized; Settings.Touch(); } };
-        Closed += (_, _) => { _opening.Cancel(); Place.Enter(null); _workspace?.Dispose(); Settings.Flush(); };
+        Closed += (_, _) => { _opening.Cancel(); LeavePlaces(); _workspace?.Dispose(); Settings.Flush(); };
         Opened += async (_, _) => await StartAsync();
     }
 
@@ -159,7 +175,8 @@ public sealed class MainWindow : Window, IFrame
             Settings.Touch();
             (_state.Child, _state.IsVisible) = (null, false);
             Update();
-            Place.Enter(workspace);
+            Ways(workspace);
+            Show(workspace.Listings.FirstOrDefault(l => l.Key == _last) is { } last ? List(last) : _content);
             if (!Overlays.Open) { Place.Focus(); }
         }
         catch (Exception e)
@@ -175,7 +192,7 @@ public sealed class MainWindow : Window, IFrame
     {
         _opening.Cancel();
         _opening = new();
-        Place.Enter(null);
+        LeavePlaces();
         _workspace?.Dispose();
         (_workspace, _environment) = (null, environment);
         Chip();
@@ -226,6 +243,92 @@ public sealed class MainWindow : Window, IFrame
 
     public void SignedOut(DevToolsException error) { Leave(_environment); Fail(error); }
 
+    // Places.
+
+    private ListingPlace List(Listing listing) => _lists.TryGetValue(listing.Key, out var place) ? place : _lists[listing.Key] = new(this, listing);
+
+    /// <summary>Shows a place. It gets to know the environment the first time it is shown there, so a list nobody opens asks for nothing.</summary>
+    private void Show(IPlace place)
+    {
+        Place.View.IsVisible = false;
+        Place = place;
+        if (!_body.Children.Contains(place.View)) { _body.Children.Insert(0, place.View); }
+        if (_workspace is { } workspace)
+        {
+            _last = (place as ListingPlace)?.Listing.Key;
+            Sidebar();
+            if (_entered.Add(place)) { place.Enter(workspace); }
+        }
+        Update();
+    }
+
+    public void Go(IPlace place)
+    {
+        if (place != Place) { _past.Clear(); }
+        Show(place);
+        place.Focus();
+    }
+
+    public void Follow(Target target, string? title)
+    {
+        if (_workspace is not { } workspace) { return; }
+        var from = (Place, FocusManager?.GetFocusedElement());
+        switch (target)
+        {
+            case EntryTarget entry:
+                Remember();
+                Show(_content);
+                _content.Visit(entry, from.Place.Title);
+                break;
+            case RecordTarget record when workspace.Listings.FirstOrDefault(l => l.Key == record.Listing) is { } listing:
+                Remember();
+                var place = List(listing);
+                Show(place);
+                place.Open(record.Id, title);
+                break;
+            default: Say("This host doesn't show what that leads to"); break;
+        }
+        Update();
+        void Remember() { if (from.Place is not ContentPlace) { _past.Add(from); } }
+    }
+
+    private void Back()
+    {
+        if (_past.Count == 0) { return; }
+        var (place, focus) = _past[^1];
+        _past.RemoveAt(_past.Count - 1);
+        Show(place);
+        UpdateLayout();
+        if (focus is Control { IsEffectivelyVisible: true } c && GetTopLevel(c) is not null) { c.Focus(); } else { place.Focus(); }
+    }
+
+    private void LeavePlaces()
+    {
+        foreach (var place in _entered) { place.Enter(null); }
+        _entered.Clear();
+        _past.Clear();
+        _ways = [];
+        foreach (var list in _lists.Values) { _body.Children.Remove(list.View); }
+        _lists.Clear();
+        Place = _content;
+    }
+
+    /// <summary>The commands that lead to a place or a type, the same wherever the person is.</summary>
+    private void Ways(IWorkspace workspace)
+    {
+        _ways = [.. _content.TypeCommands(workspace)];
+        if (workspace.Listings.Count == 0) { return; }
+        _ways.Add(new("Places", "Go to Content", "Alt+1", () => Go(_content)));
+        for (var i = 0; i < workspace.Listings.Count; i++)
+        {
+            var listing = workspace.Listings[i];
+            _ways.Add(new("Places", $"Go to {listing.Label}", i < 8 ? $"Alt+{i + 2}" : null, () => Go(List(listing))));
+        }
+    }
+
+    private void ChoosePlace(Control anchor) =>
+        Menu.Show(Overlays, anchor, "Places", _ways.Where(w => w.Group == "Places").Select(w => new Menu.Item(w.Title["Go to ".Length..], w.Run!, w.Title["Go to ".Length..] == Place.Title)));
+
     // The frame's own parts.
 
     private bool Production => _workspace?.EnvironmentKind.Equals("production", StringComparison.OrdinalIgnoreCase) == true;
@@ -247,7 +350,9 @@ public sealed class MainWindow : Window, IFrame
 
     private void Sidebar()
     {
-        _side.Child = Place.Side;
+        // A place without a sidebar leaves it in its state for the next one.
+        if (Place.Side is { } side) { _side.Child = side; }
+        (_sideTap.IsEnabled, _sideTap.Opacity) = (Place.Side is not null, Place.Side is not null ? 1 : .4);
         _side.IsVisible = Settings.Sidebar && Place.Side is not null && _workspace is not null;
         Place.View.IsVisible = _workspace is not null;
     }
@@ -256,6 +361,10 @@ public sealed class MainWindow : Window, IFrame
     {
         Chip();
         Sidebar();
+        var places = _ways.Where(w => w.Group == "Places").Select(w => (w.Title["Go to ".Length..], w.Keys, w.Run!)).ToList();
+        _placeBar.Show(places, Math.Max(0, places.FindIndex(p => p.Item1 == Place.Title)));
+        _back.IsVisible = _past.Count > 0;
+        if (_past.Count > 0) { ToolTip.SetTip(_back, Ui.Keys($"Back to {_past[^1].Place.Title} (Alt+Left)")); }
         var environment = _workspace is null ? _environment?.Name : _workspace.Environment.Name + (Production && _workspace.Environment.Name != "production" ? ", production" : "");
         Title = string.Join(" - ", new[] { Place.Subject, environment, Product }.Where(t => !string.IsNullOrEmpty(t)));
         _who.Text = _workspace is null ? "" : $"{_workspace.Actor}, Aronia {_workspace.HostVersion}";
@@ -285,7 +394,7 @@ public sealed class MainWindow : Window, IFrame
 
     // Commands.
 
-    public IEnumerable<Command> Commands => _commands.Concat(Place.Commands);
+    public IEnumerable<Command> Commands => _commands.Concat(Place.Commands).Concat(_ways);
 
     public void Run(string title) => Run(Commands.First(c => c.Title == title));
 

@@ -83,6 +83,9 @@ public sealed class Bed(MainWindow window, HeldPace pace)
     public GridSurface Grid => Place.Grid;
     public QueryLine Line => Place.Line;
     public Drawer Drawer => Place.Drawer;
+    /// <summary>The list of records that is shown.</summary>
+    public ListingPlace List => (ListingPlace)window.Place;
+    public Sheet Sheet => List.Drawer.Pane!.Sheet;
     public static readonly RawInputModifiers Ctrl = RawInputModifiers.Control, Shift = RawInputModifiers.Shift, Alt = RawInputModifiers.Alt;
     public string? Clipboard => window.Clipboard is { } c ? Avalonia.Input.Platform.ClipboardExtensions.TryGetTextAsync(c).GetAwaiter().GetResult() : null;
 
@@ -108,6 +111,17 @@ public sealed class Bed(MainWindow window, HeldPace pace)
 
     /// <summary>Waits for the answer to a large table's query, which comes from another thread.</summary>
     public Task Answered() => Until(() => !Place.Busy, "the answer");
+
+    /// <summary>Goes to a list by its name in the top bar, or in the menu that the names fold into.</summary>
+    public async Task Open(string listing)
+    {
+        if (Find(listing) is null) { await Click(Button("Places: ")); }
+        await Click(Button(listing));
+        await Until(() => window.Place is ListingPlace { Reading: false, Busy: false }, listing);
+    }
+
+    /// <summary>Waits for the chosen record.</summary>
+    public Task Record() => Until(() => List.Drawer is { Current.Id: not null, Pane.Detail: not null }, "the record");
 
     public async Task Go(string text) { Place.Go(text); await Until(() => Place.Table is not null && !Place.Busy, text); }
 
@@ -156,5 +170,7 @@ public sealed class Bed(MainWindow window, HeldPace pace)
         window.CaptureRenderedFrame()!.Save(Path.Combine(path, name + ".png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
     }
 
-    private static string Root { get { var d = AppContext.BaseDirectory; while (!File.Exists(Path.Combine(d, "AGENTS.md"))) { d = Path.GetDirectoryName(d)!; } return d; } }
+    // From the source, because the build may be in a folder outside the repository.
+    private static string Root { get; } = Repository();
+    private static string Repository([System.Runtime.CompilerServices.CallerFilePath] string file = "") => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, "..", ".."));
 }
