@@ -13,7 +13,7 @@ public class EnvironmentTests
         return "{\"version\":1,\"hosts\":{" + string.Join(",", entries) + "},\"targets\":{}}";
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task ListsProjectEnvironmentsThenCredentialHostsHttpsBeforeLocalhost()
     {
         using var temp = new TempDirectory();
@@ -58,7 +58,7 @@ public class EnvironmentTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task ListsExtraLocalhostHostAfterHttpsHosts()
     {
         using var temp = new TempDirectory();
@@ -74,7 +74,7 @@ public class EnvironmentTests
         Assert.Equal(["remote.example.com", "127.0.0.1:5290", "localhost:5280"], list.Select(e => e.Name));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task KeepsExpiredEnvironmentsAndSaysWhetherTheyAreSignedIn()
     {
         using var temp = new TempDirectory();
@@ -93,7 +93,7 @@ public class EnvironmentTests
         Assert.True(list.Single(e => e.Name == "good.example.com").SignedIn);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task AgentTokenIsUsedOnlyWhenAroniaAgentIsOne()
     {
         using var temp = new TempDirectory();
@@ -116,7 +116,7 @@ public class EnvironmentTests
         Assert.False(agentList[0].SignedIn);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task EnvironmentTokenMakesEveryEnvironmentSignedIn()
     {
         using var temp = new TempDirectory();
@@ -132,7 +132,7 @@ public class EnvironmentTests
         Assert.True(list[0].SignedIn);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task OpenWithoutAnyTokenFailsNotSignedInWithoutRequests()
     {
         using var temp = new TempDirectory();
@@ -147,7 +147,7 @@ public class EnvironmentTests
         Assert.Equal(Failure.NotSignedIn, error.Failure);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task OpenUsesTheStoredTokenForTheMode()
     {
         using var temp = new TempDirectory();
@@ -179,7 +179,7 @@ public class EnvironmentTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task SignInOnLoopbackStoresTheUserToken()
     {
         using var temp = new TempDirectory();

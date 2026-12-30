@@ -9,7 +9,7 @@ namespace Explorer.Host.Tests;
 
 public class HostSessionTests
 {
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task RetriesOnceOnConnectionFailure()
     {
         var calls = 0;
@@ -28,7 +28,7 @@ public class HostSessionTests
         Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task FailsUnreachableAfterSecondConnectionFailure()
     {
         var handler = new FakeHandler((request, _) => throw new HttpRequestException("still down"));
@@ -39,7 +39,7 @@ public class HostSessionTests
         Assert.Equal(2, handler.Requests.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task Maps401ToNotSignedIn()
     {
         var handler = new FakeHandler((request, _) => Reply.Json(
@@ -52,7 +52,7 @@ public class HostSessionTests
         Assert.Single(handler.Requests);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task Maps403ToRefusedAnd404ToNotFound()
     {
         var forbidden = new FakeHandler((request, _) => Reply.Json("""{"detail":"No access"}""", 403));
@@ -71,7 +71,7 @@ public class HostSessionTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task MapsInvalidJsonToNotAronia()
     {
         var handler = new FakeHandler((request, _) => Reply.Json("<html>hello</html>"));
@@ -80,7 +80,7 @@ public class HostSessionTests
         Assert.Equal(Failure.NotAronia, error.Failure);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task WaitsForRetryAfterOn429And503()
     {
         var calls = 0;
@@ -107,7 +107,7 @@ public class HostSessionTests
         Assert.Equal(3, session.Traffic.Requests);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task RunsAtMostSixRequestsAtOnce()
     {
         var active = 0;
@@ -127,7 +127,7 @@ public class HostSessionTests
         });
         using var session = new HostSession(new Uri(Sample.Base), "tok", false, handler);
         var tasks = Enumerable.Range(0, 18).Select(_ => session.GetJsonAsync("api/authoring/v1/meta", CancellationToken.None)).ToArray();
-        var docs = await Task.WhenAll(tasks);
+        var docs = await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10));
         foreach (var doc in docs)
         {
             doc.Dispose();
@@ -136,7 +136,7 @@ public class HostSessionTests
         Assert.True(max > 1, $"expected concurrent requests, got {max}");
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task RefreshesTokenOnceOn401()
     {
         var calls = 0;
@@ -161,7 +161,7 @@ public class HostSessionTests
         Assert.Equal("new", handler.Requests[1].Bearer);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task SendsProductUserAgentAndCliHeaders()
     {
         var handler = new FakeHandler((request, _) => Reply.Json("{}"));
@@ -187,7 +187,7 @@ public class HostSessionTests
         Assert.StartsWith("aronia-devtools/", agentRequest.UserAgent);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task RefusesPathsOffTheHost()
     {
         var handler = new FakeHandler((request, _) => Reply.Json("{}"));
@@ -197,7 +197,7 @@ public class HostSessionTests
         Assert.Empty(handler.Requests);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task Maps400ToRefusedAnd500ToUnreachable()
     {
         var bad = new FakeHandler((request, _) => Reply.Json("""{"detail":"Bad value"}""", 400));

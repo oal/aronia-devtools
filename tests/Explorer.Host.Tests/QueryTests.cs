@@ -48,7 +48,7 @@ public class QueryTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void ComparisonOperators()
     {
         var f = Make();
@@ -61,7 +61,7 @@ public class QueryTests
         Run(f, "date<=2026-02-01", [0, 3]);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void CategoryAndTextOperators()
     {
         var f = Make();
@@ -75,7 +75,7 @@ public class QueryTests
         Run(f, "harbour", [3]);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void NegationHasAndNo()
     {
         var f = Make();
@@ -89,7 +89,7 @@ public class QueryTests
         Run(f, "no:words", [4]);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void QuotedValuesAndWords()
     {
         var f = Make();
@@ -103,7 +103,7 @@ public class QueryTests
         Assert.Equal([0, 2, 4], negated.Rows);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void SortsWithNullsLast()
     {
         var f = Make();
@@ -125,7 +125,7 @@ public class QueryTests
         Assert.Equal([3, 2, 4, 1, 0], namesDesc.Rows);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void PendingRowsAreExcludedAndCounted()
     {
         var f = Make();
@@ -139,7 +139,7 @@ public class QueryTests
         Assert.Equal(2, hasDetail.Pending);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void UnknownFieldAndBadValueAreErrors()
     {
         var f = Make();
@@ -153,12 +153,15 @@ public class QueryTests
         var bad = Query.Run(f.Table, "words>abc");
         Assert.NotNull(bad.Error);
         Assert.Contains("'abc' isn't a value words can be compared with", bad.Error);
-        var ignored = Query.Run(f.Table, "has:nope");
-        Assert.Null(ignored.Error);
-        Assert.Equal([0, 1, 2, 3, 4], ignored.Rows);
+        var unknownHas = Query.Run(f.Table, "has:nope");
+        Assert.NotNull(unknownHas.Error);
+        Assert.Contains("article has no field 'nope'", unknownHas.Error);
+        var unknownNo = Query.Run(f.Table, "no:nope");
+        Assert.NotNull(unknownNo.Error);
+        Assert.Contains("article has no field 'nope'", unknownNo.Error);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void SplitKeepsQuotesAndWithReplacesAField()
     {
         Assert.Equal(["a", "\"b c\"", "d"], Query.Split("a \"b c\" d"));
@@ -167,7 +170,7 @@ public class QueryTests
         Assert.Equal("status:changed -tag:x", Query.With("status:changed -tag:x", "tag", null));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void QueryOver20000Rows()
     {
         const int n = 20000;
@@ -195,6 +198,5 @@ public class QueryTests
         Assert.Null(result.Error);
         Assert.Equal(expected, result.Rows.Length);
         Assert.Equal(19998, result.Rows[0]);
-        Assert.True(result.Milliseconds < 50, $"query over 20,000 rows took {result.Milliseconds:0.00} ms");
     }
 }

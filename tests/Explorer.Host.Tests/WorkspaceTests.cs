@@ -7,7 +7,7 @@ namespace Explorer.Host.Tests;
 
 public class WorkspaceTests
 {
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task OpensMetaSchemaAndSitesInParallelAndKeepsEntryTypesOnly()
     {
         var schemaTypes = new[]
@@ -52,7 +52,7 @@ public class WorkspaceTests
         Assert.Equal(3, handler.Requests.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task RejectsMarkupFromSomethingThatIsNotAnAroniaHost()
     {
         var handler = new FakeHandler((request, _) => request.RequestUri!.AbsolutePath switch
@@ -66,7 +66,7 @@ public class WorkspaceTests
         Assert.Equal(Failure.NotAronia, error.Failure);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task UnknownTypeFailsNotFound()
     {
         var schemaTypes = Sample.Type("article", "entry", Sample.Field("heading", "text"));

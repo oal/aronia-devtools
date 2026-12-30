@@ -1,10 +1,95 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using Aronia.Explorer.Core;
 
 namespace Aronia.Explorer.Host;
 
-/// <summary>Per-column storage for one table snapshot. Arrays have the snapshot's capacity; rows are published by count.</summary>
+/// <summary>
+/// Sparse fixed-size chunks of values. A column allocates a chunk only when a row in it is set,
+/// so a table grows with the listing instead of reserving the maximum up front. Readers take no lock.
+/// </summary>
+internal sealed class Chunks<T>
+{
+    public const int Size = 256;
+    private const int Slots = 79; // 79 * 256 = 20224, over EntryTable.MaxRows
+    private readonly T _initial;
+    private readonly T[]?[] _chunks = new T[]?[Slots];
+
+    public Chunks(T initial = default!)
+    {
+        _initial = initial;
+    }
+
+    public int AllocatedChunks
+    {
+        get
+        {
+            var count = 0;
+            for (var i = 0; i < Slots; i++)
+            {
+                if (Volatile.Read(ref _chunks[i]) is not null)
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+    }
+
+    public T Get(int row)
+    {
+        var slot = row / Size;
+        if ((uint)slot >= Slots)
+        {
+            return _initial;
+        }
+        var chunk = Volatile.Read(ref _chunks[slot]);
+        return chunk is null ? _initial : chunk[row % Size];
+    }
+
+    public void Set(int row, T value)
+    {
+        var slot = row / Size;
+        if ((uint)slot >= Slots)
+        {
+            return;
+        }
+        var chunk = Volatile.Read(ref _chunks[slot]);
+        if (chunk is null)
+        {
+            var created = new T[Size];
+            if (!EqualityComparer<T>.Default.Equals(_initial, default!))
+            {
+                Array.Fill(created, _initial);
+            }
+            chunk = Interlocked.CompareExchange(ref _chunks[slot], created, null) ?? created;
+        }
+        chunk[row % Size] = value;
+    }
+}
+
+/// <summary>Per-row flags with release/acquire barriers, so values written before the flag are seen after it.</summary>
+internal sealed class RowFlags
+{
+    private readonly Chunks<byte> _chunks = new();
+
+    public byte Get(int row)
+    {
+        var value = _chunks.Get(row);
+        if (value != 0)
+        {
+            Interlocked.MemoryBarrier();
+        }
+        return value;
+    }
+
+    public void Set(int row, byte value)
+    {
+        Interlocked.MemoryBarrier();
+        _chunks.Set(row, value);
+    }
+}
+
+/// <summary>Per-column storage for one table snapshot. Rows are published by count and by the row's detailed flag.</summary>
 internal abstract class ColumnData
 {
     public abstract Cell CellAt(int row);
@@ -20,238 +105,283 @@ internal abstract class ColumnData
 /// <summary>A field column: its cells are Pending until the row's fields have been read.</summary>
 internal abstract class FieldColumnData : ColumnData
 {
-    private readonly byte[]? _detailed;
-    private readonly EntryRef[]?[]? _refs;
+    private readonly RowFlags? _detailed;
+    private Chunks<EntryRef[]?>? _refs;
 
-    protected FieldColumnData(byte[]? detailed, int capacity, bool refs)
+    protected FieldColumnData(RowFlags? detailed)
     {
         _detailed = detailed;
-        if (refs)
-        {
-            _refs = new EntryRef[]?[capacity];
-        }
     }
 
-    protected bool Pending(int row) => _detailed is not null && Volatile.Read(ref _detailed[row]) == 0;
+    protected bool Pending(int row) => _detailed is not null && _detailed.Get(row) == 0;
+
+    /// <summary>True once this column has kept at least one nested reference.</summary>
+    public bool HasRefsStorage => Volatile.Read(ref _refs) is not null;
 
     public void SetRefs(int row, EntryRef[] refs)
     {
-        if (_refs is not null)
+        var storage = Volatile.Read(ref _refs);
+        if (storage is null)
         {
-            _refs[row] = refs;
+            var created = new Chunks<EntryRef[]?>();
+            storage = Interlocked.CompareExchange(ref _refs, created, null) ?? created;
         }
+        storage.Set(row, refs);
     }
 
-    public override IReadOnlyList<EntryRef> Refs(int row) =>
-        _refs is not null && _refs[row] is { } refs ? refs : [];
+    public override IReadOnlyList<EntryRef> Refs(int row)
+    {
+        var storage = Volatile.Read(ref _refs);
+        return storage?.Get(row) ?? [];
+    }
 
     protected void CopyRefsFrom(FieldColumnData source, int sourceRow, int row)
     {
-        if (_refs is not null && source._refs is not null)
+        var storage = source._refs;
+        if (storage is null)
         {
-            _refs[row] = source._refs[sourceRow];
+            return;
+        }
+        var refs = storage.Get(sourceRow);
+        if (refs is not null)
+        {
+            SetRefs(row, refs);
         }
     }
 }
 
 internal sealed class TextData : FieldColumnData
 {
-    private readonly string?[] _values;
+    private readonly Chunks<string?> _values;
 
-    public TextData(byte[]? detailed, int capacity, bool refs = true) : base(detailed, capacity, refs) => _values = new string?[capacity];
+    public TextData(RowFlags? detailed, bool refs = true) : base(detailed) => _values = new Chunks<string?>((string?)null);
 
-    public void Set(int row, string? value) => _values[row] = value;
+    public int AllocatedChunks => _values.AllocatedChunks;
 
-    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _values[row] is null ? Cell.Null : Cell.Value;
+    public void Set(int row, string? value) => _values.Set(row, value);
 
-    public override string? Text(int row) => _values[row];
+    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _values.Get(row) is null ? Cell.Null : Cell.Value;
 
-    public override int Compare(int a, int b) => string.Compare(_values[a], _values[b], StringComparison.OrdinalIgnoreCase);
+    public override string? Text(int row) => Pending(row) ? null : _values.Get(row);
+
+    public override int Compare(int a, int b) => string.Compare(Pending(a) ? null : _values.Get(a), Pending(b) ? null : _values.Get(b), StringComparison.OrdinalIgnoreCase);
 
     public override void CopyRow(ColumnData source, int sourceRow, int row)
     {
-        _values[row] = ((TextData)source)._values[sourceRow];
+        _values.Set(row, ((TextData)source)._values.Get(sourceRow));
         CopyRefsFrom((FieldColumnData)source, sourceRow, row);
     }
 }
 
 internal sealed class NumberData : FieldColumnData
 {
-    private readonly double[] _values;
+    private readonly Chunks<double> _values;
 
-    public NumberData(byte[]? detailed, int capacity) : base(detailed, capacity, refs: false) => _values = new double[capacity];
+    public NumberData(RowFlags? detailed) : base(detailed) => _values = new Chunks<double>(double.NaN);
 
-    public void Set(int row, double value) => _values[row] = value;
+    public void Set(int row, double value) => _values.Set(row, value);
 
-    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : double.IsNaN(_values[row]) ? Cell.Null : Cell.Value;
+    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : double.IsNaN(_values.Get(row)) ? Cell.Null : Cell.Value;
 
-    public override string? Text(int row) => double.IsNaN(_values[row]) ? null : Format(_values[row]);
+    public override string? Text(int row) => Pending(row) ? null : double.IsNaN(_values.Get(row)) ? null : Format(_values.Get(row));
 
-    public override double Number(int row) => _values[row];
+    public override double Number(int row) => Pending(row) ? double.NaN : _values.Get(row);
 
     public static string Format(double value) =>
         value == Math.Floor(value) && Math.Abs(value) < 1e15
             ? ((long)value).ToString(CultureInfo.InvariantCulture)
             : value.ToString("G", CultureInfo.InvariantCulture);
 
-    public override int Compare(int a, int b) => _values[a].CompareTo(_values[b]);
+    public override int Compare(int a, int b) => _values.Get(a).CompareTo(_values.Get(b));
 
-    public override void CopyRow(ColumnData source, int sourceRow, int row) => _values[row] = ((NumberData)source)._values[sourceRow];
+    public override void CopyRow(ColumnData source, int sourceRow, int row) => _values.Set(row, ((NumberData)source)._values.Get(sourceRow));
 }
 
 internal sealed class DateData : FieldColumnData
 {
-    private readonly long[] _ticks;
+    private readonly Chunks<long> _values;
     private readonly string _format;
 
-    public DateData(byte[]? detailed, int capacity, bool withTime) : base(detailed, capacity, refs: false)
+    public DateData(RowFlags? detailed, bool withTime) : base(detailed)
     {
-        _ticks = new long[capacity];
+        _values = new Chunks<long>(0);
         _format = withTime ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd";
     }
 
-    public void Set(int row, long ticks) => _ticks[row] = ticks;
+    public void Set(int row, long ticks) => _values.Set(row, ticks);
 
-    public long Get(int row) => _ticks[row];
+    public long Get(int row) => _values.Get(row);
 
-    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _ticks[row] == 0 ? Cell.Null : Cell.Value;
+    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _values.Get(row) == 0 ? Cell.Null : Cell.Value;
 
-    public override string? Text(int row) =>
-        _ticks[row] == 0 ? null : new DateTime(_ticks[row], DateTimeKind.Utc).ToString(_format, CultureInfo.InvariantCulture);
+    public override string? Text(int row)
+    {
+        if (Pending(row))
+        {
+            return null;
+        }
+        var ticks = _values.Get(row);
+        return ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc).ToString(_format, CultureInfo.InvariantCulture);
+    }
 
-    public override double Number(int row) => _ticks[row] == 0 ? double.NaN : _ticks[row];
+    public override double Number(int row)
+    {
+        if (Pending(row))
+        {
+            return double.NaN;
+        }
+        var ticks = _values.Get(row);
+        return ticks == 0 ? double.NaN : ticks;
+    }
 
-    public override int Compare(int a, int b) => _ticks[a].CompareTo(_ticks[b]);
+    public override int Compare(int a, int b) => _values.Get(a).CompareTo(_values.Get(b));
 
-    public override void CopyRow(ColumnData source, int sourceRow, int row) => _ticks[row] = ((DateData)source)._ticks[sourceRow];
+    public override void CopyRow(ColumnData source, int sourceRow, int row) => _values.Set(row, ((DateData)source)._values.Get(sourceRow));
 }
 
 internal sealed class BoolData : FieldColumnData
 {
     private static readonly string[] Names = ["false", "true"];
-    private readonly sbyte[] _values;
+    private readonly Chunks<sbyte> _values;
 
-    public BoolData(byte[]? detailed, int capacity) : base(detailed, capacity, refs: false)
+    public BoolData(RowFlags? detailed) : base(detailed) => _values = new Chunks<sbyte>((sbyte)-1);
+
+    public void Set(int row, bool value) => _values.Set(row, value ? (sbyte)1 : (sbyte)0);
+
+    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _values.Get(row) < 0 ? Cell.Null : Cell.Value;
+
+    public override string? Text(int row)
     {
-        _values = new sbyte[capacity];
-        Array.Fill(_values, (sbyte)-1);
+        if (Pending(row))
+        {
+            return null;
+        }
+        var value = _values.Get(row);
+        return value < 0 ? null : Names[value];
     }
-
-    public void Set(int row, bool value) => _values[row] = value ? (sbyte)1 : (sbyte)0;
-
-    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _values[row] < 0 ? Cell.Null : Cell.Value;
-
-    public override string? Text(int row) => _values[row] < 0 ? null : Names[_values[row]];
 
     public override IReadOnlyList<string>? Categories => Names;
 
-    public override int Category(int row) => _values[row];
+    public override int Category(int row) => Pending(row) ? -1 : _values.Get(row);
 
-    public override int Compare(int a, int b) => _values[a].CompareTo(_values[b]);
+    public override int Compare(int a, int b) => _values.Get(a).CompareTo(_values.Get(b));
 
-    public override void CopyRow(ColumnData source, int sourceRow, int row) => _values[row] = ((BoolData)source)._values[sourceRow];
+    public override void CopyRow(ColumnData source, int sourceRow, int row) => _values.Set(row, ((BoolData)source)._values.Get(sourceRow));
 }
 
 internal sealed class EnumData : FieldColumnData
 {
-    private readonly string?[] _values;
-    private readonly int[] _categories;
+    private readonly Chunks<string?> _values;
+    private readonly Chunks<int> _categories;
     private readonly CategorySet _set;
 
-    public EnumData(byte[]? detailed, int capacity, IEnumerable<string>? seed = null, bool refs = false) : base(detailed, capacity, refs)
+    public EnumData(RowFlags? detailed, IEnumerable<string>? seed = null, bool refs = false) : base(detailed)
     {
-        _values = new string?[capacity];
-        _categories = new int[capacity];
-        Array.Fill(_categories, -1);
+        _values = new Chunks<string?>((string?)null);
+        _categories = new Chunks<int>(-1);
         _set = new CategorySet(seed);
     }
 
     public void Set(int row, string value)
     {
         var index = _set.Intern(value);
-        _values[row] = _set.ValueAt(index);
-        _categories[row] = index;
+        _values.Set(row, _set.ValueAt(index));
+        _categories.Set(row, index);
     }
 
     public override IReadOnlyList<string>? Categories => _set.Values;
 
-    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _values[row] is null ? Cell.Null : Cell.Value;
+    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _values.Get(row) is null ? Cell.Null : Cell.Value;
 
-    public override string? Text(int row) => _values[row];
+    public override string? Text(int row) => Pending(row) ? null : _values.Get(row);
 
-    public override int Category(int row) => _categories[row];
+    public override int Category(int row) => Pending(row) ? -1 : _categories.Get(row);
 
     public override void CopyRow(ColumnData source, int sourceRow, int row)
     {
         var other = (EnumData)source;
-        _values[row] = other._values[sourceRow];
-        _categories[row] = other._categories[sourceRow];
+        _values.Set(row, other._values.Get(sourceRow));
+        _categories.Set(row, other._categories.Get(sourceRow));
     }
 }
 
 internal sealed class RefData : FieldColumnData
 {
-    private readonly Guid[] _ids;
-    private readonly string?[] _types;
-    private readonly string?[] _titles;
-    private readonly int[] _categories;
+    private readonly Chunks<Guid> _ids;
+    private readonly Chunks<string?> _types;
+    private readonly Chunks<string?> _titles;
+    private readonly Chunks<int> _categories;
     private readonly CategorySet _set;
 
-    public RefData(byte[]? detailed, int capacity, IEnumerable<string>? seed = null) : base(detailed, capacity, refs: false)
+    public RefData(RowFlags? detailed, IEnumerable<string>? seed = null) : base(detailed)
     {
-        _ids = new Guid[capacity];
-        _types = new string?[capacity];
-        _titles = new string?[capacity];
-        _categories = new int[capacity];
-        Array.Fill(_categories, -1);
+        _ids = new Chunks<Guid>(Guid.Empty);
+        _types = new Chunks<string?>((string?)null);
+        _titles = new Chunks<string?>((string?)null);
+        _categories = new Chunks<int>(-1);
         _set = new CategorySet(seed);
     }
 
     public void Set(int row, EntryRef reference)
     {
-        _ids[row] = reference.Id;
-        _types[row] = reference.Type;
-        _titles[row] = reference.Title;
-        _categories[row] = _set.Intern(reference.Title ?? reference.Id.ToString());
+        _ids.Set(row, reference.Id);
+        _types.Set(row, reference.Type);
+        _titles.Set(row, reference.Title);
+        _categories.Set(row, _set.Intern(reference.Title ?? reference.Id.ToString()));
     }
 
     public override IReadOnlyList<string>? Categories => _set.Values;
 
-    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _ids[row] == Guid.Empty ? Cell.Null : Cell.Value;
+    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _ids.Get(row) == Guid.Empty ? Cell.Null : Cell.Value;
 
-    public override string? Text(int row) => _ids[row] == Guid.Empty ? null : _titles[row] ?? _ids[row].ToString();
+    public override string? Text(int row)
+    {
+        if (Pending(row))
+        {
+            return null;
+        }
+        var id = _ids.Get(row);
+        return id == Guid.Empty ? null : _titles.Get(row) ?? id.ToString();
+    }
 
-    public override IReadOnlyList<EntryRef> Refs(int row) =>
-        _ids[row] == Guid.Empty ? [] : [new EntryRef(_ids[row], _types[row] ?? "", _titles[row])];
+    public override IReadOnlyList<EntryRef> Refs(int row)
+    {
+        if (Pending(row))
+        {
+            return [];
+        }
+        var id = _ids.Get(row);
+        return id == Guid.Empty ? [] : [new EntryRef(id, _types.Get(row) ?? "", _titles.Get(row))];
+    }
 
-    public override int Category(int row) => _categories[row];
+    public override int Category(int row) => Pending(row) ? -1 : _categories.Get(row);
 
     public override void CopyRow(ColumnData source, int sourceRow, int row)
     {
         var other = (RefData)source;
-        _ids[row] = other._ids[sourceRow];
-        _types[row] = other._types[sourceRow];
-        _titles[row] = other._titles[sourceRow];
-        _categories[row] = other._categories[sourceRow];
+        _ids.Set(row, other._ids.Get(sourceRow));
+        _types.Set(row, other._types.Get(sourceRow));
+        _titles.Set(row, other._titles.Get(sourceRow));
+        _categories.Set(row, other._categories.Get(sourceRow));
     }
 }
 
 internal sealed class RefsData : FieldColumnData
 {
-    private readonly EntryRef[]?[] _values;
+    private readonly Chunks<EntryRef[]?> _values;
 
-    public RefsData(byte[]? detailed, int capacity) : base(detailed, capacity, refs: false) => _values = new EntryRef[]?[capacity];
+    public RefsData(RowFlags? detailed) : base(detailed) => _values = new Chunks<EntryRef[]?>((EntryRef[]?)null);
 
-    public void Set(int row, EntryRef[] refs) => _values[row] = refs;
+    public void Set(int row, EntryRef[] refs) => _values.Set(row, refs.Length > 0 ? refs : null);
 
-    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _values[row] is null ? Cell.Null : Cell.Value;
+    public override Cell CellAt(int row) => Pending(row) ? Cell.Pending : _values.Get(row) is { Length: > 0 } ? Cell.Value : Cell.Null;
 
     public override string? Text(int row) =>
-        _values[row] is { } refs ? string.Join(", ", refs.Select(r => r.Title ?? r.Id.ToString())) : null;
+        !Pending(row) && _values.Get(row) is { Length: > 0 } refs ? string.Join(", ", refs.Select(r => r.Title ?? r.Id.ToString())) : null;
 
-    public override IReadOnlyList<EntryRef> Refs(int row) => _values[row] ?? [];
+    public override IReadOnlyList<EntryRef> Refs(int row) => Pending(row) ? [] : _values.Get(row) ?? [];
 
-    public override void CopyRow(ColumnData source, int sourceRow, int row) => _values[row] = ((RefsData)source)._values[sourceRow];
+    public override void CopyRow(ColumnData source, int sourceRow, int row) => _values.Set(row, ((RefsData)source)._values.Get(sourceRow));
 }
 
 /// <summary>
@@ -298,15 +428,6 @@ internal sealed class CategorySet
 /// <summary>One column of a table: reads from whichever snapshot the table currently publishes.</summary>
 internal sealed class EntryColumn(EntryTable table, int index, string key, ColumnKind kind) : Column(key, kind)
 {
-    private ColumnData Data
-    {
-        get
-        {
-            var state = table.Current;
-            return index < state.Columns.Length ? state.Columns[index]! : throw new InvalidOperationException("No such column.");
-        }
-    }
-
     public override Cell State(int row)
     {
         var state = table.Current;
@@ -325,7 +446,7 @@ internal sealed class EntryColumn(EntryTable table, int index, string key, Colum
         return (uint)row >= (uint)state.Count ? double.NaN : state.Columns[index].Number(row);
     }
 
-    public override IReadOnlyList<string>? Categories => Data.Categories;
+    public override IReadOnlyList<string>? Categories => table.Current.Columns[index].Categories;
 
     public override int Category(int row)
     {
@@ -339,5 +460,13 @@ internal sealed class EntryColumn(EntryTable table, int index, string key, Colum
         return (uint)row >= (uint)state.Count ? [] : state.Columns[index].Refs(row);
     }
 
-    public override int Compare(int a, int b) => Data.Compare(a, b);
+    public override int Compare(int a, int b)
+    {
+        var state = table.Current;
+        if ((uint)a >= (uint)state.Count || (uint)b >= (uint)state.Count)
+        {
+            return a.CompareTo(b);
+        }
+        return state.Columns[index].Compare(a, b);
+    }
 }

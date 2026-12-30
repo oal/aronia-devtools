@@ -37,6 +37,22 @@ public sealed class Workspace : IWorkspace
 
     internal HostSession Session => _session;
 
+    /// <summary>Removes a table from the cache, for a first page that was abandoned.</summary>
+    internal void Discard(EntryTable table)
+    {
+        lock (_tableLock)
+        {
+            foreach (var pair in _tables)
+            {
+                if (ReferenceEquals(pair.Value, table))
+                {
+                    _tables.Remove(pair.Key);
+                    return;
+                }
+            }
+        }
+    }
+
     public EnvironmentRef Environment { get; }
     public string EnvironmentKind { get; }
     public string HostVersion { get; }
@@ -48,7 +64,7 @@ public sealed class Workspace : IWorkspace
 
     internal static async Task<Workspace> ConnectAsync(EnvironmentRef environment, HostSession session, CancellationToken ct)
     {
-        var metaTask = ReadAsync(session, "api/authoring/v1/meta", ParseMeta, ct);
+        var metaTask = ReadAsync(session, "api/authoring/v1/meta", ParseMeta, ct, meta: true);
         var schemaTask = ReadAsync(session, "api/authoring/v1/schema", ParseSchema, ct);
         var sitesTask = ReadAsync(session, "api/authoring/v1/sites", ParseSites, ct);
         await Task.WhenAll(metaTask, schemaTask, sitesTask).ConfigureAwait(false);
@@ -56,18 +72,27 @@ public sealed class Workspace : IWorkspace
         return new Workspace(environment, session, await metaTask.ConfigureAwait(false), types, enums, await sitesTask.ConfigureAwait(false));
     }
 
-    private static async Task<T> ReadAsync<T>(HostSession session, string path, Func<JsonElement, T> parse, CancellationToken ct)
+    private static async Task<T> ReadAsync<T>(HostSession session, string path, Func<JsonElement, T> parse, CancellationToken ct, bool meta = false)
     {
-        using var doc = await session.GetJsonAsync(path, ct).ConfigureAwait(false);
         try
         {
-            return parse(doc.RootElement);
+            using var doc = await session.GetJsonAsync(path, ct).ConfigureAwait(false);
+            try
+            {
+                return parse(doc.RootElement);
+            }
+            catch (Exception e) when (e is InvalidOperationException or FormatException)
+            {
+                throw new ExplorerException(Failure.NotAronia,
+                    $"The answer from {path} isn't what an Aronia host sends.",
+                    "Is this an Aronia host? Check the environment's URL.", e);
+            }
         }
-        catch (Exception e) when (e is InvalidOperationException or FormatException)
+        catch (ExplorerException e) when (meta && e.Failure is Failure.NotFound or Failure.NotAronia)
         {
             throw new ExplorerException(Failure.NotAronia,
-                $"The answer from {path} isn't what an Aronia host sends.",
-                "Is this an Aronia host? Check the environment's URL.", e);
+                $"{session.BaseUrl.GetLeftPart(UriPartial.Authority)} isn't an Aronia host.",
+                "Check the environment's URL.", e);
         }
     }
 
@@ -142,7 +167,7 @@ public sealed class Workspace : IWorkspace
                         JsonValues.String(field, "enum")));
                 }
             }
-            types.Add(new SchemaTypeInfo(key, label, kind, description, fields));
+            types.Add(new SchemaTypeInfo(key, label, kind, description, JsonValues.String(item, "titleField"), fields));
         }
         return (enums, types);
     }
@@ -184,26 +209,36 @@ public sealed class Workspace : IWorkspace
         {
             if (_tables.TryGetValue((type, locale), out var existing))
             {
-                return existing;
+                table = existing;
             }
-            table = new EntryTable(this, schema, locale, _enums);
-            _tables[(type, locale)] = table;
+            else
+            {
+                table = new EntryTable(this, schema, locale, _enums);
+                _tables[(type, locale)] = table;
+                table.Start();
+            }
         }
         try
         {
-            await table.StartAsync(ct).ConfigureAwait(false);
+            await table.WaitForFirstPageAsync(ct).ConfigureAwait(false);
             return table;
         }
         catch
         {
-            lock (_tableLock)
+            // A failed or abandoned first page must not leave a table in the cache.
+            // Another caller may still be waiting on a successful one, so only remove when
+            // the shared first page itself failed or was abandoned.
+            if (table.FirstPageFailed || table.FirstPageAbandoned)
             {
-                if (_tables.TryGetValue((type, locale), out var current) && ReferenceEquals(current, table))
+                lock (_tableLock)
                 {
-                    _tables.Remove((type, locale));
+                    if (_tables.TryGetValue((type, locale), out var current) && ReferenceEquals(current, table))
+                    {
+                        _tables.Remove((type, locale));
+                    }
                 }
+                table.Dispose();
             }
-            table.Dispose();
             throw;
         }
     }

@@ -60,7 +60,7 @@ try
     var traffic = workspace.Traffic;
 
     Console.WriteLine($"type: {table.Type.Key} ({table.Type.Label}, {table.Type.Kind})  fields: {table.Type.Fields.Count}  columns: {table.Columns.Count}");
-    Console.WriteLine($"rows: listed={loading.Listed} detailed={loading.Detailed} complete={loading.Complete} truncated={loading.Truncated} error={loading.Error?.Message ?? "none"}");
+    Console.WriteLine($"rows: listed={loading.Listed} detailed={loading.Detailed} failed={loading.Failed} complete={loading.Complete} listingDone={loading.ListingDone} truncated={loading.Truncated} waiting={(loading.WaitingUntil is { } until ? until.ToString("O") : "none")} error={loading.Error?.Message ?? "none"}");
     Console.WriteLine($"times: open={openMs:0.0} ms  first-page={firstMs:0.0} ms  first-page-total={firstTotalMs:0.0} ms  complete={totalMs:0.0} ms");
     Console.WriteLine($"memory: {memory / 1024.0 / 1024.0:0.0} MB");
     Console.WriteLine($"traffic: {traffic.Requests} requests, last {traffic.LastMilliseconds:0.0} ms");

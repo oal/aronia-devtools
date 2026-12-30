@@ -99,6 +99,10 @@ internal static class Sample
     public static string Type(string key, string kind, params string[] fields) =>
         $$$"""{"key":{{{Json(key)}}},"name":{{{Json(key)}}},"label":{{{Json(key)}}},"kind":{{{Json(kind)}}},"fields":[{{{string.Join(",", fields)}}}]}""";
 
+    public static string TitledType(string key, string kind, string? titleField, params string[] fields) =>
+        "{\"key\":" + Json(key) + ",\"name\":" + Json(key) + ",\"label\":" + Json(key) + ",\"kind\":" + Json(kind)
+        + ",\"titleField\":" + Json(titleField) + ",\"fields\":[" + string.Join(",", fields) + "]}";
+
     public static string Field(string key, string kind, bool localized = false, bool required = false, string? enumName = null) =>
         $$$"""{"key":{{{Json(key)}}},"kind":{{{Json(kind)}}},"localized":{{{(localized ? "true" : "false")}}},"required":{{{(required ? "true" : "false")}}}{{{ (enumName is null ? "" : $",\"enum\":{Json(enumName)}") }}}}""";
 
@@ -162,9 +166,10 @@ internal static class Sample
         });
     }
 
-    public static async Task<Workspace> OpenWorkspaceAsync(FakeHandler handler, string? token = "tok", bool agent = false)
+    public static async Task<Workspace> OpenWorkspaceAsync(FakeHandler handler, string? token = "tok", bool agent = false,
+        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
-        var session = new HostSession(new Uri(Base), token, agent, handler, null, (_, _) => Task.CompletedTask);
+        var session = new HostSession(new Uri(Base), token, agent, handler, null, delay ?? ((_, _) => Task.CompletedTask), null, now);
         return await Workspace.ConnectAsync(new EnvironmentRef("test", new Uri(Base), null, true), session, CancellationToken.None);
     }
 
@@ -244,7 +249,7 @@ internal sealed class TestTable : ITable
     public string? Locale => null;
     public IReadOnlyList<Column> Columns { get; }
     public int Count => Titles.Length;
-    public Loading Loading => new(Count, Count, true, false, null);
+    public Loading Loading => new(Count, Count, true, false, null) { ListingDone = true };
     public event Action? Changed
     {
         add { }
@@ -258,6 +263,14 @@ internal sealed class TestTable : ITable
 
     public static TestTable Of(string[] titles, params Column[] columns) =>
         new(new TypeInfo("article", "Article", "entry", null, null, []), columns, titles);
+}
+
+internal sealed class FakeClock(DateTimeOffset start)
+{
+    private DateTimeOffset _now = start;
+    public DateTimeOffset Now => _now;
+    public void Advance(TimeSpan by) => _now += by;
+    public DateTimeOffset Read() => _now;
 }
 
 internal sealed class TempDirectory : IDisposable

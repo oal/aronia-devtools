@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
-using System.Threading.Channels;
 using Aronia.Explorer.Core;
 
 namespace Aronia.Explorer.Host;
@@ -11,25 +10,129 @@ internal sealed class TableState
 {
     private int _count;
 
-    public TableState(int capacity, int columns)
+    public TableState(int columns)
     {
-        Capacity = capacity;
         Columns = new ColumnData[columns];
-        Detailed = new byte[capacity];
-        Ids = new Guid[capacity];
+        Detailed = new RowFlags();
+        Claimed = new Chunks<byte>();
+        Ids = new Chunks<Guid>();
         Rows = new ConcurrentDictionary<Guid, int>();
     }
 
-    public int Capacity { get; }
     public ColumnData[] Columns { get; }
-    public byte[] Detailed { get; }
-    public Guid[] Ids { get; }
+    public RowFlags Detailed { get; }
+    public Chunks<byte> Claimed { get; }
+    public Chunks<Guid> Ids { get; }
     public ConcurrentDictionary<Guid, int> Rows { get; }
 
     public int Count
     {
         get => Volatile.Read(ref _count);
         set => Volatile.Write(ref _count, value);
+    }
+}
+
+/// <summary>
+/// A queue of rows for detail workers. The current preferred rows (the ones on screen) are taken
+/// first, then the listed rows in order. Scanning the small preferred list is cheap even for 20,000 rows.
+/// </summary>
+internal sealed class DetailQueue(Func<int[]> preferred)
+{
+    private readonly object _lock = new();
+    private readonly Queue<int> _queue = new();
+    private TaskCompletionSource? _signal;
+    private bool _accepting = true;
+
+    public void Add(int row)
+    {
+        lock (_lock)
+        {
+            _queue.Enqueue(row);
+            WakeLocked();
+        }
+    }
+
+    public void Complete()
+    {
+        lock (_lock)
+        {
+            _accepting = false;
+            WakeLocked();
+        }
+    }
+
+    public void Wake()
+    {
+        lock (_lock)
+        {
+            WakeLocked();
+        }
+    }
+
+    private void WakeLocked()
+    {
+        var signal = _signal;
+        _signal = null;
+        signal?.TrySetResult();
+    }
+
+    public async ValueTask<int> NextAsync(TableState state, CancellationToken ct)
+    {
+        while (true)
+        {
+            int next;
+            Task? wait = null;
+            lock (_lock)
+            {
+                next = TakeLocked(state);
+                if (next < 0)
+                {
+                    if (_queue.Count == 0 && !_accepting)
+                    {
+                        return -1;
+                    }
+                    _signal ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    wait = _signal.Task;
+                }
+            }
+            if (next >= 0)
+            {
+                return next;
+            }
+            await wait!.WaitAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private int TakeLocked(TableState state)
+    {
+        foreach (var row in preferred())
+        {
+            if (row < 0 || row >= state.Count)
+            {
+                continue;
+            }
+            if (state.Detailed.Get(row) != 0 || state.Claimed.Get(row) != 0)
+            {
+                continue;
+            }
+            state.Claimed.Set(row, 1);
+            return row;
+        }
+        while (_queue.Count > 0)
+        {
+            var row = _queue.Dequeue();
+            if (row < 0 || row >= state.Count)
+            {
+                continue;
+            }
+            if (state.Detailed.Get(row) != 0 || state.Claimed.Get(row) != 0)
+            {
+                continue;
+            }
+            state.Claimed.Set(row, 1);
+            return row;
+        }
+        return -1;
     }
 }
 
@@ -52,6 +155,7 @@ internal sealed class EntryTable : ITable, IDisposable
     private readonly string? _locale;
     private readonly TypeInfo _type;
     private readonly Column[] _columns;
+    private readonly int[] _fieldColumns;
     private readonly Dictionary<string, string[]> _enums;
     private readonly int _updatedAtColumn;
     private readonly int _updatedByColumn;
@@ -60,18 +164,31 @@ internal sealed class EntryTable : ITable, IDisposable
     private readonly int _urlColumn;
     private readonly int _idColumn;
     private readonly TaskCompletionSource _firstPage = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _firstPageLock = new();
     private readonly ConcurrentDictionary<string, string> _titles = new(StringComparer.Ordinal);
     private readonly object _changeLock = new();
+    private readonly object _refreshLock = new();
+    private int[] _preferred = [];
+    private DetailQueue? _activeQueue;
+    private Task? _refreshTask;
     private TableState _state;
-    private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _lifeCts;
+    private CancellationTokenSource? _firstPageCts;
     private Task? _loadTask;
+    private int _firstPageWaiters;
+    private int _firstPageAbandoned;
     private int _detailed;
+    private int _failed;
+    private int _refused;
+    private ExplorerException? _refusedError;
+    private int _listingDone;
     private int _complete;
     private int _truncated;
     private ExplorerException? _error;
     private long _lastChange;
     private bool _changePending;
-    private Timer? _changeTimer;
+    private int _pumpRunning;
+    private TaskCompletionSource? _finalDone;
     private int _disposed;
 
     public EntryTable(Workspace workspace, SchemaTypeInfo schema, string? locale, IReadOnlyDictionary<string, string[]> enums)
@@ -82,14 +199,32 @@ internal sealed class EntryTable : ITable, IDisposable
         _enums = new Dictionary<string, string[]>(enums, StringComparer.Ordinal);
         _type = new TypeInfo(schema.Key, schema.Label, schema.Kind, schema.Description, null,
             [.. schema.Fields.Select(f => new FieldInfo(f.Key, f.Kind, f.Localized, f.Required))]);
-        var list = new List<Column>
+
+        var list = new List<Column>();
+        var titleField = schema.TitleField;
+        var titleKey = titleField is { Length: > 0 } ? titleField : "title";
+        var titleFieldIndex = titleField is { Length: > 0 }
+            ? Enumerable.Range(0, schema.Fields.Count).FirstOrDefault(i => schema.Fields[i].Key.Equals(titleField, StringComparison.Ordinal), -1)
+            : -1;
+        list.Add(new EntryColumn(this, 0, titleKey, ColumnKind.Text));
+        list.Add(new EntryColumn(this, 1, "status", ColumnKind.Status));
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            new EntryColumn(this, 0, "title", ColumnKind.Text),
-            new EntryColumn(this, 1, "status", ColumnKind.Status),
+            titleKey, "title", "status", "updatedAt", "updatedBy", "site", "locales", "url", "id",
         };
-        foreach (var field in schema.Fields)
+        _fieldColumns = new int[schema.Fields.Count];
+        for (var i = 0; i < schema.Fields.Count; i++)
         {
-            list.Add(new EntryColumn(this, list.Count, field.Key, MapKind(field.Kind)));
+            var field = schema.Fields[i];
+            if (i == titleFieldIndex)
+            {
+                _fieldColumns[i] = -1;
+                continue;
+            }
+            var key = UniqueKey(field.Key, used);
+            var index = list.Count;
+            list.Add(new EntryColumn(this, index, key, MapKind(field.Kind)));
+            _fieldColumns[i] = index;
         }
         _updatedAtColumn = list.Count;
         list.Add(new EntryColumn(this, _updatedAtColumn, "updatedAt", ColumnKind.Date));
@@ -104,8 +239,32 @@ internal sealed class EntryTable : ITable, IDisposable
         _idColumn = list.Count;
         list.Add(new EntryColumn(this, _idColumn, "id", ColumnKind.Id));
         _columns = [.. list];
-        _state = CreateState(MaxRows);
+        _state = CreateState();
+        _workspace.Session.WaitingChanged += OnWaitingChanged;
     }
+
+    private static string UniqueKey(string key, HashSet<string> used)
+    {
+        if (used.Add(key))
+        {
+            return key;
+        }
+        var candidate = "fields." + key;
+        if (used.Add(candidate))
+        {
+            return candidate;
+        }
+        for (var n = 2; ; n++)
+        {
+            candidate = $"fields.{key}.{n}";
+            if (used.Add(candidate))
+            {
+                return candidate;
+            }
+        }
+    }
+
+    private void OnWaitingChanged() => SignalChanged();
 
     internal static ColumnKind MapKind(string kind) => kind switch
     {
@@ -132,17 +291,23 @@ internal sealed class EntryTable : ITable, IDisposable
     public string? Locale => _locale;
     public IReadOnlyList<Column> Columns => _columns;
     public int Count => Current.Count;
+
     public Loading Loading => new(Current.Count, Volatile.Read(ref _detailed), Volatile.Read(ref _complete) != 0,
-        Volatile.Read(ref _truncated) != 0, Volatile.Read(ref _error));
+        Volatile.Read(ref _truncated) != 0, Volatile.Read(ref _error))
+    {
+        ListingDone = Volatile.Read(ref _listingDone) != 0,
+        Failed = Volatile.Read(ref _failed),
+        WaitingUntil = _workspace.Session.BackgroundWaitingUntil,
+    };
+
     public event Action? Changed;
 
     internal TableState Current => Volatile.Read(ref _state);
-    internal Task LoadTask => _loadTask ?? Task.CompletedTask;
 
     public Guid Id(int row)
     {
         var state = Current;
-        return (uint)row < (uint)state.Count ? state.Ids[row] : Guid.Empty;
+        return (uint)row < (uint)state.Count ? state.Ids.Get(row) : Guid.Empty;
     }
 
     public string Title(int row) => _columns[0].Text(row) ?? "";
@@ -151,32 +316,115 @@ internal sealed class EntryTable : ITable, IDisposable
 
     public int? RowOf(Guid id) => Current.Rows.TryGetValue(id, out var row) ? row : null;
 
-    /// <summary>Starts listing; the returned task finishes when the first page is in the table.</summary>
-    public Task StartAsync(CancellationToken ct)
+    public void Prefer(IReadOnlyList<int> rows)
     {
-        _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _loadTask = Task.Run(() => LoadAsync(_cts.Token));
-        return _firstPage.Task;
+        var state = Current;
+        var list = new List<int>(rows.Count);
+        var seen = new HashSet<int>();
+        foreach (var row in rows)
+        {
+            if ((uint)row >= (uint)state.Count)
+            {
+                continue;
+            }
+            if (state.Detailed.Get(row) != 0)
+            {
+                continue;
+            }
+            if (seen.Add(row))
+            {
+                list.Add(row);
+            }
+        }
+        Volatile.Write(ref _preferred, [.. list]);
+        Volatile.Read(ref _activeQueue)?.Wake();
     }
 
-    private async Task LoadAsync(CancellationToken ct)
+    /// <summary>Starts listing; <see cref="WaitForFirstPageAsync"/> waits for the first page.</summary>
+    public void Start()
     {
-        var channel = Channel.CreateUnbounded<int>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
-        var workers = new Task[DetailWorkers];
-        for (var i = 0; i < workers.Length; i++)
+        _lifeCts = new CancellationTokenSource();
+        _firstPageCts = CancellationTokenSource.CreateLinkedTokenSource(_lifeCts.Token);
+        _loadTask = Task.Run(LoadAsync, CancellationToken.None);
+    }
+
+    public bool FirstPageFailed => _firstPage.Task.IsFaulted || _firstPage.Task.IsCanceled;
+
+    public bool FirstPageAbandoned => Volatile.Read(ref _firstPageAbandoned) != 0;
+
+    /// <summary>
+    /// Waits for the first page of this table. Each caller has its own wait: a caller that cancels
+    /// while another still waits doesn't cancel the shared first-page request.
+    /// </summary>
+    public async Task WaitForFirstPageAsync(CancellationToken ct)
+    {
+        if (_firstPage.Task.IsCompletedSuccessfully)
         {
-            workers[i] = Task.Run(() => DetailWorkerAsync(channel.Reader, ct), ct);
+            return;
         }
+        lock (_firstPageLock)
+        {
+            _firstPageWaiters++;
+        }
+        var decremented = false;
+        try
+        {
+            await _firstPage.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested && !_firstPage.Task.IsCompleted)
+        {
+            bool cancel;
+            lock (_firstPageLock)
+            {
+                _firstPageWaiters--;
+                decremented = true;
+                cancel = _firstPageWaiters == 0;
+            }
+            if (cancel)
+            {
+                Volatile.Write(ref _firstPageAbandoned, 1);
+                _workspace.Discard(this);
+                try
+                {
+                    _firstPageCts?.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Already gone.
+                }
+            }
+            throw;
+        }
+        finally
+        {
+            if (!decremented)
+            {
+                lock (_firstPageLock)
+                {
+                    _firstPageWaiters--;
+                }
+            }
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        var ct = _lifeCts!.Token;
+        var state = Current;
+        var initial = new DetailRun(state, live: true, canRetry: true, () => PreferredSnapshot(), ct);
+        Volatile.Write(ref _activeQueue, initial.Queue);
+        var workers = StartWorkers(initial);
         try
         {
             string? cursor = null;
             var first = true;
             while (true)
             {
-                using var doc = await _workspace.Session.GetJsonAsync(FindPath(cursor), ct).ConfigureAwait(false);
+                var requestToken = first ? _firstPageCts!.Token : ct;
+                using var doc = await _workspace.Session.GetJsonAsync(FindPath(cursor), RequestPriority.Person, requestToken).ConfigureAwait(false);
                 var root = doc.RootElement;
                 var items = root.TryGetProperty("items", out var array) && array.ValueKind == JsonValueKind.Array ? array : default;
-                var added = items.ValueKind == JsonValueKind.Array ? AddPage(items, channel.Writer) : 0;
+                var added = items.ValueKind == JsonValueKind.Array ? AddPage(items, initial.Queue) : 0;
                 if (first)
                 {
                     first = false;
@@ -204,7 +452,7 @@ internal sealed class EntryTable : ITable, IDisposable
         }
         catch (OperationCanceledException)
         {
-            _firstPage.TrySetCanceled(ct);
+            _firstPage.TrySetCanceled();
         }
         catch (ExplorerException e)
         {
@@ -223,19 +471,28 @@ internal sealed class EntryTable : ITable, IDisposable
             }
             Interlocked.CompareExchange(ref _error, error, null);
         }
-        finally
+
+        MarkListingDone();
+        initial.Queue.Complete();
+        await Task.WhenAll(workers).ConfigureAwait(false);
+        await FinishRetriesAsync(state, initial, live: true).ConfigureAwait(false);
+
+        if (Volatile.Read(ref _error) is null && Volatile.Read(ref _detailed) == 0
+            && Volatile.Read(ref _failed) > 0 && Volatile.Read(ref _refused) == Volatile.Read(ref _failed))
         {
-            channel.Writer.TryComplete();
-            try
-            {
-                await Task.WhenAll(workers).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Stopped.
-            }
-            Volatile.Write(ref _complete, 1);
-            SignalChanged(force: true);
+            Volatile.Write(ref _error, Volatile.Read(ref _refusedError));
+        }
+        Volatile.Write(ref _complete, 1);
+        await SignalFinalAsync().ConfigureAwait(false);
+    }
+
+    private int[] PreferredSnapshot() => Volatile.Read(ref _preferred);
+
+    private void MarkListingDone()
+    {
+        if (Interlocked.Exchange(ref _listingDone, 1) == 0)
+        {
+            SignalChanged();
         }
     }
 
@@ -253,7 +510,7 @@ internal sealed class EntryTable : ITable, IDisposable
         return path;
     }
 
-    private int AddPage(JsonElement items, ChannelWriter<int> writer)
+    private int AddPage(JsonElement items, DetailQueue queue)
     {
         var state = Current;
         var added = 0;
@@ -271,47 +528,188 @@ internal sealed class EntryTable : ITable, IDisposable
             var row = state.Count;
             WriteSummary(state, row, summary);
             state.Count = row + 1;
-            writer.TryWrite(row);
+            queue.Add(row);
             added++;
         }
         return added;
     }
 
-    private async Task DetailWorkerAsync(ChannelReader<int> reader, CancellationToken ct)
+    private Task[] StartWorkers(DetailRun run)
     {
+        var workers = new Task[DetailWorkers];
+        for (var i = 0; i < workers.Length; i++)
+        {
+            workers[i] = Task.Run(async () =>
+            {
+                try
+                {
+                    while (true)
+                    {
+                        var row = await run.Queue.NextAsync(run.State, run.Cancellation.Token).ConfigureAwait(false);
+                        if (row < 0)
+                        {
+                            return;
+                        }
+                        await ReadOneAsync(run, row, run.Cancellation.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Stopped by dispose or a fatal error.
+                }
+            }, CancellationToken.None);
+        }
+        return workers;
+    }
+
+    private async Task ReadOneAsync(DetailRun run, int row, CancellationToken ct)
+    {
+        var state = run.State;
         try
         {
-            while (await reader.WaitToReadAsync(ct).ConfigureAwait(false))
+            using var doc = await _workspace.Session.GetJsonAsync(EntryPath(state.Ids.Get(row)), RequestPriority.Background, ct).ConfigureAwait(false);
+            if (doc.RootElement.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
             {
-                while (reader.TryRead(out var row))
-                {
-                    var state = Current;
-                    using var doc = await _workspace.Session.GetJsonAsync(EntryPath(state.Ids[row]), ct).ConfigureAwait(false);
-                    if (doc.RootElement.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
-                    {
-                        ApplyFields(state, row, fields);
-                    }
-                    Volatile.Write(ref state.Detailed[row], (byte)1);
-                    Interlocked.Increment(ref _detailed);
-                    SignalChanged();
-                }
+                ApplyFields(state, row, fields);
+            }
+            state.Detailed.Set(row, 1);
+            Interlocked.Increment(ref run.Detailed);
+            if (run.Live)
+            {
+                Interlocked.Increment(ref _detailed);
+                SignalChanged();
             }
         }
         catch (OperationCanceledException)
         {
-            // Stopped by cancel or dispose.
+            throw;
         }
         catch (ExplorerException e)
         {
-            Interlocked.CompareExchange(ref _error, e, null);
-            SignalChanged(force: true);
+            HandleRowFailure(run, row, e);
         }
         catch (Exception e)
         {
-            var error = new ExplorerException(Failure.Unexpected, $"Reading an entry failed: {e.Message}", null, e);
-            Interlocked.CompareExchange(ref _error, error, null);
-            SignalChanged(force: true);
+            HandleRowFailure(run, row, new ExplorerException(Failure.Unexpected, $"Reading an entry failed: {e.Message}", null, e));
         }
+    }
+
+    private void HandleRowFailure(DetailRun run, int row, ExplorerException e)
+    {
+        if (e.Failure == Failure.NotFound)
+        {
+            // Gone between listing and reading: it stays pending and is counted as failed.
+            Interlocked.Increment(ref run.Failed);
+            if (run.Live)
+            {
+                Interlocked.Increment(ref _failed);
+                SignalChanged();
+            }
+            return;
+        }
+        if (e.Failure == Failure.NotSignedIn
+            || (e.Failure == Failure.Unreachable && e.InnerException is not HostStatusException))
+        {
+            if (Interlocked.CompareExchange(ref run.Fatal, e, null) is null)
+            {
+                if (run.Live)
+                {
+                    Interlocked.CompareExchange(ref _error, e, null);
+                    try
+                    {
+                        _lifeCts?.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Already gone.
+                    }
+                }
+                run.Cancellation.Cancel();
+            }
+            return;
+        }
+        var status = (e.InnerException as HostStatusException)?.Status;
+        if (status == 429)
+        {
+            // Rate-limited: not a failure of the entry. It goes again after the session's pause.
+            run.RateLimited.Enqueue(row);
+            return;
+        }
+        if (run.CanRetry)
+        {
+            run.Retries.Enqueue(row);
+            return;
+        }
+        Interlocked.Increment(ref run.Failed);
+        if (run.Live)
+        {
+            Interlocked.Increment(ref _failed);
+            if (e.Failure == Failure.Refused)
+            {
+                Interlocked.Increment(ref _refused);
+                Interlocked.CompareExchange(ref _refusedError, e, null);
+            }
+            SignalChanged();
+        }
+    }
+
+    private async Task<RunTotals> FinishRetriesAsync(TableState state, DetailRun first, bool live)
+    {
+        var totals = new RunTotals();
+        if (first.Fatal is not null || (live && Volatile.Read(ref _error) is not null))
+        {
+            totals.Fatal = first.Fatal;
+            return totals;
+        }
+        if (!first.Retries.IsEmpty)
+        {
+            var retry = new DetailRun(state, live, canRetry: false, () => PreferredSnapshot(), _lifeCts!.Token);
+            foreach (var row in first.Retries)
+            {
+                state.Claimed.Set(row, 0);
+                retry.Queue.Add(row);
+            }
+            retry.Queue.Complete();
+            Volatile.Write(ref _activeQueue, retry.Queue);
+            await Task.WhenAll(StartWorkers(retry)).ConfigureAwait(false);
+            totals.Detailed += retry.Detailed;
+            totals.Failed += retry.Failed;
+            if (retry.Fatal is not null)
+            {
+                totals.Fatal = retry.Fatal;
+                return totals;
+            }
+            foreach (var row in retry.RateLimited)
+            {
+                first.RateLimited.Enqueue(row);
+            }
+        }
+        var pending = first.RateLimited;
+        for (var round = 0; round < 10 && !pending.IsEmpty; round++)
+        {
+            if (live && Volatile.Read(ref _error) is not null)
+            {
+                return totals;
+            }
+            var run = new DetailRun(state, live, canRetry: false, () => PreferredSnapshot(), _lifeCts!.Token);
+            while (pending.TryDequeue(out var row))
+            {
+                state.Claimed.Set(row, 0);
+                run.Queue.Add(row);
+            }
+            run.Queue.Complete();
+            Volatile.Write(ref _activeQueue, run.Queue);
+            await Task.WhenAll(StartWorkers(run)).ConfigureAwait(false);
+            totals.Detailed += run.Detailed;
+            totals.Failed += run.Failed;
+            if (run.Fatal is not null)
+            {
+                totals.Fatal = run.Fatal;
+                return totals;
+            }
+            pending = run.RateLimited;
+        }
+        return totals;
     }
 
     private string EntryPath(Guid id)
@@ -351,7 +749,7 @@ internal sealed class EntryTable : ITable, IDisposable
 
     private void WriteSummary(TableState state, int row, RowSummary summary)
     {
-        state.Ids[row] = summary.Id;
+        state.Ids.Set(row, summary.Id);
         state.Rows[summary.Id] = row;
         ((TextData)state.Columns[0]).Set(row, summary.Title);
         ((EnumData)state.Columns[1]).Set(row, summary.Status);
@@ -367,8 +765,13 @@ internal sealed class EntryTable : ITable, IDisposable
     {
         for (var i = 0; i < _schema.Fields.Count; i++)
         {
+            var columnIndex = _fieldColumns[i];
+            if (columnIndex < 0)
+            {
+                continue;
+            }
             var field = _schema.Fields[i];
-            var data = state.Columns[2 + i];
+            var data = state.Columns[columnIndex];
             if (!fields.TryGetProperty(field.Key, out var value) || value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
             {
                 continue;
@@ -419,12 +822,9 @@ internal sealed class EntryTable : ITable, IDisposable
             if (data is not RefData and not RefsData)
             {
                 var refs = JsonValues.AllRefs(value);
-                if (refs.Count > 0)
+                if (refs.Count > 0 && data is FieldColumnData fieldData)
                 {
-                    if (data is FieldColumnData fieldData)
-                    {
-                        fieldData.SetRefs(row, [.. refs.Select(InternRef)]);
-                    }
+                    fieldData.SetRefs(row, [.. refs.Select(InternRef)]);
                 }
             }
         }
@@ -433,49 +833,51 @@ internal sealed class EntryTable : ITable, IDisposable
     private EntryRef InternRef(EntryRef reference) =>
         reference.Title is null ? reference : reference with { Title = _titles.GetOrAdd(reference.Title, static t => t) };
 
-    private TableState CreateState(int capacity, TableState? seedFrom = null)
+    private TableState CreateState(TableState? seedFrom = null)
     {
-        capacity = Math.Max(1, capacity);
-        var state = new TableState(capacity, _columns.Length);
-        var statusSeed = StatusNames;
-        state.Columns[0] = new TextData(null, capacity, refs: false);
-        state.Columns[1] = new EnumData(null, capacity, statusSeed);
+        var state = new TableState(_columns.Length);
+        state.Columns[0] = new TextData(null, refs: false);
+        state.Columns[1] = new EnumData(null, StatusNames);
         for (var i = 0; i < _schema.Fields.Count; i++)
         {
+            var index = _fieldColumns[i];
+            if (index < 0)
+            {
+                continue;
+            }
             var field = _schema.Fields[i];
-            var index = 2 + i;
-            ColumnData? old = seedFrom is not null && index < seedFrom.Columns.Length ? seedFrom.Columns[index] : null;
+            ColumnData? old = seedFrom?.Columns[index];
             switch (MapKind(field.Kind))
             {
                 case ColumnKind.Number:
-                    state.Columns[index] = new NumberData(state.Detailed, capacity);
+                    state.Columns[index] = new NumberData(state.Detailed);
                     break;
                 case ColumnKind.Date:
-                    state.Columns[index] = new DateData(state.Detailed, capacity, field.Kind != "date");
+                    state.Columns[index] = new DateData(state.Detailed, field.Kind != "date");
                     break;
                 case ColumnKind.Boolean:
-                    state.Columns[index] = new BoolData(state.Detailed, capacity);
+                    state.Columns[index] = new BoolData(state.Detailed);
                     break;
                 case ColumnKind.Enum:
-                    state.Columns[index] = new EnumData(state.Detailed, capacity, SeedEnum(field, old));
+                    state.Columns[index] = new EnumData(state.Detailed, SeedEnum(field, old));
                     break;
                 case ColumnKind.Ref:
-                    state.Columns[index] = new RefData(state.Detailed, capacity, old?.Categories);
+                    state.Columns[index] = new RefData(state.Detailed, old?.Categories);
                     break;
                 case ColumnKind.Refs:
-                    state.Columns[index] = new RefsData(state.Detailed, capacity);
+                    state.Columns[index] = new RefsData(state.Detailed);
                     break;
                 default:
-                    state.Columns[index] = new TextData(state.Detailed, capacity, refs: true);
+                    state.Columns[index] = new TextData(state.Detailed, refs: true);
                     break;
             }
         }
-        state.Columns[_updatedAtColumn] = new DateData(null, capacity, withTime: true);
-        state.Columns[_updatedByColumn] = new TextData(null, capacity, refs: false);
-        state.Columns[_siteColumn] = new TextData(null, capacity, refs: false);
-        state.Columns[_localesColumn] = new TextData(null, capacity, refs: false);
-        state.Columns[_urlColumn] = new TextData(null, capacity, refs: false);
-        state.Columns[_idColumn] = new TextData(null, capacity, refs: false);
+        state.Columns[_updatedAtColumn] = new DateData(null, withTime: true);
+        state.Columns[_updatedByColumn] = new TextData(null, refs: false);
+        state.Columns[_siteColumn] = new TextData(null, refs: false);
+        state.Columns[_localesColumn] = new TextData(null, refs: false);
+        state.Columns[_urlColumn] = new TextData(null, refs: false);
+        state.Columns[_idColumn] = new TextData(null, refs: false);
         return state;
     }
 
@@ -489,19 +891,34 @@ internal sealed class EntryTable : ITable, IDisposable
         return values?.Distinct(StringComparer.Ordinal);
     }
 
-    /// <summary>Re-lists the type, keeps unchanged rows, and reads again only new or changed entries.</summary>
-    public async Task RefreshAsync(CancellationToken ct)
+    /// <summary>Two refreshes at once become one; the snapshot is published in one write when it is ready.</summary>
+    public Task RefreshAsync(CancellationToken ct)
+    {
+        Task task;
+        lock (_refreshLock)
+        {
+            if (_refreshTask is null || _refreshTask.IsCompleted)
+            {
+                _refreshTask = Task.Run(RefreshCoreAsync, CancellationToken.None);
+            }
+            task = _refreshTask;
+        }
+        return task.WaitAsync(ct);
+    }
+
+    private async Task RefreshCoreAsync()
     {
         if (_loadTask is not null)
         {
-            await _loadTask.WaitAsync(ct).ConfigureAwait(false);
+            await _loadTask.ConfigureAwait(false);
         }
+        var ct = _lifeCts?.Token ?? CancellationToken.None;
         var listed = new List<RowSummary>();
         string? cursor = null;
         var truncated = false;
         while (true)
         {
-            using var doc = await _workspace.Session.GetJsonAsync(FindPath(cursor), ct).ConfigureAwait(false);
+            using var doc = await _workspace.Session.GetJsonAsync(FindPath(cursor), RequestPriority.Person, ct).ConfigureAwait(false);
             var root = doc.RootElement;
             if (!root.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
             {
@@ -531,39 +948,32 @@ internal sealed class EntryTable : ITable, IDisposable
         }
 
         var old = Current;
-        var fresh = CreateState(listed.Count, old);
+        var fresh = CreateState(old);
         var detailed = 0;
+        var failed = 0;
         var needsDetail = new List<int>();
         for (var row = 0; row < listed.Count; row++)
         {
             var summary = listed[row];
-            var copied = false;
-            if (old.Rows.TryGetValue(summary.Id, out var oldRow))
+            WriteSummary(fresh, row, summary);
+            if (old.Rows.TryGetValue(summary.Id, out var oldRow)
+                && old.Detailed.Get(oldRow) != 0
+                && ((DateData)old.Columns[_updatedAtColumn]).Get(oldRow) == summary.UpdatedTicks)
             {
-                var oldUpdated = ((DateData)old.Columns[_updatedAtColumn]).Get(oldRow);
-                if (oldUpdated == summary.UpdatedTicks)
+                // The summary is new; only the field values are kept when the entry itself didn't change.
+                for (var i = 0; i < _schema.Fields.Count; i++)
                 {
-                    for (var c = 0; c < old.Columns.Length; c++)
+                    var index = _fieldColumns[i];
+                    if (index >= 0)
                     {
-                        fresh.Columns[c].CopyRow(old.Columns[c], oldRow, row);
+                        fresh.Columns[index].CopyRow(old.Columns[index], oldRow, row);
                     }
-                    fresh.Ids[row] = summary.Id;
-                    fresh.Rows[summary.Id] = row;
-                    fresh.Detailed[row] = old.Detailed[oldRow];
-                    if (fresh.Detailed[row] != 0)
-                    {
-                        detailed++;
-                    }
-                    else
-                    {
-                        needsDetail.Add(row);
-                    }
-                    copied = true;
                 }
+                fresh.Detailed.Set(row, 1);
+                detailed++;
             }
-            if (!copied)
+            else
             {
-                WriteSummary(fresh, row, summary);
                 needsDetail.Add(row);
             }
         }
@@ -571,72 +981,169 @@ internal sealed class EntryTable : ITable, IDisposable
 
         if (needsDetail.Count > 0)
         {
-            var count = detailed;
-            await Parallel.ForEachAsync(needsDetail,
-                new ParallelOptions { MaxDegreeOfParallelism = DetailWorkers, CancellationToken = ct },
-                async (row, token) =>
-                {
-                    using var doc = await _workspace.Session.GetJsonAsync(EntryPath(fresh.Ids[row]), token).ConfigureAwait(false);
-                    if (doc.RootElement.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
-                    {
-                        ApplyFields(fresh, row, fields);
-                    }
-                    Volatile.Write(ref fresh.Detailed[row], (byte)1);
-                    Interlocked.Increment(ref count);
-                }).ConfigureAwait(false);
-            detailed = count;
+            var read = new DetailRun(fresh, live: false, canRetry: true, () => PreferredSnapshot(), ct);
+            foreach (var row in needsDetail)
+            {
+                read.Queue.Add(row);
+            }
+            read.Queue.Complete();
+            Volatile.Write(ref _activeQueue, read.Queue);
+            await Task.WhenAll(StartWorkers(read)).ConfigureAwait(false);
+            if (read.Fatal is not null)
+            {
+                throw read.Fatal;
+            }
+            detailed += read.Detailed;
+            failed += read.Failed;
+            var totals = await FinishRetriesAsync(fresh, read, live: false).ConfigureAwait(false);
+            if (totals.Fatal is not null)
+            {
+                throw totals.Fatal;
+            }
+            detailed += totals.Detailed;
+            failed += totals.Failed;
         }
 
+        Volatile.Write(ref _preferred, []);
         Volatile.Write(ref _state, fresh);
         Interlocked.Exchange(ref _detailed, detailed);
+        Interlocked.Exchange(ref _failed, failed);
         Volatile.Write(ref _truncated, truncated ? 1 : 0);
         Volatile.Write(ref _error, null);
         Volatile.Write(ref _complete, 1);
-        SignalChanged(force: true);
+        await SignalFinalAsync().ConfigureAwait(false);
+    }
+
+    private sealed class RunTotals
+    {
+        public int Detailed { get; set; }
+        public int Failed { get; set; }
+        public ExplorerException? Fatal { get; set; }
     }
 
     /// <summary>
-    /// Raises Changed at most ten times a second, and always when forced at the end.
-    /// The handler runs under the change lock so two raises can never overlap or run out of order.
+    /// Raises Changed at most ten times a second, on one drain loop, outside the change lock.
+    /// The first raise after a quiet period happens at once; later ones follow at least 100 ms apart.
     /// </summary>
-    private void SignalChanged(bool force = false)
+    private void SignalChanged()
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
             return;
         }
+        var start = false;
         lock (_changeLock)
         {
             if (Changed is null)
             {
                 return;
             }
-            var now = Stopwatch.GetTimestamp();
-            var since = _lastChange == 0 ? double.MaxValue : Stopwatch.GetElapsedTime(_lastChange, now).TotalMilliseconds;
-            if (force || since >= 100)
-            {
-                _lastChange = now;
-                _changePending = false;
-                Changed.Invoke();
-                return;
-            }
             _changePending = true;
-            if (_changeTimer is null)
+            if (Interlocked.CompareExchange(ref _pumpRunning, 1, 0) == 0)
             {
-                var wait = TimeSpan.FromMilliseconds(Math.Max(1, 100 - since));
-                _changeTimer = new Timer(_ =>
+                start = true;
+            }
+        }
+        if (start)
+        {
+            _ = DrainAsync();
+        }
+    }
+
+    /// <summary>Makes sure one more Changed is raised after the current state, and waits for it.</summary>
+    private Task SignalFinalAsync()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return Task.CompletedTask;
+        }
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var start = false;
+        lock (_changeLock)
+        {
+            if (Changed is null)
+            {
+                return Task.CompletedTask;
+            }
+            _finalDone = done;
+            _changePending = true;
+            if (Interlocked.CompareExchange(ref _pumpRunning, 1, 0) == 0)
+            {
+                start = true;
+            }
+        }
+        if (start)
+        {
+            _ = DrainAsync();
+        }
+        return done.Task;
+    }
+
+    private async Task DrainAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                Action? handler = null;
+                TaskCompletionSource? final = null;
+                TimeSpan? wait = null;
+                lock (_changeLock)
                 {
-                    lock (_changeLock)
+                    if (Volatile.Read(ref _disposed) != 0 || Changed is null)
                     {
-                        _changeTimer = null;
-                        if (_changePending && Volatile.Read(ref _disposed) == 0)
-                        {
-                            _changePending = false;
-                            _lastChange = Stopwatch.GetTimestamp();
-                            Changed?.Invoke();
-                        }
+                        _changePending = false;
+                        Volatile.Write(ref _pumpRunning, 0);
+                        _finalDone?.TrySetResult();
+                        _finalDone = null;
+                        return;
                     }
-                }, null, wait, Timeout.InfiniteTimeSpan);
+                    if (!_changePending)
+                    {
+                        Volatile.Write(ref _pumpRunning, 0);
+                        return;
+                    }
+                    var now = Stopwatch.GetTimestamp();
+                    var since = _lastChange == 0 ? double.MaxValue : Stopwatch.GetElapsedTime(_lastChange, now).TotalMilliseconds;
+                    if (since >= 100)
+                    {
+                        _changePending = false;
+                        _lastChange = now;
+                        handler = Changed;
+                        final = _finalDone;
+                        _finalDone = null;
+                    }
+                    else
+                    {
+                        wait = TimeSpan.FromMilliseconds(100 - since);
+                    }
+                }
+                if (handler is not null)
+                {
+                    try
+                    {
+                        handler();
+                    }
+                    catch
+                    {
+                        // A handler's failure must not stop loading.
+                    }
+                    final?.TrySetResult();
+                    continue;
+                }
+                if (wait is { } delay)
+                {
+                    await Task.Delay(delay).ConfigureAwait(false);
+                }
+            }
+        }
+        catch
+        {
+            Volatile.Write(ref _pumpRunning, 0);
+            lock (_changeLock)
+            {
+                _finalDone?.TrySetResult();
+                _finalDone = null;
             }
         }
     }
@@ -647,9 +1154,10 @@ internal sealed class EntryTable : ITable, IDisposable
         {
             return;
         }
+        _workspace.Session.WaitingChanged -= OnWaitingChanged;
         try
         {
-            _cts?.Cancel();
+            _lifeCts?.Cancel();
         }
         catch (ObjectDisposedException)
         {
@@ -657,8 +1165,31 @@ internal sealed class EntryTable : ITable, IDisposable
         }
         lock (_changeLock)
         {
-            _changeTimer?.Dispose();
-            _changeTimer = null;
+            _finalDone?.TrySetResult();
+            _finalDone = null;
         }
+    }
+
+    private sealed class DetailRun
+    {
+        public DetailRun(TableState state, bool live, bool canRetry, Func<int[]> preferred, CancellationToken baseToken)
+        {
+            State = state;
+            Live = live;
+            CanRetry = canRetry;
+            Cancellation = CancellationTokenSource.CreateLinkedTokenSource(baseToken);
+            Queue = new DetailQueue(preferred);
+        }
+
+        public TableState State { get; }
+        public bool Live { get; }
+        public bool CanRetry { get; }
+        public CancellationTokenSource Cancellation { get; }
+        public DetailQueue Queue { get; }
+        public ConcurrentQueue<int> Retries { get; } = new();
+        public ConcurrentQueue<int> RateLimited { get; } = new();
+        public ExplorerException? Fatal;
+        public int Detailed;
+        public int Failed;
     }
 }

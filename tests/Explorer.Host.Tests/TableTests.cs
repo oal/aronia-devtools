@@ -29,7 +29,7 @@ public class TableTests
         });
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task ListsPagesInOrderAndFillsFields()
     {
         var a = Guid.NewGuid();
@@ -67,7 +67,7 @@ public class TableTests
         Assert.All(handler.Requests, r => Assert.Equal("GET", r.Method));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task FieldCellsArePendingUntilTheEntryIsRead()
     {
         var id = Guid.NewGuid();
@@ -96,7 +96,7 @@ public class TableTests
         Assert.Equal("Late", heading.Text(0));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task StopsAt20000WithTruncated()
     {
         const int total = 20050;
@@ -119,13 +119,14 @@ public class TableTests
         Assert.Equal(20000, loading.Listed);
         Assert.Equal(20000, loading.Detailed);
         Assert.True(loading.Complete);
+        Assert.True(loading.ListingDone);
         Assert.True(loading.Truncated);
         Assert.Null(loading.Error);
         Assert.Equal(200, handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)));
         Assert.Equal(20000, handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries/", StringComparison.Ordinal)));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task FailedPageKeepsRowsAndSetsError()
     {
         var a = Guid.NewGuid();
@@ -158,7 +159,7 @@ public class TableTests
         Assert.Equal(2, failing.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task RefreshReReadsOnlyChangedAndNewRowsAndDropsDeleted()
     {
         var a = Guid.NewGuid();
@@ -207,7 +208,7 @@ public class TableTests
         Assert.All(handler.Requests, r => Assert.Equal("GET", r.Method));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task RefreshWithoutChangesMakesNoEntryReads()
     {
         var a = Guid.NewGuid();
@@ -226,12 +227,12 @@ public class TableTests
         Assert.Equal("H", table.Columns.Single(c => c.Key == "heading").Text(0));
     }
 
-    [Fact]
-    public async Task CancellationStopsListingAndDetailWork()
+    [Fact(Timeout = 20000)]
+    public async Task CallerTokenCancellationAfterFirstPageDoesNotStopLoading()
     {
         var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
         var cts = new CancellationTokenSource();
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = FakeHandler.ForAsync(async (request, ct) =>
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -241,26 +242,25 @@ public class TableTests
             if (path == "/api/authoring/v1/entries")
             {
                 return Reply.Json(UrlQuery.Value(request.RequestUri, "cursor") is null
-                    ? Sample.FindPage([Sample.Summary(ids[0], "article", "A"), Sample.Summary(ids[1], "article", "B")], "c1")
-                    : Sample.FindPage([], null));
+                    ? Sample.FindPage([Sample.Summary(ids[0], "article", "A")], "c1")
+                    : Sample.FindPage([Sample.Summary(ids[1], "article", "B"), Sample.Summary(ids[2], "article", "C")], null));
             }
-            started.TrySetResult();
-            await Task.Delay(Timeout.Infinite, ct);
-            return Reply.Problem(500, "unreachable");
+            await release.Task.WaitAsync(ct);
+            return Reply.Json(Sample.Entry(Guid.Parse(path["/api/authoring/v1/entries/".Length..]), "article", """{"heading":"H"}"""));
         });
         using var workspace = await Sample.OpenWorkspaceAsync(handler);
         var table = await workspace.OpenAsync("article", null, cts.Token);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         cts.Cancel();
-        await Sample.WaitUntilAsync(() => table.Loading.Complete, 3000);
-        var count = handler.Requests.Count;
-        await Task.Delay(100);
-        Assert.Equal(count, handler.Requests.Count);
-        Assert.InRange(handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)), 1, 2);
-        Assert.Equal(2, table.Count);
+        release.SetResult();
+        await Sample.WaitCompleteAsync(table);
+        Assert.Equal(3, table.Count);
+        Assert.Equal(3, table.Loading.Detailed);
+        Assert.Equal(0, table.Loading.Failed);
+        Assert.True(table.Loading.Complete);
+        Assert.Null(table.Loading.Error);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task DisposeStopsWork()
     {
         var ids = new[] { Guid.NewGuid(), Guid.NewGuid() };
@@ -292,7 +292,7 @@ public class TableTests
         Assert.InRange(handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)), 1, 2);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task MapsHostStatusesToTheContract()
     {
         var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
@@ -312,7 +312,7 @@ public class TableTests
         Assert.Equal([0, 1, 2, 3], Enumerable.Range(0, 4).Select(status.Category));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task EveryColumnKindHasItsValue()
     {
         var refId = Guid.NewGuid();
@@ -411,7 +411,7 @@ public class TableTests
         Assert.Equal(Cell.Value, col["aText"].State(0));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task ReadsFieldsInTheChosenLocale()
     {
         var id = Guid.NewGuid();
@@ -431,7 +431,7 @@ public class TableTests
             r => Assert.Equal("nb", UrlQuery.Value(new Uri("https://example.com" + r.PathAndQuery), "locale")));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task ChangedIsThrottledToTenPerSecondAndRaisedAtTheEnd()
     {
         var rows = Enumerable.Range(0, 120).Select(_ => Guid.NewGuid()).ToArray();
@@ -473,7 +473,7 @@ public class TableTests
         Assert.True(table.Loading.Complete);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task RefreshKeepsCategoriesForUnchangedRows()
     {
         var a = Guid.NewGuid();

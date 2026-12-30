@@ -2,7 +2,7 @@ namespace Aronia.Explorer.Host;
 
 internal sealed record SchemaFieldInfo(string Key, string Kind, bool Localized, bool Required, string? Enum);
 
-internal sealed record SchemaTypeInfo(string Key, string Label, string Kind, string? Description, IReadOnlyList<SchemaFieldInfo> Fields);
+internal sealed record SchemaTypeInfo(string Key, string Label, string Kind, string? Description, string? TitleField, IReadOnlyList<SchemaFieldInfo> Fields);
 
 internal sealed record MetaInfo(string Version, string Environment, string Actor);
 

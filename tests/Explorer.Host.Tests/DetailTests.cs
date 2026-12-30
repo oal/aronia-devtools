@@ -14,7 +14,7 @@ public class DetailTests
         Sample.Field("author", "ref"),
         Sample.Field("sections", "components"));
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task GetAsyncReadsFieldsAndDiffForADraft()
     {
         var entryId = Guid.NewGuid();
@@ -66,7 +66,7 @@ public class DetailTests
             r => Assert.Equal("nb", UrlQuery.Value(new Uri("https://example.com" + r.PathAndQuery), "locale")));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task GetAsyncSkipsDiffForAPublishedEntry()
     {
         var entryId = Guid.NewGuid();
@@ -91,7 +91,7 @@ public class DetailTests
         Assert.Equal(4, handler.Requests.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task GetAsyncMapsUnpublishedToDraft()
     {
         var entryId = Guid.NewGuid();
@@ -114,7 +114,7 @@ public class DetailTests
         Assert.Single(handler.Requests, r => r.PathAndQuery.EndsWith("/diff", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task ReferencesGroupsByTypeAndFieldAcrossPages()
     {
         var target = Guid.NewGuid();
@@ -156,7 +156,7 @@ public class DetailTests
         Assert.All(handler.Requests, r => Assert.Equal("GET", r.Method));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task ReferencesStopsAt1000Entries()
     {
         var target = Guid.NewGuid();
@@ -177,7 +177,7 @@ public class DetailTests
         Assert.Equal(8, handler.Requests.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public async Task HistoryMergesVersionsAndEventsNewestFirstAndMarksAgents()
     {
         var id = Guid.NewGuid();

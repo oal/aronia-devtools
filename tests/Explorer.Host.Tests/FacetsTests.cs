@@ -6,7 +6,7 @@ namespace Explorer.Host.Tests;
 
 public class FacetsTests
 {
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void NumberColumnGivesA24BinHistogram()
     {
         var column = new TestColumn("n", ColumnKind.Number, ["0", "10", null], numbers: [0, 10, double.NaN]);
@@ -21,7 +21,7 @@ public class FacetsTests
         Assert.Equal("n>=0", facet.Buckets[0].Term);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void DateColumnGivesADateHistogram()
     {
         var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -37,7 +37,7 @@ public class FacetsTests
         Assert.Equal("from 2026-01-10", facet.Buckets[23].Label);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void EmptyNumberColumnGivesAnEmptyHistogram()
     {
         var column = new TestColumn("n", ColumnKind.Number, [null], numbers: [double.NaN]);
@@ -47,7 +47,7 @@ public class FacetsTests
         Assert.Empty(facet.Buckets);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void CategoryColumnGivesTheThreeCommonest()
     {
         var column = new TestColumn("status", ColumnKind.Status, ["published", "published", "changed", "draft", "draft", "draft", "in review", null],
@@ -60,7 +60,7 @@ public class FacetsTests
         Assert.Equal(["status:draft", "status:published", "status:changed"], facet.Buckets.Select(b => b.Term));
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void CategoryWithASpaceIsQuotedInTheTerm()
     {
         var column = new TestColumn("status", ColumnKind.Enum, ["in review", "in review", "draft"],
@@ -70,7 +70,7 @@ public class FacetsTests
         Assert.Equal("status:\"in review\"", facet!.Buckets[0].Term);
     }
 
-    [Fact]
+    [Fact(Timeout = 20000)]
     public void TooManyOrNoCategoriesGivesNull()
     {
         var many = new TestColumn("k", ColumnKind.Enum, ["x"], categories: Enumerable.Range(0, 1000).Select(i => "v" + i).ToArray(), indices: [0]);
