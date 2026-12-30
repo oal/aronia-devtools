@@ -1,0 +1,482 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Threading;
+using Aronia.DevTools.Core;
+
+namespace Aronia.DevTools;
+
+/// <summary>Where the work on an operation has come to.</summary>
+public enum Stage { Input, Checking, Review, Sending, Outcome }
+
+/// <summary>One operation that a person works on: what is typed, the review, and what came of it. Each operation keeps its own until the environment changes.</summary>
+public sealed class Work(Operation operation)
+{
+    /// <summary>The operation as the list has it. The draft may have a job's own fields too.</summary>
+    public Operation Operation => operation;
+    public Draft Draft { get; } = new(operation);
+    public Stage Stage { get; set; }
+    public Review? Review { get; set; }
+    /// <summary>What the person typed to agree, which asking again needs too.</summary>
+    public string? Typed { get; set; }
+    /// <summary>Whether an earlier sending had no answer, so that a refusal now doesn't mean that nothing was changed.</summary>
+    public bool Doubt { get; set; }
+    /// <summary>Why the last check didn't come through, when it isn't about a field.</summary>
+    public DevToolsException? Problem { get; set; }
+    /// <summary>Goes up with every check and every edit, so that an answer to an older question is dropped.</summary>
+    public int Round { get; set; }
+    /// <summary>Ends the waiting for a call that is sent, and not the call.</summary>
+    public CancellationTokenSource? Waiting { get; set; }
+    /// <summary>The required values that the draft's operation was last asked for with.</summary>
+    public string? Shaped { get; set; }
+    /// <summary>The page that is shown. It is kept, so coming back finds it as it was.</summary>
+    public Control? Page { get; set; }
+}
+
+/// <summary>Every operation of the host: a list to find one in, and beside it the operation's form, its review and what came of it.</summary>
+public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
+{
+    /// <summary>With less room than this, the list and the work take turns.</summary>
+    private const double Wide = 900;
+    private readonly IFrame _frame;
+    private readonly TextBox _box;
+    private readonly OperationList _list = new();
+    private readonly TextBlock _count = Ui.Text("", 12.5, Ui.Ink3);
+    private readonly Border _over = new() { IsVisible = false, Background = Ui.Surface }, _side;
+    private readonly Decorator _page = new();
+    private readonly Grid _view;
+    private readonly List<Command> _commands;
+    private readonly Dictionary<string, Work> _works = [];
+    private readonly DispatcherTimer _rest, _settled;
+
+    private IWorkspace? _workspace;
+    private Task<IReadOnlyList<Operation>>? _reading;
+    private IReadOnlyList<Operation> _all = [];
+    private Work? _work;
+    // A call that came before the list was read.
+    private OperationCall? _wanted;
+    private Operation? _next;
+
+    public string Title => "Operations";
+    public string Icon => Ui.Server;
+    public Control View => _view;
+    public Control? Side => null;
+    public string? Subject => _work is null ? Title : _work.Operation.Name;
+    public bool CanGoBack => false;
+    public IEnumerable<Command> Commands => _commands;
+    public OperationList List => _list;
+    public TextBox Box => _box;
+    public Work? Work => _work;
+    public FormPage? Form => _page.Child as FormPage;
+    public ReviewView? Review => _page.Child as ReviewView;
+    public OutcomeView? Outcome => _page.Child as OutcomeView;
+    public Notice? Notice => (_over.IsVisible ? _over.Child : _page.Child) as Notice;
+    /// <summary>Every operation the host has, once they are read.</summary>
+    public IReadOnlyList<Operation> All => _all;
+    /// <summary>Whether the work covers the list, in a narrow window.</summary>
+    public bool Folded { get; private set; }
+    Overlays IFormHelp.Overlays => _frame.Overlays;
+
+    public OperationsPlace(IFrame frame)
+    {
+        _frame = frame;
+        _box = Ui.Input("Find an operation", "Find an operation", mono: false, 15);
+        _box.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) { Fill(); } };
+        _box.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.KeyModifiers != KeyModifiers.None) { return; }
+            if (e.Key == Key.Enter && (_list.Selected ?? _list.Shown.FirstOrDefault()) is { } o) { e.Handled = true; _list.Mark(o.Name); Choose(o, true); }
+            else if (e.Key is Key.Down or Key.Escape) { e.Handled = true; ToList(); }
+        }, RoutingStrategies.Tunnel);
+        var line = Ui.Box(Ui.Cells("Auto,*,Auto", "Auto", Ui.Icon(Ui.Search, Ui.Accent, 17).At(), _box.Margin(9).At(1), _count.Margin(8).At(2)), Ui.Surface, new(14, 6, 12, 6), new(0, 0, 0, 1));
+        _box.GotFocus += (_, _) => line.BorderBrush = Ui.Accent;
+        _box.LostFocus += (_, _) => line.BorderBrush = Ui.Line;
+        _side = Ui.Box(Ui.Cells("*", "Auto,*", line.At(), _list.At(0, 1)), Ui.Surface, border: new(0, 0, 1, 0));
+
+        // Holding an arrow key down goes past operations that nobody wants to see the form of.
+        _rest = new(Drawer.Pause, DispatcherPriority.Background, (_, _) => { _rest!.Stop(); if (_next is { } o) { _next = null; Choose(o, false); } });
+        _rest.Stop();
+        _settled = new(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => { _settled!.Stop(); if (_work is { } w) { _ = ShapeAsync(w); } });
+        _settled.Stop();
+        _list.Chosen += o => { if (_view!.Bounds.Width >= Wide) { _next = o; _rest.Stop(); _rest.Start(); } };
+        _list.Opened += (o, key) => { _next = null; _rest.Stop(); Choose(o, key || _view!.Bounds.Width < Wide); };
+
+        _view = Ui.Cells("Auto,*", "*", _side.At(), _page.At(1), _over.At(0, 0, 2));
+        _view.SizeChanged += (_, _) => Lay();
+        _view.AddHandler(InputElement.KeyDownEvent, OnEscape);
+
+        bool Open() => _workspace is not null;
+        bool Typing() => _work is { Stage: Stage.Input } && Form is not null;
+        _commands =
+        [
+            new("Operations", "Find an operation", "Ctrl+L, Ctrl+K", () => { Folded = false; Lay(); _box.Focus(); _box.SelectAll(); }, Open),
+            new("Operations", "Open the operation, or go into its form", "Enter", null),
+            new("Operations", "Check the input, or read", "Ctrl+Enter", () => _ = CheckAsync(_work!), Typing),
+            new("Operations", "Choose or find a value for the field", "Down", null),
+            new("Operations", "The input as fields or as JSON", "Ctrl+J", () => Form!.Turn(), Typing),
+            new("Operations", "Fill in an example", "Ctrl+E", () => Form!.ShowExamples(), () => Typing() && _work!.Operation.Examples.Count > 0),
+            new("Operations", "Agree to a review, on this machine only", "Enter", null),
+            new("Operations", "Back to the input, and then to the list", "Escape", null),
+            new("Operations", "Read the operations again", "F5, Ctrl+R", () => { if (_over.IsVisible) { _ = ReadAsync(); } }, () => Open() && _over.IsVisible),
+        ];
+        Lay();
+    }
+
+    // The environment.
+
+    public void Enter(IWorkspace? workspace)
+    {
+        // The result of a call that is still on its way would show under another environment's name.
+        if (_workspace is { } left && _works.Values.FirstOrDefault(w => w.Stage == Stage.Sending) is { } sent) { _frame.Say($"{sent.Operation.Name} was still being sent to {left.Environment.Name}. It may have been carried out."); }
+        foreach (var work in _works.Values) { work.Round++; work.Waiting?.Cancel(); }
+        _works.Clear();
+        _rest.Stop();
+        _settled.Stop();
+        (_workspace, _reading, _all, _work, _wanted, _next, _page.Child, Folded) = (workspace, null, [], null, null, null, null, false);
+        _list.Show([], []);
+        if (workspace is not null) { _ = ReadAsync(); }
+    }
+
+    /// <summary>Reads the list. The palette asks for it too, and one question is enough for both.</summary>
+    public async Task ReadAsync()
+    {
+        if (_workspace is not { } workspace) { return; }
+        if (_all.Count > 0) { return; }
+        if (_reading is { IsCompleted: false }) { try { await _reading; } catch (Exception) { } return; }
+        Cover(new Notice("Reading the operations", null));
+        try
+        {
+            var all = await (_reading = Task.Run(() => workspace.OperationsAsync(CancellationToken.None)));
+            if (workspace != _workspace) { return; }
+            _all = [.. all.OrderBy(Inputs.Group, StringComparer.Ordinal).ThenBy(o => o.Name, StringComparer.Ordinal)];
+            Cover(_all.Count == 0 ? new Notice("This host has no operations", null) : null);
+            Fill();
+            if (_wanted is { } call) { _wanted = null; Open(call); } else { Blank(); }
+        }
+        catch (Exception e)
+        {
+            if (workspace != _workspace || Lost(e)) { return; }
+            var text = e is DevToolsException { Hint: { } hint } && hint != e.Message ? $"{e.Message}\n{hint}" : e.Message;
+            Cover(new Notice("The operations can't be read", text, Ui.Button("Try again", () => _ = ReadAsync(), true)));
+        }
+        _frame.Update();
+    }
+
+    private void Cover(Notice? notice) => (_over.Child, _over.IsVisible) = (notice, notice is not null);
+
+    public void Focus()
+    {
+        // What was pressed to get here isn't an answer to what is shown here.
+        Review?.Back();
+        Outcome?.Back();
+        if (_work is null || (!Folded && !_page.IsKeyboardFocusWithin && _work.Stage == Stage.Input)) { ToList(); } else { Into(); }
+    }
+
+    /// <summary>What was written here is known here, so there is nothing to read again.</summary>
+    public void Renew() { }
+
+    // The list.
+
+    private void Fill()
+    {
+        var words = (_box.Text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        bool Has(string text) => words.All(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
+        List<Operation> named = [.. _all.Where(o => Has(o.Name))];
+        List<Operation> others = words.Length == 0 ? [] : [.. _all.Where(o => !Has(o.Name) && Has($"{o.Name} {o.Summary} {Inputs.Word(o)}"))];
+        _list.Show(named, others);
+        _count.Text = words.Length == 0 ? $"{_all.Count:N0}" : named.Count + others.Count == 0 ? "none fits" : $"{named.Count + others.Count:N0} of {_all.Count:N0}";
+    }
+
+    private void ToList()
+    {
+        Folded = false;
+        Lay();
+        if (_all.Count == 0) { _box.Focus(); return; }
+        _list.Mark(_list.Selected?.Name ?? _work?.Operation.Name ?? _list.Shown.FirstOrDefault()?.Name);
+        _list.Surface.Focus(NavigationMethod.Directional);
+    }
+
+    private void Lay()
+    {
+        var wide = _view.Bounds.Width >= Wide || _view.Bounds.Width == 0;
+        _side.Width = wide ? Math.Clamp(_view.Bounds.Width * .32, 320, 460) : Math.Max(0, _view.Bounds.Width);
+        (_side.IsVisible, _page.IsVisible) = (wide || !Folded, wide || Folded);
+        _side.BorderThickness = new(0, 0, wide ? 1 : 0, 0);
+        Form?.Lay(!wide);
+    }
+
+    private void Blank() { if (_work is null) { _page.Child = new Notice("Choose an operation", "It opens with its form. Nothing is sent before you say so, and what writes has a review first."); } }
+
+    // One operation.
+
+    /// <summary>Opens a call from elsewhere: filled in when it writes, and answered at once when it only reads and nothing is missing.</summary>
+    public void Open(OperationCall call, bool form = false)
+    {
+        if (_all.Count == 0) { _wanted = call; if (_reading is { IsCompleted: true } or null) { _ = ReadAsync(); } return; }
+        if (_all.FirstOrDefault(o => o.Name == call.Operation) is not { } operation) { _frame.Say($"This host has no operation {call.Operation}"); return; }
+        var work = Of(operation);
+        _list.Mark(operation.Name);
+        if (work.Stage == Stage.Sending) { Show(work); Into(); _frame.Say($"{operation.Name} is still being sent, so its form stays as it is"); return; }
+        if (work.Page is OutcomeView shown && !shown.Leaves()) { Show(work); Into(); return; }
+        work.Round++;
+        (work.Stage, work.Page, work.Review, work.Problem) = (Stage.Input, null, null, null);
+        if (work.Draft.Kept != call.Json) { work.Draft.Fill(call.Json); }
+        Show(work);
+        Into();
+        _ = ShapeAsync(work);
+        if (!form && operation is { Effect: Effect.Read, Blocked: null } && work.Draft.Stops.Count == 0) { _ = CheckAsync(work); }
+    }
+
+    /// <summary>Opens an operation as the list does, with what was typed for it before.</summary>
+    public void Open(Operation operation) { _list.Mark(operation.Name); Choose(operation, true); }
+
+    /// <summary>What to open again after signing in: the input as it is typed.</summary>
+    public OperationCall? Kept => _work is { } w ? new(w.Operation.Name, w.Draft.Kept) : _wanted;
+
+    private Work Of(Operation operation) => _works.TryGetValue(operation.Name, out var work) ? work : _works[operation.Name] = new(operation);
+
+    /// <param name="into">Whether the keyboard goes on into it.</param>
+    private void Choose(Operation operation, bool into)
+    {
+        var work = Of(operation);
+        if (into) { Folded = true; }
+        Show(work);
+        if (into) { Lay(); Into(); }
+        // With nothing to fill in, there is nothing to wait for either.
+        if (into && operation is { Effect: Effect.Read, Blocked: null, Inputs.Count: 0 } && work.Stage == Stage.Input) { _ = CheckAsync(work); }
+    }
+
+    private void Into()
+    {
+        Folded = true;
+        Lay();
+        _page.UpdateLayout();
+        switch (_page.Child) { case FormPage f: f.Enter(); break; case ReviewView r: r.Enter(); break; case OutcomeView o: o.Enter(); break; case Notice n: Stops.In(n).FirstOrDefault()?.Focus(); break; }
+    }
+
+    /// <summary>Shows the page that the work has come to, and makes it the first time.</summary>
+    private void Show(Work work)
+    {
+        _work = work;
+        _page.Child = work.Page ??= work.Stage switch
+        {
+            Stage.Review => new ReviewView(work.Review!, this, work.Doubt, typed => _ = RunAsync(work, typed), () => Edit(work), () => { Edit(work, false); _ = CheckAsync(work); }),
+            Stage.Sending => Sending(work),
+            _ => new FormPage(work, this, () => _ = CheckAsync(work), () => Stop(work), ToList, _frame.SignInWithAdmin),
+        };
+        Lay();
+        _frame.Update();
+    }
+
+    /// <summary>The work has come to another page. The person sees it when they look at this operation, and isn't taken away from another one.</summary>
+    private void Turn(Work work, Stage stage, Control? page = null)
+    {
+        (work.Stage, work.Page) = (stage, page);
+        if (_work != work) { return; }
+        var inside = _page.IsKeyboardFocusWithin || TopLevel.GetTopLevel(_view)?.FocusManager?.GetFocusedElement() is null or TopLevel;
+        Show(work);
+        if (inside && _view.IsEffectivelyVisible && !_frame.Overlays.Open) { Into(); }
+    }
+
+    // The input.
+
+    /// <summary>Goes back to the input, which ends a review.</summary>
+    private void Edit(Work work, bool show = true)
+    {
+        work.Round++;
+        (work.Stage, work.Page, work.Review) = (Stage.Input, null, null);
+        if (show) { Turn(work, Stage.Input); if (_work == work) { Into(); } }
+    }
+
+    public void Edited()
+    {
+        if (_work is not { } work) { return; }
+        // An answer to a check of the old input isn't about this one.
+        if (work.Stage == Stage.Checking) { work.Round++; work.Stage = Stage.Input; }
+        work.Problem = null;
+        Form?.Tell();
+        _settled.Stop();
+        _settled.Start();
+    }
+
+    private void Stop(Work work) { if (work.Stage == Stage.Checking) { work.Round++; work.Stage = Stage.Input; Form?.Tell(); Into(); } }
+
+    /// <summary>What an operation takes may depend on what it requires, as a job's own input does on the job. The host side is asked again when that is another.</summary>
+    private async Task ShapeAsync(Work work)
+    {
+        if (_workspace is not { } workspace || work.Draft.Text is not null) { return; }
+        var required = string.Join('\n', work.Operation.Inputs.Where(i => i.Required).Select(i => work.Draft.Get([i.Key])?.GetRawText()));
+        if (required.Trim().Length == 0 || work.Draft.Stops.Any(e => work.Operation.Inputs.Any(i => i.Required && e.Pointer == "/" + i.Key)) || work.Shaped == required) { return; }
+        work.Shaped = required;
+        try
+        {
+            var call = new OperationCall(work.Operation.Name, work.Draft.Form.Json);
+            var now = await Task.Run(() => workspace.OperationAsync(call, CancellationToken.None));
+            if (workspace != _workspace || work.Shaped != required || work.Draft.Text is not null) { return; }
+            if (now.Inputs.Count == work.Draft.Operation.Inputs.Count && now.Inputs.SequenceEqual(work.Draft.Operation.Inputs)) { return; }
+            work.Draft.Use(now);
+            (work.Page as FormPage)?.Fields.Build();
+        }
+        catch (Exception e)
+        {
+            if (workspace != _workspace || Lost(e)) { return; }
+            // The next edit asks again. The input can be written as JSON until then.
+            work.Shaped = null;
+            _frame.Say($"What {work.Operation.Name} takes for this input can't be read: {e.Message}");
+        }
+    }
+
+    // Checking, reading and sending.
+
+    private async Task CheckAsync(Work work)
+    {
+        if (_workspace is not { } workspace || work.Stage != Stage.Input || work.Operation.Blocked is not null) { return; }
+        work.Draft.Tried = true;
+        work.Problem = null;
+        if (work.Draft.Stops.Count > 0) { var page = work.Page as FormPage; page?.Tell(); page?.Fields.Tell(); page?.Fields.GoWrong(); return; }
+        work.Draft.Found([]);
+        var (round, call) = (++work.Round, new OperationCall(work.Operation.Name, work.Draft.Json));
+        work.Stage = Stage.Checking;
+        (work.Page as FormPage)?.Tell();
+        try
+        {
+            if (work.Operation.Effect == Effect.Read)
+            {
+                var (answer, next) = await Task.Run(async () => { var a = await workspace.ReadAsync(call, CancellationToken.None); return (a, Next(work.Draft.Operation, a)); });
+                if (workspace != _workspace || round != work.Round) { return; }
+                Turn(work, Stage.Outcome, OutcomeView.Read(this, work.Operation, answer, () => Edit(work), () => { Edit(work, false); _ = CheckAsync(work); },
+                    next is null ? null : () => { Edit(work, false); work.Draft.Set(["cursor"], JsonEdit.Text(next)); _ = CheckAsync(work); }));
+            }
+            else
+            {
+                var review = await Task.Run(() => workspace.CheckAsync(call, CancellationToken.None));
+                if (workspace != _workspace || round != work.Round) { return; }
+                work.Review = review;
+                Turn(work, Stage.Review);
+            }
+        }
+        catch (Exception e)
+        {
+            if (workspace != _workspace) { return; }
+            var problem = e as DevToolsException ?? new(Failure.Unexpected, e.Message);
+            if (problem.MayHaveRun)
+            {
+                // This must be told whatever the person has done since, because something may be changed.
+                (work.Doubt, work.Review) = (true, null);
+                work.Round++;
+                _frame.Written();
+                Turn(work, Stage.Outcome, OutcomeView.MayHaveRun(this, call, workspace.Environment.Name, problem, () => Edit(work)));
+                return;
+            }
+            if (round != work.Round || Lost(problem)) { return; }
+            work.Stage = Stage.Input;
+            Found(work, problem);
+        }
+        finally { _frame.Update(); }
+    }
+
+    /// <summary>What the host said is told at the fields it is about, and the rest beside the button.</summary>
+    private void Found(Work work, DevToolsException problem)
+    {
+        work.Draft.Found(problem.Errors);
+        work.Problem = problem;
+        if (work.Page is not FormPage page) { return; }
+        page.Fields.Build();
+        page.Tell();
+        if (_work == work && _view.IsEffectivelyVisible && problem.Errors.Count > 0) { page.Fields.GoWrong(); }
+    }
+
+    /// <summary>Where the next page of an answer starts, when the operation can be asked for one.</summary>
+    private static string? Next(Operation operation, RecordDetail answer) =>
+        operation.Inputs.Any(i => i.Key == "cursor") && JsonEdit.TryRead(answer.Json, out var json, out _) && JsonEdit.Step(json, "next") is { ValueKind: System.Text.Json.JsonValueKind.String } next ? next.GetString() : null;
+
+    private Control Sending(Work work) =>
+        new Notice($"Sending {work.Operation.Name} to {work.Review!.Environment.Name}", "The call is on its way and can't be taken back.", Ui.Button("Stop waiting", () => work.Waiting?.Cancel()));
+
+    /// <summary>Sends what the person agreed to. The same review is sent again after an answer that never came.</summary>
+    private async Task RunAsync(Work work, string? typed)
+    {
+        if (_workspace is not { } workspace || work.Review is not { } review || work.Stage is not (Stage.Review or Stage.Outcome)) { return; }
+        var waiting = work.Waiting = new();
+        work.Typed = typed;
+        Turn(work, Stage.Sending);
+        Outcome outcome;
+        try { outcome = await Task.Run(() => workspace.RunAsync(review, typed, waiting.Token)); }
+        // A failure is an outcome by the contract. One that comes otherwise says nothing of whether the call arrived.
+        catch (Exception e) { outcome = new Outcome.Unknown(e is OperationCanceledException ? "The waiting stopped before the host answered." : e.Message); }
+        if (workspace != _workspace) { return; }
+        var doubt = work.Doubt;
+        work.Doubt = outcome is Core.Outcome.Unknown || (doubt && outcome is not Core.Outcome.Done);
+        if (outcome is Core.Outcome.Done or Core.Outcome.Unknown) { _frame.Written(); }
+        if (outcome is not Core.Outcome.Unknown) { work.Review = null; }
+        if (outcome is Core.Outcome.Refused { Problem: { Failure: Failure.NotSignedIn } lost }) { work.Stage = Stage.Input; Lost(lost); return; }
+        if (outcome is Core.Outcome.Refused { Problem: var refused }) { work.Draft.Found(refused.Errors); }
+        void Back() => Edit(work);
+        void CheckAgain() { Edit(work, false); _ = CheckAsync(work); }
+        Turn(work, Stage.Outcome, outcome switch
+        {
+            Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, workspace.Listings.Any(l => l.Key == "jobs") ? run => _frame.Follow(new RecordTarget("jobs", "run:" + run), review.Operation.Name) : null, secret => Copy(secret, "the secret")),
+            Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, Back, _frame.SignInWithAdmin),
+            Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, Back, CheckAgain),
+            Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, () => _ = RunAsync(work, work.Typed)),
+            _ => throw new InvalidOperationException(),
+        });
+        if (_work != work || !_view.IsEffectivelyVisible) { _frame.Say($"{review.Operation.Name}: {(work.Page as OutcomeView)?.Heading}"); }
+        _frame.Update();
+    }
+
+    private void OnEscape(object? sender, KeyEventArgs e)
+    {
+        if (e.Handled || e.Key != Key.Escape || e.KeyModifiers != KeyModifiers.None) { return; }
+        e.Handled = true;
+        switch (_work?.Stage)
+        {
+            case Stage.Checking: Stop(_work); break;
+            case Stage.Review or Stage.Outcome when _page.IsKeyboardFocusWithin: if (Outcome?.Leaves() != false) { Edit(_work); } break;
+            case Stage.Sending when _page.IsKeyboardFocusWithin: break;
+            default: ToList(); break;
+        }
+    }
+
+    // What the form and the pages ask for.
+
+    bool IWorkHelp.KeyRepeats => _frame.KeyRepeats;
+    string IWorkHelp.Actor => _workspace?.Actor ?? "";
+    public void Say(string message) => _frame.Say(message);
+    public void Follow(Target target, string? title) => _frame.Follow(target, title);
+    public void Copy(string text, string what) => _frame.Copy(text, what);
+    RecordDetail? IRecords.Known(string listing, string id) => null;
+    // An answer is whole when it comes, and says itself when the host has more.
+    Task<RecordDetail> IRecords.GetAsync(string listing, string id, CancellationToken ct) => Task.FromException<RecordDetail>(new InvalidOperationException());
+    Task<Section> IRecords.MoreAsync(string listing, string id, string section, string after, CancellationToken ct) => Task.FromException<Section>(new DevToolsException(Failure.NotFound, "This is one page of the answer. Use Next page."));
+    public bool Lost(Exception e) { if (e is not DevToolsException { Failure: Failure.NotSignedIn } known) { return false; } _frame.SignedOut(known); return true; }
+
+    public Task<FoundEntry?> PickEntryAsync() => _workspace is { } workspace ? FindEntry.PickAsync(_frame, workspace, null, CancellationToken.None) : Task.FromResult<FoundEntry?>(null);
+
+    private Task<RecordList>? _changesets;
+    private IWorkspace? _changesetsOf;
+
+    public async Task<IReadOnlyList<Suggested>> SuggestAsync(InputKind kind)
+    {
+        if (_workspace is not { } workspace) { return []; }
+        switch (kind)
+        {
+            case InputKind.Type: return [.. workspace.Types.Select(t => new Suggested(t.Key, t.Label == t.Key ? null : t.Label))];
+            case InputKind.Site: return [.. workspace.Sites.Select(s => new Suggested(s.Id, s.Label == s.Id ? null : s.Label))];
+            case InputKind.Locale: return [.. workspace.Locales.Select(l => new Suggested(l, null))];
+            case InputKind.Changeset when workspace.Listings.Any(l => l.Key == "changesets"):
+                try
+                {
+                    if (_changesetsOf != workspace || _changesets is null or { IsCompletedSuccessfully: false }) { (_changesetsOf, _changesets) = (workspace, Task.Run(() => workspace.ListAsync("changesets", null, CancellationToken.None))); }
+                    var page = await _changesets;
+                    return [.. page.Records.Where(r => r.Id is not null).Select(r => new Suggested(r.Id!, r.Cells.Count > 0 ? r.Cells[0].Text : null))];
+                }
+                // Suggestions are a help. The value can be written without them.
+                catch (Exception e) { _frame.Say($"The changesets can't be read: {e.Message}"); return []; }
+            default: return [];
+        }
+    }
+}

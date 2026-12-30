@@ -105,8 +105,10 @@ public sealed class Chooser : UserPanel
             .OrderByDescending(c => text.Length > 0 && c.Text.StartsWith(text.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
-    public void Fill()
+    /// <param name="keep">There is more to choose from, and what was marked stays so.</param>
+    public void Fill(bool keep = false)
     {
+        var marked = keep && _at > 0 && _at < _shown.Count ? _shown[_at] : null;
         _shown = [.. _find(Box.Text ?? "").Take(Most)];
         _at = 0;
         _list.Children.Clear();
@@ -119,7 +121,7 @@ public sealed class Chooser : UserPanel
             _list.Children.Add(new Tap(row, c.Run, c.Text, new(8, 5)) { Quiet = true });
         }
         if (_shown.Count == 0) { _list.Children.Add(Ui.Text(_none, 13, Ui.Ink3, wrap: true).Margin(8, 6, 8, 8)); }
-        Mark(0);
+        Mark(marked is null ? 0 : Math.Max(0, _shown.FindIndex(c => c.Text == marked.Text)));
     }
 
     private void Mark(int at)

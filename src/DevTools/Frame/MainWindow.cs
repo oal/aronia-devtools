@@ -32,22 +32,30 @@ public sealed class MainWindow : Window, IFrame
     // The lists that were opened in this environment, those places that know it, and where Back leads.
     private readonly Dictionary<string, ListingPlace> _lists = [];
     private readonly HashSet<IPlace> _entered = [];
+    // Those that were read before something was written.
+    private readonly HashSet<IPlace> _old = [];
+    // Made when it is needed first, as the lists are.
+    private OperationsPlace? _operations;
+    private readonly HashSet<Key> _down = [];
     private readonly List<(IPlace Place, IInputElement? Focus)> _past = [];
     private List<Command> _ways = [];
     // The list that was shown in the environment before, which the next one opens too.
     private string? _last;
+    private const string OperationsKey = "(operations)";
     private CancellationTokenSource _opening = new();
     private EnvironmentRef? _environment;
     private IWorkspace? _workspace;
     private PlaceState? _restore;
 
     /// <summary>What is open, to open again at the same place and the same record after signing in.</summary>
-    private sealed record PlaceState(Uri Environment, string? Listing, string? RecordId, string? RecordTitle, string? Query, Guid? EntryId, string? EntryType, string? EntryTitle);
+    private sealed record PlaceState(Uri Environment, string? Listing, string? RecordId, string? RecordTitle, string? Query, Guid? EntryId, string? EntryType, string? EntryTitle, OperationCall? Call = null);
 
     public Settings Settings { get; }
     public Overlays Overlays { get; } = new();
     /// <summary>Content, and the lists that were opened in this environment.</summary>
-    public IReadOnlyList<IPlace> Places => [_content, .. _lists.Values];
+    public IReadOnlyList<IPlace> Places => _operations is null ? [_content, .. _lists.Values] : [_content, .. _lists.Values, _operations];
+    public OperationsPlace Operations => _operations ??= new(this);
+    public bool KeyRepeats { get; private set; }
     public IPlace Place { get; private set; }
     public IWorkspace? Workspace => _workspace;
 
@@ -104,6 +112,11 @@ public sealed class MainWindow : Window, IFrame
         Sidebar();
         Chip();
 
+        // Before everything else that handles keys, and whatever handles them.
+        AddHandler(KeyDownEvent, (_, e) => KeyRepeats = !_down.Add(e.Key), RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(KeyUpEvent, (_, e) => _down.Remove(e.Key), RoutingStrategies.Tunnel, handledEventsToo: true);
+        // A key that is let go in another window is never told of here.
+        Deactivated += (_, _) => _down.Clear();
         AddHandler(KeyDownEvent, OnShortcut, RoutingStrategies.Tunnel);
         KeyDown += (_, e) => { if (e is { Handled: false, KeySymbol: "?", Source: not TextBox }) { e.Handled = true; ShowShortcuts(); } };
         SizeChanged += (_, _) => { if (IsVisible) { Settings.Pixels = Bounds.Width * Bounds.Height * RenderScaling * RenderScaling; } if (WindowState == WindowState.Normal && IsVisible) { (Settings.Width, Settings.Height) = (Bounds.Width, Bounds.Height); Settings.Touch(); } };
@@ -187,7 +200,7 @@ public sealed class MainWindow : Window, IFrame
             _restore = null;
             if (restore is null)
             {
-                Show(workspace.Listings.FirstOrDefault(l => l.Key == _last) is { } last ? List(last) : _content);
+                Show(_last == OperationsKey ? Operations : workspace.Listings.FirstOrDefault(l => l.Key == _last) is { } last ? List(last) : _content);
             }
             else
             {
@@ -251,7 +264,8 @@ public sealed class MainWindow : Window, IFrame
     private async void SignInAsync(bool admin)
     {
         if (_environment is not { } environment) { return; }
-        var restore = RememberPlace();
+        // When the host ended the sign-in, the place was remembered then.
+        var restore = RememberPlace() ?? _restore;
         var (mine, ct) = Leave(environment);
         _restore = restore;
         Wait($"Signing in to {environment.Name}", "Finish signing in in your browser. This window goes on by itself when you are done.", mine);
@@ -278,6 +292,7 @@ public sealed class MainWindow : Window, IFrame
     private PlaceState? RememberPlace()
     {
         if (_workspace is not { Environment.Url: var url }) { return null; }
+        if (Place == _operations) { return new(url, null, null, null, null, null, null, null, _operations.Kept); }
         if (Place is ListingPlace listing)
         {
             var step = listing.Drawer.Current;
@@ -300,6 +315,12 @@ public sealed class MainWindow : Window, IFrame
             if (state.RecordId is not null) { place.Open(state.RecordId, state.RecordTitle); }
             return;
         }
+        if (state.Call is { } call)
+        {
+            Show(Operations);
+            Operations.Open(call, form: true);
+            return;
+        }
         Show(_content);
         if (!string.IsNullOrWhiteSpace(state.Query)) { _content.Go(state.Query); }
         if (state.EntryId is { } id && state.EntryType is { } type)
@@ -308,7 +329,14 @@ public sealed class MainWindow : Window, IFrame
         }
     }
 
-    public void SignedOut(DevToolsException error) { Leave(_environment); Fail(error); }
+    public void SignedOut(DevToolsException error)
+    {
+        // What is typed in a form must be there again after signing in.
+        var restore = RememberPlace();
+        Leave(_environment);
+        _restore = restore;
+        Fail(error);
+    }
 
     // Places.
 
@@ -322,9 +350,10 @@ public sealed class MainWindow : Window, IFrame
         if (!_body.Children.Contains(place.View)) { _body.Children.Insert(0, place.View); }
         if (_workspace is { } workspace)
         {
-            _last = (place as ListingPlace)?.Listing.Key;
+            _last = place == _operations ? OperationsKey : (place as ListingPlace)?.Listing.Key;
             Sidebar();
             if (_entered.Add(place)) { place.Enter(workspace); }
+            else if (_old.Remove(place)) { place.Renew(); }
         }
         Update();
     }
@@ -359,6 +388,17 @@ public sealed class MainWindow : Window, IFrame
         void Remember() { if (from.Place is not ContentPlace) { _past.Add(from); } }
     }
 
+    public void Run(OperationCall call)
+    {
+        if (_workspace is null) { return; }
+        if (Place != _operations) { _past.Add((Place, FocusManager?.GetFocusedElement())); }
+        Show(Operations);
+        Operations.Open(call);
+        Update();
+    }
+
+    public void Written() { _old.UnionWith(_entered); if (_operations is not null) { _old.Remove(_operations); } if (Place != _operations && _old.Remove(Place)) { Place.Renew(); } }
+
     private void Back()
     {
         if (_past.Count == 0) { return; }
@@ -373,10 +413,12 @@ public sealed class MainWindow : Window, IFrame
     {
         foreach (var place in _entered) { place.Enter(null); }
         _entered.Clear();
+        _old.Clear();
         _past.Clear();
         _ways = [];
         foreach (var list in _lists.Values) { _body.Children.Remove(list.View); }
         _lists.Clear();
+        if (_operations is not null) { _body.Children.Remove(_operations.View); _operations = null; }
         Place = _content;
     }
 
@@ -384,13 +426,13 @@ public sealed class MainWindow : Window, IFrame
     private void Ways(IWorkspace workspace)
     {
         _ways = [.. _content.TypeCommands(workspace)];
-        if (workspace.Listings.Count == 0) { return; }
         _ways.Add(new("Places", "Go to Content", "Alt+1", () => Go(_content)));
         for (var i = 0; i < workspace.Listings.Count; i++)
         {
             var listing = workspace.Listings[i];
             _ways.Add(new("Places", $"Go to {listing.Label}", i < 8 ? $"Alt+{i + 2}" : null, () => Go(List(listing))));
         }
+        _ways.Add(new("Places", "Go to Operations", "Alt+0", () => Go(Operations)));
     }
 
     private void ChoosePlace(Control anchor) =>
@@ -478,11 +520,18 @@ public sealed class MainWindow : Window, IFrame
         Run(command);
     }
 
-    public void ShowPalette()
+    public async void ShowPalette()
     {
         var all = Commands.Where(c => c.CanRun && c.Title != "Run a command").Select(c => new Choice(c.Title, null, c.Keys is null ? null : Ui.Keys(c.Keys.Split(", ")[0]), () => Run(c))).ToList();
-        var list = new Chooser("Find a command", "Find a command", "No command has that name.", text => Chooser.Matching(all, text));
-        Overlays.Show(Overlays.Card(list, 560).Named("Commands"), list.Box);
+        // The operations come after the commands, which are fewer and wanted more often.
+        IEnumerable<Choice> Ops() => _operations?.All.Select(o => new Choice(o.Name, o.Blocked ?? o.Summary, o.Blocked is null ? Inputs.Word(o) : "can't be run", () => { Overlays.Close(false); Go(Operations); Operations.Open(o); })) ?? [];
+        var list = new Chooser("Find a command", "Find a command or an operation", "No command or operation has that name.", text => Chooser.Matching(all, text).Concat(Chooser.Matching(Ops(), text)));
+        Overlays.Show(Overlays.Card(list, 640).Named("Commands"), list.Box);
+        if (_workspace is not { } workspace || _operations?.All.Count > 0) { return; }
+        // They are read when somebody first looks for one, here or in their own place.
+        if (_entered.Add(Operations)) { Operations.Enter(workspace); }
+        await Operations.ReadAsync();
+        if (list.IsEffectivelyVisible) { list.Fill(keep: true); }
     }
 
     public void ShowShortcuts() => Overlays.Show(Shortcuts.Card(Commands, () => Overlays.Close()));

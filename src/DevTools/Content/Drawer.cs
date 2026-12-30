@@ -20,6 +20,7 @@ public sealed class Drawer : UserPanel
     public static readonly TimeSpan Pause = TimeSpan.FromMilliseconds(120);
     private readonly IEntries _entries;
     private readonly IReadOnlyList<EntryAction> _actions;
+    private readonly Func<IReadOnlyList<DetailAction>, Tap?> _offer;
     private readonly List<Step> _steps = [];
     private readonly Dictionary<int, EntryPane> _panes = [];
     private readonly StackPanel _crumbs = Ui.Across(1), _acts = Ui.Across(2);
@@ -41,9 +42,10 @@ public sealed class Drawer : UserPanel
     public string Heading { get => _heading; set { if (_heading != value) { _heading = value; Trail_(); } } }
     public IEnumerable<Control> Actions => _acts.Children;
 
-    public Drawer(IEntries entries, IReadOnlyList<EntryAction> actions, Action turn, Action close)
+    /// <param name="offer">Makes the button for what the host lets the person do with an entry.</param>
+    public Drawer(IEntries entries, IReadOnlyList<EntryAction> actions, Action turn, Action close, Func<IReadOnlyList<DetailAction>, Tap?> offer)
     {
-        (_entries, _actions) = (entries, actions);
+        (_entries, _actions, _offer) = (entries, actions, offer);
         _back = Ui.IconButton(Ui.Left, "Back along the trail", () => Go(-1), "Alt+Left");
         _forward = Ui.IconButton(Ui.Right, "Forward along the trail", () => Go(1), "Alt+Right");
         _crumbView = new ScrollViewer { Content = _crumbs, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Focusable = false };
@@ -156,6 +158,7 @@ public sealed class Drawer : UserPanel
         _acts.Children.Clear();
         if (Current is not { } step) { return; }
         var detail = Pane?.Detail;
+        if (detail is not null && _offer(detail.Actions) is { } offered) { _acts.Children.Add(offered); }
         foreach (var action in _actions)
         {
             if (action.When?.Invoke(step, detail) == false) { continue; }
