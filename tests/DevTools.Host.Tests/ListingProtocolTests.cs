@@ -60,10 +60,7 @@ public class ListingProtocolTests
         Assert.Contains("Admin rights are missing", error.Message, StringComparison.Ordinal);
         Assert.Contains("test", error.Message, StringComparison.Ordinal);
         Assert.Contains(detail, error.Message, StringComparison.Ordinal);
-        Assert.NotNull(error.Hint);
-        Assert.Contains("Sign in with admin rights", error.Hint, StringComparison.Ordinal);
-        Assert.Contains("test", error.Hint, StringComparison.Ordinal);
-        Assert.DoesNotContain("aronia login --admin", error.Hint, StringComparison.Ordinal);
+        Assert.Null(error.Hint);
     }
 
     [Fact(Timeout = 20000)]
@@ -79,8 +76,7 @@ public class ListingProtocolTests
         Assert.Equal(Failure.Refused, error.Failure);
         Assert.True(error.NeedsAdmin);
         Assert.Contains("Admin rights are missing", error.Message, StringComparison.Ordinal);
-        Assert.Contains("Sign in with admin rights", error.Hint, StringComparison.Ordinal);
-        Assert.DoesNotContain("aronia login --admin", error.Hint, StringComparison.Ordinal);
+        Assert.Null(error.Hint);
     }
 
     [Theory(Timeout = 20000)]

@@ -42,7 +42,7 @@ public sealed class MainWindow : Window, IFrame
     private PlaceState? _restore;
 
     /// <summary>What is open, to open again at the same place and the same record after signing in.</summary>
-    private sealed record PlaceState(string? Listing, string? RecordId, string? RecordTitle, string? Query, Guid? EntryId, string? EntryType, string? EntryTitle);
+    private sealed record PlaceState(Uri Environment, string? Listing, string? RecordId, string? RecordTitle, string? Query, Guid? EntryId, string? EntryType, string? EntryTitle);
 
     public Settings Settings { get; }
     public Overlays Overlays { get; } = new();
@@ -181,7 +181,8 @@ public sealed class MainWindow : Window, IFrame
             (_state.Child, _state.IsVisible) = (null, false);
             Update();
             Ways(workspace);
-            var restore = _restore;
+            // Another environment may have been chosen while the browser was open.
+            var restore = _restore?.Environment == environment.Url ? _restore : null;
             _restore = null;
             if (restore is null)
             {
@@ -275,16 +276,16 @@ public sealed class MainWindow : Window, IFrame
 
     private PlaceState? RememberPlace()
     {
-        if (_workspace is null) { return null; }
+        if (_workspace is not { Environment.Url: var url }) { return null; }
         if (Place is ListingPlace listing)
         {
             var step = listing.Drawer.Current;
-            return new(listing.Listing.Key, step?.Id, step?.Title, null, null, null, null);
+            return new(url, listing.Listing.Key, step?.Id, step?.Title, null, null, null, null);
         }
         if (Place == _content)
         {
             var step = _content.Drawer.Current;
-            return new(null, null, null, _content.Line.Text?.Trim(), step?.Id, step?.Type, step?.Title);
+            return new(url, null, null, null, _content.Line.Text?.Trim(), step?.Id, step?.Type, step?.Title);
         }
         return null;
     }

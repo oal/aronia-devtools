@@ -30,8 +30,7 @@ internal static class RecordReader
         {
             var environment = workspace.Environment.Name;
             throw new DevToolsException(Failure.Refused,
-                $"Admin rights are missing for {environment}: {e.Message}",
-                $"Sign in with admin rights for {environment}.", e) { NeedsAdmin = true };
+                $"Admin rights are missing for {environment}: {e.Message}", inner: e) { NeedsAdmin = true };
         }
     }
 

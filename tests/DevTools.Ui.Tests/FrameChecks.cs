@@ -11,8 +11,7 @@ public class FrameChecks
     private static async Task Choose(Bed bed, string name) { await bed.Press(PhysicalKey.O, Bed.Ctrl); await bed.Type(name); await bed.Press(PhysicalKey.Enter); }
 
     private static DevToolsException MissingAdmin() =>
-        new(Failure.Refused, "Admin rights are missing for local: 'jobs.list' needs the scope 'admin', which this token doesn't carry.",
-            "Sign in with admin rights for local.") { NeedsAdmin = true };
+        new(Failure.Refused, "Admin rights are missing for local: 'jobs.list' needs the scope 'admin', which this token doesn't carry.") { NeedsAdmin = true };
 
     private sealed class RecordingEnvironments(IEnvironments inner) : IEnvironments
     {
@@ -123,6 +122,26 @@ public class FrameChecks
             await bed.Until(() => bed.Window.Workspace is not null && bed.Window.Place is ListingPlace { Listing.Key: "jobs", Reading: false } && bed.List.Table is not null, "jobs again");
             Assert.Equal("jobs", bed.List.Listing.Key);
         }, pace, environments: environments);
+    }
+
+    [Fact]
+    public Task An_environment_chosen_during_the_sign_in_opens_at_its_own_place()
+    {
+        var pace = new HeldPace();
+        pace.Hold.Add("signin");
+        return TestApp.Run(async bed =>
+        {
+            await bed.Ready();
+            await bed.Go("author");
+            bed.Window.Run("Sign in with admin rights");
+            await bed.Settle();
+            await bed.Click(bed.Button("Continue"));
+            await bed.Until(() => pace.Held == 1, "the browser");
+            await Choose(bed, "staging");
+            await bed.Until(() => bed.Window.Workspace?.Environment.Name == "staging", "staging");
+            await bed.Ready();
+            Assert.DoesNotContain("author", bed.Line.Text ?? "");
+        }, pace);
     }
 
     [Fact]

@@ -132,8 +132,7 @@ public class Shots
     {
         var pace = new HeldPace();
         pace.Throw["listing"] = new DevToolsException(Failure.Refused,
-            "Admin rights are missing for production: 'jobs.list' needs the scope 'admin', which this token doesn't carry.",
-            "Sign in with admin rights for production.") { NeedsAdmin = true };
+            "Admin rights are missing for production: 'jobs.list' needs the scope 'admin', which this token doesn't carry.") { NeedsAdmin = true };
         return TestApp.Run(async bed =>
         {
             var end = dark ? "-1440-dark" : "-1440";
