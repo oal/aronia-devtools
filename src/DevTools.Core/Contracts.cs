@@ -208,6 +208,9 @@ public abstract record Section(string Key, string Title)
 
     /// <summary>What to say in its place when it has no rows, or could not be read.</summary>
     public string? Note { get; init; }
+
+    /// <summary>What the note means: <see cref="Tone.Bad"/> for a section that could not be read, so that it doesn't look like an empty one.</summary>
+    public Tone NoteTone { get; init; } = Tone.Quiet;
 }
 
 public sealed record RecordsSection(string Key, string Title, IReadOnlyList<RecordColumn> Columns, IReadOnlyList<Record> Records) : Section(Key, Title);

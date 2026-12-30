@@ -55,7 +55,12 @@ public sealed class RecordDrawer : UserPanel
     {
         var shown = OnAbout;
         (_about, _any) = (about, any);
-        if (shown) { ShowAbout(); }
+        if (!shown) { return; }
+        if (about is null || _steps.Count == 0) { ShowAbout(); return; }
+        // The person may have followed a link from here, and stays where it led.
+        _steps[0] = (new(_listing.Key, null, about.Title, about), _steps[0].Pane);
+        _steps[0].Pane.Show(_steps[0].Step, null, TimeSpan.Zero);
+        Trail_();
     }
 
     public void ShowAbout()
@@ -152,7 +157,7 @@ public sealed class RecordDrawer : UserPanel
         _acts.Children.Clear();
         if (Current is not { Id: { } id } step) { return; }
         if (step.Listing != _listing.Key) { _acts.Children.Add(Act("Show in its list", () => _leave(new RecordTarget(step.Listing, id), step.Title))); }
-        _acts.Children.Add(Act("Copy id", () => _records.Copy(id, "the id")));
+        _acts.Children.Add(Act("Copy id", () => _records.Copy(Pane?.Detail?.Id ?? id, "the id")));
         static Tap Act(string name, Action run) => new(Ui.Text(name, 12.5, Ui.Accent), run, name, new(6, 2));
     }
 }

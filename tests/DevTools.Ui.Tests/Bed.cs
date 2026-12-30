@@ -142,6 +142,9 @@ public sealed class Bed(MainWindow window, HeldPace pace)
         for (var i = 0; i < times; i++) { window.MouseDown(p, button, modifiers); window.MouseUp(p, button, modifiers); }
         await Settle();
     }
+    public async Task Hover(Control on) { window.MouseMove(on.TranslatePoint(new Point(on.Bounds.Width / 2, on.Bounds.Height / 2), window)!.Value); await Settle(); }
+    /// <summary>Lets time pass, for what waits for a clock.</summary>
+    public async Task Rest(int milliseconds) { for (var watch = Stopwatch.StartNew(); watch.ElapsedMilliseconds < milliseconds;) { await Settle(1); await Task.Delay(10); } }
     public Task Click(Control on) => Click(on, on.Bounds.Width / 2, on.Bounds.Height / 2);
 
     public async Task Drag(Visual on, Point from, Point to)

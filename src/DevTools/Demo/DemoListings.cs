@@ -13,7 +13,7 @@ public sealed class DemoListings(DemoContent content, string kind)
     private static readonly string[] People = ["Ines Moe", "Tomas Berg", "Priya Nair", "Jonas Lie", "Claude"];
     private static readonly string[] Subjects = ["Winter opening hours", "New author pages", "Fix the harbour series", "Spring programme", "Correct image texts", "Move the archive", "Letters, week 51", "Rename the tags", "Front page for the holidays", "Ferry timetable"];
     private static readonly string[] JobNames = ["publish-scheduled", "search-index", "image-renditions", "webhook-delivery", "prune-history", "link-check", "statistics-rollup"];
-    private const int Changesets = 312, Jobs = 2_350, Deliveries = 640;
+    private const int Changesets = 312, Jobs = 2_350, Deliveries = 640, Handlers = 9;
 
     public IReadOnlyList<Listing> All { get; } =
     [
@@ -59,8 +59,9 @@ public sealed class DemoListings(DemoContent content, string kind)
                 content.Types.Count, 100, after, i => { var t = content.Types[i].Info; return new(t.Key, [Text(t.Key), Text(t.Kind), Number(t.Fields.Count), PlanOf(t.Key), Text(t.Label)]); }, SchemaAbout()),
             "jobs" => Page([new("job", ColumnKind.Text), new("state", ColumnKind.Status), new("startedAt", ColumnKind.Date), new("took", ColumnKind.Number), new("attempts", ColumnKind.Number), new("message", ColumnKind.Text)],
                 Jobs, 100, after, i => new("job-" + (Jobs - i), [Text(JobNames[i * 5 % 7]), JobState(i), i == 0 ? None : At(Now.AddMinutes(-i * 3), true), i is 0 or 1 ? None : i % 41 == 5 ? Unknown : Took(40 + i * 7919 % 9000), Number(JobFailed(i) ? 5 : 1 + i % 13 / 12), Text(JobFailed(i) ? Trouble(i) : null)]), JobsAbout()),
-            "handlers" => Page([new("handler", ColumnKind.Text), new("event", ColumnKind.Enum), new("state", ColumnKind.Status), new("behind", ColumnKind.Number), new("lastRunAt", ColumnKind.Date)],
-                9, 100, after, i => new("handler-" + i, [Text(Handler(i)), Text(i % 3 == 0 ? "entry.published" : i % 3 == 1 ? "changeset.published" : "asset.created"), i == 2 ? Text("stopped", Tone.Bad) : i == 5 ? Text("behind", Tone.Attention) : Text("running", Tone.Good), i == 7 ? Unknown : Number(i == 2 ? 1_204 : i == 5 ? 37 : 0), i == 7 ? None : At(Now.AddMinutes(-i * 19 - 1), true)])),
+            "handlers" => Page([new("name", ColumnKind.Text), new("state", ColumnKind.Status), new("events", ColumnKind.Text), new("pending", ColumnKind.Number), new("oldestPendingAt", ColumnKind.Date), new("parked", ColumnKind.Number),
+                    new("retrying", ColumnKind.Number), new("replaying", ColumnKind.Number), new("waitingOn", ColumnKind.Text), new("cursorUpdatedAt", ColumnKind.Date)],
+                Handlers, 100, after, i => new(Handler(i), [Text(Handler(i)), HandlerState(i), Text(HandlerEvents(i)), Pending(i), OldestPending(i), Parked(i), Number(i == 5 ? 1 : 0), Number(0), Text(WaitingOn(i)), CursorAt(i)]), HandlersAbout()),
             "webhooks" => Page([new("name", ColumnKind.Text), new("url", ColumnKind.Text), new("state", ColumnKind.Status), new("lastStatus", ColumnKind.Number), new("lastDeliveryAt", ColumnKind.Date)],
                 none ? 0 : 4, 100, after, i => new("webhook-" + i, [Text(Hook(i)), Text(HookUrl(i)), i == 1 ? Text("failing", Tone.Bad) : i == 3 ? Text("off", Tone.Quiet) : Text("on", Tone.Good), i == 3 ? None : Number(i == 1 ? 503 : 200, i == 1 ? Tone.Bad : Tone.Plain), i == 3 ? None : At(Now.AddMinutes(-4 - i * 31), true)])),
             "redirects" => Page([new("from", ColumnKind.Text), new("to", ColumnKind.Ref), new("code", ColumnKind.Enum), new("hits", ColumnKind.Number)],
@@ -73,8 +74,9 @@ public sealed class DemoListings(DemoContent content, string kind)
     {
         "changesets" => Changeset(Index(id, "cs-", Changesets, 1000)),
         "schema" => Type(id),
+        "jobs" when id.StartsWith("run:", StringComparison.Ordinal) => Run(id["run:".Length..]),
         "jobs" => Job(Jobs - (int.TryParse(id.Replace("job-", ""), out var n) && n is > 0 and <= Jobs ? n : throw Missing("job " + id))),
-        "handlers" => HandlerDetail(Index(id, "handler-", 9)),
+        "handlers" => HandlerDetail(Enumerable.Range(0, Handlers).Where(i => Handler(i) == id).DefaultIfEmpty(-1).First() is >= 0 and var h ? h : throw Missing("handler " + id)),
         "webhooks" => Webhook(Index(id, "webhook-", 4)),
         _ => throw Missing($"record {id} in {listing}"),
     };
@@ -140,11 +142,11 @@ public sealed class DemoListings(DemoContent content, string kind)
                 [new("heading", title, title.Replace("The ", "Our ") + " this winter"), new("body", body + Hours + body, body + Hours.Replace("ten to six", "twelve to five").Replace("three", "two") + body), new("words", "1,240", "1,238")])
                 { Notes = i == 0 ? [Text("Conflict in heading: someone published another value after this change was made. Choose one of them before you publish.", Tone.Bad)] : [] },
             1 => new(title, Text("create", Tone.Good), entry.Target, [new("heading", null, title), new("kind", null, "news"), new("body", null, body), new("hero", null, null)]),
-            2 => new(title, Text("update"), entry.Target, [new("lead", "Opent hele vinteren", "Åpent hele vinteren, også på søndager"), new("showInMenu", "false", "true")]),
+            2 => new(title, Text("update"), entry.Target, [new("[nb] lead", "Opent hele vinteren", "Åpent hele vinteren, også på søndager"), new("[nb] sections[1].fields.callToAction.label", "Les meir", "Les mer"), new("showInMenu", "false", "true")]),
             3 => new(title, Text("unpublish", Tone.Attention), entry.Target, []) { Notes = [Text("3 published entries refer to this one and will have a link that leads nowhere.", Tone.Attention)] },
             4 => new(title, Text("update"), entry.Target, [new("tags", "Craft, Harbour, Transport, Archives", "Craft, Transport, Archives, Winter"), new("author", "Tomas Berg", null), new("publishedOn", "2026-11-02", "2027-01-02")]),
             5 => new(title, Text("update"), entry.Target, [new("sections[2].fields.text", Hours, string.Concat(Enumerable.Repeat("Come in from the cold and sit by the window with a book about boats. ", 60)))]),
-            _ => new(title, Text("delete", Tone.Bad), entry.Target, []) { Notes = [Text("Its Norwegian version is deleted too.", Tone.Quiet)] },
+            _ => new(title, Text("delete", Tone.Bad), entry.Target, []) { Notes = [Text("Also: unpublish [nb]")] },
         };
     }
 
@@ -158,15 +160,21 @@ public sealed class DemoListings(DemoContent content, string kind)
             new("Plan", Text("3 types change, and one change loses data", Tone.Attention)), new("Applied by", Text("the next deploy, once someone approves it")),
         ],
         [
-            new ChangesSection("plan", "Plan",
+            // One change for each step and no fields, as the host's plan has them.
+            new ChangesSection("plan", "Pending plan",
             [
-                new("article", Text("update"), new RecordTarget("schema", "article"), [new("fields.lead", null, "text, localized, at most 300 characters"), new("fields.kind", "news, feature, guide, interview", "news, feature, guide, interview, opinion")]) { Notes = [Text("The search index is built again, which takes about 4 minutes.", Tone.Attention)] },
-                new("recipe", Text("update"), new RecordTarget("schema", "recipe"), [new("fields.minutes", "text", "number"), new("fields.servings", "number", null)]) { Notes = [Text("The values of servings in 231 entries are lost.", Tone.Bad), Text("9 values of minutes aren't numbers and become empty.", Tone.Bad)] },
-                new("event", Text("create", Tone.Good), new RecordTarget("schema", "event"), [new("fields.name", null, "text, required"), new("fields.startsAt", null, "date with time, required")]),
-            ]) { Total = 3 },
+                Step("article.lead", "addField"), Step("article.kind", "alterField"), Step("article.readingTime", "index"), Step("recipe.servings", "prune", destructive: true, breaking: true), Step("recipe.minutes", "unsupported", breaking: true, unsupported: true),
+                Step("event", "addType"), Step("author.email", "require", breaking: true), Step("docs.landingPage", "route"), Step("members", "addGroup"),
+            ]) { Total = 9 },
             new RecordsSection("applied", "Applied before", [new("at", ColumnKind.Date), new("by", ColumnKind.Enum), new("summary", ColumnKind.Text)],
                 [.. Enumerable.Range(0, 6).Select(i => new Record(null, [At(Now.AddDays(-18 - i * 11)), Text(People[i % 5]), Text(i == 1 ? "Adds letter.likes and image.width, makes author.email required, and removes six fields of plantRecord that nobody has used since the old site" : "Adds a field to docPage")]))]),
         ]);
+
+    private static Change Step(string title, string kind, bool destructive = false, bool breaking = false, bool unsupported = false) =>
+        new(title, Text(kind, destructive || unsupported ? Tone.Bad : breaking ? Tone.Attention : Tone.Plain), null, [])
+        {
+            Notes = [.. destructive ? [Text("destructive", Tone.Bad)] : Array.Empty<Value>(), .. breaking ? [Text("breaking", Tone.Attention)] : Array.Empty<Value>(), .. unsupported ? [Text("unsupported", Tone.Bad)] : Array.Empty<Value>()],
+        };
 
     private RecordDetail Type(string key)
     {
@@ -183,7 +191,8 @@ public sealed class DemoListings(DemoContent content, string kind)
     private static string Trouble(int i) => i % 2 == 0 ? "The address answered 503 after 30 seconds, five times in a row" : "The image couldn't be read: unexpected end of the file\nat byte 1,048,576";
     private static RecordDetail JobsAbout() => Whole("jobs", "The scheduler runs", Text("running", Tone.Good),
         [new("Host", Text("web-2")), new("Since", At(Now.AddDays(-3), true)), new("Last sign of life", At(Now.AddSeconds(-4), true)), new("Waiting", Number(1)), new("Failed today", Number(12, Tone.Bad))],
-        [new RecordsSection("schedules", "Schedules", [new("job", ColumnKind.Text), new("when", ColumnKind.Text), new("nextAt", ColumnKind.Date)], [.. JobNames.Select((n, i) => new Record(null, [Text(n), Text(i % 2 == 0 ? "every minute" : "at 03:00"), At(Now.AddMinutes(1 + i * 40))]))])]);
+        [new RecordsSection("schedules", "Schedules", [new("job", ColumnKind.Text), new("when", ColumnKind.Text), new("nextAt", ColumnKind.Date), new("latestRun", ColumnKind.Id)],
+            [.. JobNames.Select((n, i) => new Record(null, [Text(n), Text(i % 2 == 0 ? "every minute" : "at 03:00"), At(Now.AddMinutes(1 + i * 40)), i == 0 ? new(EventId(90), Target: new RecordTarget("jobs", "run:" + EventId(90))) : None]))])]);
 
     private RecordDetail Job(int i)
     {
@@ -219,12 +228,45 @@ public sealed class DemoListings(DemoContent content, string kind)
     private static string Hook(int i) => new[] { "Site build", "Ferry company", "Chat", "Old site" }[i];
     private static string HookUrl(int i) => new[] { "https://build.example.com/hooks/7f3a", "https://ferries.example.org/api/v2/partners/library/content-changed", "https://chat.example.com/in/aronia", "https://old.example.net/purge" }[i];
 
-    private RecordDetail HandlerDetail(int i) => Whole("handler-" + i, Handler(i), i == 2 ? Text("stopped", Tone.Bad) : i == 5 ? Text("behind", Tone.Attention) : Text("running", Tone.Good),
-        [new("Event", Text(i % 3 == 0 ? "entry.published" : "asset.created")), new("Behind", i == 7 ? Unknown : Number(i == 2 ? 1_204 : 0)), new("Stopped at", i == 2 ? Entry("article", 88) : None)],
+    // The handlers have the shape a real host gives: a fact for everything it knows, most of them empty, and columns that seldom have a value.
+    private static Value HandlerState(int i) => i switch { 2 => Text("parked", Tone.Attention), 5 => Text("retrying", Tone.Attention), 7 => Text("no longer declared", Tone.Attention), _ => Text("declared") };
+    private static string HandlerEvents(int i) => (i % 3) switch { 0 => "entry.published, entry.unpublished", 1 => "changeset.published", _ => "asset.created" };
+    private static Value Pending(int i) => i == 7 ? None : Number(i == 2 ? 1_204 : i == 5 ? 37 : 0);
+    private static Value OldestPending(int i) => i == 2 ? At(Now.AddDays(-2)) : i == 5 ? At(Now.AddMinutes(-9)) : None;
+    private static Value Parked(int i) => Number(i == 2 ? 3 : 0, i == 2 ? Tone.Attention : Tone.Plain);
+    private static Value CursorAt(int i) => i == 7 ? None : At(Now.AddMinutes(-i * 19 - 1));
+    private static string EventId(int i) => new Guid(i * 7919 + 1, 0x4a1c, 0x7d20, 0x8b, 0x11, 0x5e, 0x90, 0x3c, 0x42, 0x77, 0x01).ToString();
+    private const string DiskFull = "System.IO.IOException: The disk is full.\n   at Example.Site.ExportToTheArchive.HandleAsync(AssetCreated e, CancellationToken ct)\n   at Aronia.Events.Dispatcher.RunAsync()";
+    private static string? WaitingOn(int i) => i switch { 2 => $"asset.created {EventId(2)} (failed 5 time(s): {DiskFull})", 5 => $"asset.created {EventId(5)} (failed 2 time(s): The address answered 503)", _ => null };
+
+    private static RecordDetail HandlersAbout() => Whole("handlers", "Event handlers", Text("runner on", Tone.Good), [new("Runner", Text("on", Tone.Good)), new("Restored", Text("no"))], []);
+
+    private static RecordDetail HandlerDetail(int i) => Whole(Handler(i), Handler(i), HandlerState(i),
         [
-            new TextSection("error", "Latest error", i == 2 ? "System.IO.IOException: The disk is full.\n   at Example.Site.ExportToTheArchive.HandleAsync(EntryPublished e, CancellationToken ct)\n   at Aronia.Events.Dispatcher.RunAsync()" : "") { Note = i == 2 ? null : "It has not failed since the host started." },
-            new RecordsSection("runs", "Runs", [new("at", ColumnKind.Date)], []) { Note = "The runs couldn't be read: the host took too long to answer. Refresh to try again." },
+            new("Name", Text(Handler(i))), new("State", HandlerState(i)), new("Declared", Text(i == 7 ? "no" : "yes", i == 7 ? Tone.Attention : Tone.Plain)), new("Description", Text(i == 2 ? "Copies every new image to the archive's disk" : null)),
+            new("Events", Text(HandlerEvents(i))), new("Sites", Text("")), new("Types", Text("")), new("Kinds", Text("")), new("Locales", Text("")), new("On failure", Text(i == 2 ? "park" : "retry")), new("Max attempts", Number(5)), new("Timeout (s)", Number(30)),
+            new("Start at", Text(null)), new("Runs when restored", Text("no")), new("Include own events", None), new("Cursor", Text(i == 7 ? null : EventId(40 + i))), new("Cursor updated", CursorAt(i)), new("Pending", Pending(i)), new("Oldest pending", OldestPending(i)),
+            new("Parked", Parked(i)), new("Retrying", Number(i == 5 ? 1 : 0, i == 5 ? Tone.Attention : Tone.Plain)), new("Replaying", Number(0)), new("Waiting on", Text(WaitingOn(i))),
+        ],
+        [
+            new RecordsSection("failures", "Failures",
+                [
+                    new("handler", ColumnKind.Text), new("event", ColumnKind.Id), new("eventType", ColumnKind.Text), new("state", ColumnKind.Status), new("attempts", ColumnKind.Number), new("reason", ColumnKind.Text), new("error", ColumnKind.Text),
+                    new("firstFailedAt", ColumnKind.Date), new("lastFailedAt", ColumnKind.Date), new("nextAttemptAt", ColumnKind.Date),
+                ],
+                [.. Enumerable.Range(0, i == 2 ? 3 : i == 5 ? 1 : 0).Select(n => new Record(null, [Text(Handler(i)), Text(EventId(i + n)), Text("asset.created"), HandlerState(i), Number(i == 2 ? 5 : 2), None, Text(i == 2 ? DiskFull : "The address answered 503", Tone.Bad), At(Now.AddDays(-2).AddMinutes(n)), At(Now.AddDays(-1).AddMinutes(n)), i == 5 ? At(Now.AddMinutes(4)) : None]))])
+            {
+                Note = i switch { 2 or 5 => null, 4 => "The host took too long to answer. Refresh to try again.", _ => "No failures." }, NoteTone = i == 4 ? Tone.Bad : Tone.Quiet,
+            },
         ]);
+
+    /// <summary>A job's run, which is in no list. It is asked for as <c>run:</c> and its id, and the answer has the id alone.</summary>
+    private static RecordDetail Run(string id) => Whole(id, "publish-scheduled", Text("failed", Tone.Bad),
+        [
+            new("Run", Text(id)), new("Job", Text("publish-scheduled")), new("State", Text("failed", Tone.Bad)), new("Trigger", Text("schedule")), new("Attempts", Number(3)), new("Actor", Text("system")), new("Created", At(Now.AddMinutes(-41))),
+            new("Started", At(Now.AddMinutes(-41))), new("Finished", At(Now.AddMinutes(-40))), new("Not before", None), new("Key", None), new("Concurrency key", Text("publish-scheduled")), new("Error", Text("The changeset has conflicts.", Tone.Bad)),
+        ],
+        [new TextSection("log", "Log", "Error: The changeset has conflicts.\n\nInput:\n{\n  \"changeset\": \"cs-1000\"\n}")]);
 
     private static RecordDetail Webhook(int i) => Whole("webhook-" + i, Hook(i), i == 1 ? Text("failing", Tone.Bad) : i == 3 ? Text("off", Tone.Quiet) : Text("on", Tone.Good),
         [new("Address", Text(HookUrl(i))), new("Events", Text("entry.published, entry.unpublished, changeset.published")), new("Signed", Text("yes"))], [DeliveriesOf(i, 0)]);

@@ -11,30 +11,44 @@ namespace Aronia.DevTools;
 /// <summary>The columns of a section, shared by the pieces it is drawn in, so that they line up.</summary>
 public sealed class RowColumns
 {
-    private const double Letter = 7.2, Gap = 14;
+    private const double Letter = 7.2, Gap = 14, LeastText = 90;
     private readonly double[] _natural;
+    private readonly bool[] _links, _empty;
     private (double Width, double[] Columns) _fitted;
     public IReadOnlyList<RecordColumn> Columns { get; }
 
     public RowColumns(IReadOnlyList<RecordColumn> columns, IReadOnlyList<Record> records)
     {
         Columns = columns;
-        _natural = [.. columns.Select((c, i) => Math.Max(c.Key.Length, records.Take(200).Select(r => i < r.Cells.Count ? r.Cells[i].Text?.Length ?? 0 : 0).DefaultIfEmpty(0).Max()) * Letter + Gap)];
+        IEnumerable<Value> Values(int column) => records.Take(200).Where(r => column < r.Cells.Count).Select(r => r.Cells[column]);
+        _natural = [.. columns.Select((c, i) => Math.Max(c.Key.Length, Values(i).Select(v => v.Text?.Length ?? 0).DefaultIfEmpty(0).Max()) * Letter + Gap)];
+        _links = [.. columns.Select((_, i) => Values(i).Any(v => v.Target is not null))];
+        _empty = [.. columns.Select((_, i) => Values(i).All(v => v.Text is null))];
     }
 
-    /// <summary>What each column gets of a width. Texts give way before dates, numbers and links do, and the widest first, until all fit or every one is small.</summary>
+    private double Least(int column) => Columns[column].Kind is ColumnKind.Text or ColumnKind.Rich or ColumnKind.Json or ColumnKind.Id ? Math.Min(_natural[column], LeastText) : _natural[column];
+
+    /// <summary>
+    /// What each column gets of a width, and 0 for one that is left out. Half a date says nothing, so columns are left out when not all can be read: the ones
+    /// without values first, and then from the end. The first one and links stay. After that the texts give way, the widest first.
+    /// </summary>
     public double[] Fit(double width)
     {
         if (_fitted.Width == width && _fitted.Columns is not null) { return _fitted.Columns; }
         double[] fitted = [.. _natural];
-        Shrink(i => Columns[i].Kind is ColumnKind.Text or ColumnKind.Rich or ColumnKind.Json or ColumnKind.Id, 110);
+        foreach (var column in Enumerable.Range(1, Math.Max(0, fitted.Length - 1)).Where(i => !_links[i]).OrderByDescending(i => _empty[i]).ThenByDescending(i => i))
+        {
+            if (Enumerable.Range(0, fitted.Length).Where(i => fitted[i] > 0).Sum(Least) <= width) { break; }
+            fitted[column] = 0;
+        }
+        Shrink(i => Least(i) < _natural[i], LeastText);
         Shrink(_ => true, 52);
         _fitted = (width, fitted);
         return fitted;
 
         void Shrink(Func<int, bool> which, double least)
         {
-            var some = Enumerable.Range(0, fitted.Length).Where(which).ToList();
+            var some = Enumerable.Range(0, fitted.Length).Where(i => fitted[i] > 0 && which(i)).ToList();
             for (var over = fitted.Sum() - width; over > 0.5 && some.Count > 0; over = fitted.Sum() - width)
             {
                 var most = some.Max(i => fitted[i]);
@@ -46,6 +60,9 @@ public sealed class RowColumns
             }
         }
     }
+
+    /// <summary>How many columns a width leaves out. An opened row has them all.</summary>
+    public int LeftOut(double width) => Fit(width).Count(w => w == 0);
 }
 
 /// <summary>
@@ -166,6 +183,7 @@ public sealed class RecordRows : Control
             var x = Side;
             for (var i = 0; i < _widths.Length; i++)
             {
+                if (_widths[i] == 0) { continue; }
                 var value = Cell(row, i);
                 if (!_texts.TryGetValue((row, i), out var text))
                 {

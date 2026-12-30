@@ -69,7 +69,7 @@ public sealed class Sheet : Panel
 
     public void Set(IEnumerable<Block> blocks)
     {
-        foreach (var control in _live.Values) { Remove(control); }
+        Children.RemoveAll(_live.Values);
         _live.Clear();
         _blocks.Clear();
         _blocks.AddRange(blocks);
@@ -109,14 +109,7 @@ public sealed class Sheet : Panel
         (_live.TryGetValue(block, out var again) && Stops.In(again).FirstOrDefault() is { } stop ? stop : this).Focus(NavigationMethod.Directional);
     }
 
-    private void Drop(Block block) { if (_live.Remove(block, out var control)) { Remove(control); } }
-
-    private void Remove(Control control)
-    {
-        // A tip that is about to show would look for the window of a control that has none any more, and fail.
-        foreach (var part in control.GetVisualDescendants().OfType<Control>().Prepend(control)) { if (ToolTip.GetTip(part) is not null) { ToolTip.SetTip(part, null); } }
-        Children.Remove(control);
-    }
+    private void Drop(Block block) { if (_live.Remove(block, out var control)) { Children.Remove(control); } }
 
     public void ScrollBy(double by) { _into += by; InvalidateMeasure(); }
 

@@ -229,6 +229,8 @@ public sealed class RecordPane : UserPanel
         public RowColumns? Columns;
         public List<string> Texts = [];
         public Block? Head;
+        /// <summary>How wide the actions are when no change has fields, which makes a list of them.</summary>
+        public double? Actions;
         public bool Busy;
         public Exception? Error;
     }
@@ -238,8 +240,13 @@ public sealed class RecordPane : UserPanel
         var reading = new Reading(section);
         var rows = Take(reading, Rows(reading, section));
         var noted = reading.Noted > 0;
-        List<Block> blocks = [reading.Head = new(38, (_, _) => Title(reading))];
-        if (section.Note is { Length: > 0 } note) { blocks.Add(new(26, (_, _) => Ui.Selectable(note, 13, Ui.Ink2).Margin(Side, 2, Side, 6))); }
+        List<Block> blocks = [reading.Head = new(38, (_, width) => Title(reading, width))];
+        if (section.Note is { Length: > 0 } note)
+        {
+            // One that couldn't be read must not look like an empty one.
+            var loud = Needs(section.NoteTone);
+            blocks.Add(new(loud ? 32 : 26, (me, _) => loud ? Note(new(note, Tone: section.NoteTone), me).Margin(0, 2, 0, 6) : Ui.Selectable(note, 13, Ui.Ink2).Margin(Side, 2, Side, 6)) { Marked = loud });
+        }
         else if (rows.Count == 0 && section.Next is null) { blocks.Add(Words("There are none.", Ui.Ink3)); }
         if (reading.Columns is { } columns && rows.Count > 0) { blocks.Add(new(22, (_, width) => Names(columns, width))); }
         blocks.AddRange(rows);
@@ -247,7 +254,7 @@ public sealed class RecordPane : UserPanel
         return blocks;
     }
 
-    private Control Title(Reading reading)
+    private Control Title(Reading reading, double width)
     {
         var (count, total, more) = (reading.Count, reading.First.Total, reading.Next is not null);
         var said = reading.First is TextSection ? more ? "there is more" : "" : count == 0 && !more ? "" : total > count ? $"{count:N0} of {total:N0}" : more ? $"{count:N0}, there are more" : $"{count:N0}";
@@ -258,6 +265,7 @@ public sealed class RecordPane : UserPanel
             line.Children.Add(new Tap(Ui.Across(5, Ui.Icon(Ui.Warning, Ui.Warn, 13), Ui.Text(label, 12.5, Ui.Warn, FontWeight.Medium)), () => Sheet.NextMarked(), $"{label}, go to the next", new(6, 1)).At(3));
             ToolTip.SetTip(line.Children[^1], Ui.Keys("Go to the next one (F8)"));
         }
+        if (reading.Count > 0 && reading.Columns?.LeftOut(width - 2 * Side) is > 0 and var more_) { line.Children.Add(Ui.Text($"{more_} more {(more_ == 1 ? "column" : "columns")} in an opened row", 12, Ui.Ink3).At(3)); }
         if (reading.First is TextSection && reading.Texts.Count > 0) { line.Children.Add(new Tap(Ui.Text("Copy", 12.5, Ui.Accent), () => _records.Copy(string.Join('\n', reading.Texts), reading.Next is null ? "the text" : "the part of the text that is read"), $"Copy {reading.First.Title}", new(6, 1)).At(3)); }
         return line.Margin(Side, 14, Side, 4);
     }
@@ -268,6 +276,7 @@ public sealed class RecordPane : UserPanel
         var line = new StackPanel { Orientation = Orientation.Horizontal };
         for (var i = 0; i < widths.Length; i++)
         {
+            if (widths[i] == 0) { continue; }
             var name = Ui.Text(columns.Columns[i].Key, 12, Ui.Ink3, mono: true);
             (name.Width, name.Margin) = (Math.Max(8, widths[i] - 12), new(0, 0, 12, 3));
             if (columns.Columns[i].Kind == ColumnKind.Number) { name.TextAlignment = TextAlignment.Right; name.Width = Math.Max(8, widths[i] - 14); name.Margin = new(0, 0, 14, 3); }
@@ -276,7 +285,7 @@ public sealed class RecordPane : UserPanel
         return Ui.Box(line, padding: new(Side, 0), border: new(0, 0, 0, 1));
     }
 
-    /// <param name="Noted">How many of the changes have notes.</param>
+    /// <param name="Noted">How many of the changes have a note that asks for attention.</param>
     private sealed record Page(List<Block> Blocks, int Count, int Noted, string? Text);
 
     private static List<Block> Take(Reading reading, Page page)
@@ -302,13 +311,17 @@ public sealed class RecordPane : UserPanel
                 }
                 return new(blocks, records.Records.Count, 0, null);
             case ChangesSection changes:
+                if (reading.Count == 0 && changes.Changes.Count > 1 && changes.Changes.All(c => c.Fields.Count == 0))
+                {
+                    reading.Actions = Math.Clamp(changes.Changes.Max(c => (c.Action.Text?.Length ?? 0) * 7.2 + (Needs(c.Action.Tone) || c.Action.Tone == Tone.Good ? 19 : 0)) + 12, 60, 170);
+                }
                 foreach (var change in changes.Changes)
                 {
-                    blocks.Add(new(34 + 24 * change.Notes.Count, (_, _) => Head(change)) { Marked = change.Notes.Count > 0 });
-                    var label = Math.Clamp(change.Fields.Select(f => f.Key.Length).DefaultIfEmpty(8).Max() * 7.3 + 12, 80, 170);
+                    blocks.Add(new(34 + 24 * change.Notes.Count, (me, _) => Head(change, reading.Actions, me)) { Marked = Needs(change) });
+                    var label = Math.Clamp(change.Fields.Select(f => f.Key.Length).DefaultIfEmpty(8).Max() * 7.3 + 12, 80, 190);
                     foreach (var field in change.Fields) { blocks.Add(new(52, (me, width) => Field(field, label, me, width))); }
                 }
-                return new(blocks, changes.Changes.Count, changes.Changes.Count(c => c.Notes.Count > 0), null);
+                return new(blocks, changes.Changes.Count, changes.Changes.Count(Needs), null);
             case TextSection { Text.Length: > 0 } text:
                 foreach (var piece in Pieces(text.Text))
                 {
@@ -378,21 +391,31 @@ public sealed class RecordPane : UserPanel
 
     // Changes.
 
-    private Control Head(Change change)
+    private static bool Needs(Tone tone) => tone is Tone.Attention or Tone.Bad;
+    private static bool Needs(Change change) => change.Notes.Any(n => Needs(n.Tone));
+
+    /// <summary>What there is to notice, across the page with its sign. It may quote a field's value, so only the start of a long one shows.</summary>
+    private Control Note(Value note, Block block)
+    {
+        var text = note.Text ?? "";
+        var whole = block.Open || text.Length <= LongText;
+        Control words = Ui.Selectable(whole ? text : text[..Cut(text, LongText)] + "…", 13, Ui.Of(note.Tone));
+        if (!whole) { words = Ui.Down(2, words, More($"Show all {text.Length:N0} characters", block)); }
+        var sign = Ui.Sign(note.Tone) ?? Ui.Icon(Ui.Info, Ui.Ink3, 14);
+        sign.VerticalAlignment = VerticalAlignment.Top;
+        return Ui.Box(Ui.Cells("Auto,*", "Auto", sign.Margin(0, 2, 7).At(), words.At(1)), note.Tone switch { Tone.Bad => Ui.BadSoft, Tone.Attention => Ui.WarnSoft, _ => null }, new(Side, 4), new(0, 0, 0, 1));
+    }
+
+    /// <param name="actions">The width of the actions in a list of changes without fields, where a change is a line and not a heading.</param>
+    private Control Head(Change change, double? actions, Block block)
     {
         Control title = change.Target is { } target ? Link(new(change.Title), target, FontWeight.SemiBold) : Ui.Text(change.Title, 13, weight: FontWeight.SemiBold);
         ToolTip.SetTip(title, change.Title);
         var type = Ui.Text(change.Target is EntryTarget { Entry.Type: var t, Locale: var l } ? t + (l is null ? "" : " " + l) : null, 12, Ui.Ink3, mono: true);
-        var line = Ui.Cells("Auto,*,Auto", "Auto", Toned(change.Action, 12.5).Margin(0, 0, 12).At(), title.At(1), type.Margin(12).At(2));
-        var stack = Ui.Down(0, Ui.Box(line, Ui.Raised, new(Side, 5), new(0, 1, 0, 1)));
-        foreach (var note in change.Notes)
-        {
-            var words = Ui.Selectable(note.Text, 13, Ui.Of(note.Tone));
-            var sign = Ui.Sign(note.Tone) ?? Ui.Icon(Ui.Info, Ui.Ink3, 14);
-            sign.VerticalAlignment = VerticalAlignment.Top;
-            stack.Children.Add(Ui.Box(Ui.Cells("Auto,*", "Auto", sign.Margin(0, 2, 7).At(), words.At(1)), note.Tone switch { Tone.Bad => Ui.BadSoft, Tone.Attention => Ui.WarnSoft, _ => null }, new(Side, 4), new(0, 0, 0, 1)));
-        }
-        return stack.Margin(0, 8, 0, 0);
+        var line = Ui.Cells($"{(actions is { } wide ? Text(wide) : "Auto")},*,Auto", "Auto", Toned(change.Action, 12.5).Margin(0, 0, 12).At(), title.At(1), type.Margin(12).At(2));
+        var stack = Ui.Down(0, actions is null ? Ui.Box(line, Ui.Raised, new(Side, 5), new(0, 1, 0, 1)) : Ui.Box(line, padding: new(Side, 3), border: new(0, 0, 0, 1)));
+        foreach (var note in change.Notes) { stack.Children.Add(Note(note, block)); }
+        return stack.Margin(0, actions is null ? 8 : 0, 0, 0);
     }
 
     /// <summary>A field before and after, beside each other when there is room. What changed is marked with a line through or under it, so colour isn't the only sign.</summary>
@@ -402,7 +425,7 @@ public sealed class RecordPane : UserPanel
             : ([new(0, field.Published?.Length ?? 0, true)], new List<Stretch> { new(0, field.Draft?.Length ?? 0, true) });
         var (old, oldCut) = Side_(field.Published, before, false, block.Open, field.Draft is null);
         var (now, nowCut) = Side_(field.Draft, after, true, block.Open, field.Published is null);
-        var name = Ui.Text(field.Key, 12, Ui.Ink3, mono: true).Margin(0, 3, 8);
+        var name = Ui.Text(field.Key, 12, Ui.Ink3, mono: true, wrap: true).Margin(0, 3, 8);
         name.VerticalAlignment = VerticalAlignment.Top;
         ToolTip.SetTip(name, field.Key);
         var values = width >= Beside

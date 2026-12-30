@@ -253,7 +253,7 @@ public class RecordChecks
         await Start(bed, "Schema");
         Assert.Equal(-1, bed.List.Grid.Selected);
         Assert.Contains("The schema has a plan that waits", Read(bed));
-        Assert.Contains("The values of servings in 231 entries are lost.", Read(bed));
+        Assert.Contains("3 types change, and one change loses data", Read(bed));
         await bed.Press(PhysicalKey.ArrowDown);
         await bed.Record();
         Assert.DoesNotContain("The schema has a plan", Read(bed));
@@ -380,11 +380,18 @@ public class RecordChecks
         await Start(bed, "Handlers");
         await bed.Press(PhysicalKey.ArrowDown);
         await bed.Record();
-        Assert.Contains("The runs couldn't be read", Read(bed));
-        Assert.Contains("It has not failed since", Read(bed));
-        bed.List.Grid.Select(7);
-        await bed.Record();
-        await bed.Until(() => Read(bed).Contains("unknown"), "the value nobody knows");
+        // A section that couldn't be read has a sign, a colour and a place in what F8 goes through. An empty one has none of it.
+        TextBlock Note(string text) => Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(bed.Sheet).OfType<SelectableTextBlock>().Single(t => t.Text == text);
+        Assert.Equal(Ui.Ink2, Note("No failures.").Foreground);
+        Assert.DoesNotContain(bed.Sheet.Blocks, b => b.Marked);
+        bed.List.Grid.Select(4);
+        await bed.Until(() => bed.List.Drawer.Pane!.Detail?.Title == "TellTheEditors", "the handler whose failures can't be read");
+        bed.Sheet.ScrollTo(1e9);
+        await bed.Settle();
+        var failed = Note("The host took too long to answer. Refresh to try again.");
+        Assert.Equal(Ui.Bad, failed.Foreground);
+        Assert.Contains(((Panel)failed.Parent!).Children, c => c is Viewbox);
+        Assert.Single(bed.Sheet.Blocks, b => b.Marked);
         await bed.Open("Jobs");
         await bed.Press(PhysicalKey.ArrowDown);
         await bed.Record();
@@ -401,6 +408,76 @@ public class RecordChecks
         await bed.Click(bed.Button("Try again: Log"));
         await bed.Until(() => bed.Pace.Count("more") == 2, "another try");
     });
+
+    [Fact]
+    public Task A_plan_is_a_list_of_steps_and_plain_notes_ask_for_nothing() => TestApp.Run(async bed =>
+    {
+        await Start(bed, "Schema");
+        var plan = (ChangesSection)bed.List.Drawer.Pane!.Detail!.Sections[0];
+        Assert.All(plan.Changes, c => Assert.Empty(c.Fields));
+        bed.Sheet.ScrollTo(300);
+        await bed.Settle();
+        double Left(string text) => Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(bed.Sheet).OfType<TextBlock>().First(t => t.Text == text).TranslatePoint(default, bed.Sheet)!.Value.X;
+        Assert.Equal(Left("article.lead"), Left("recipe.servings"));
+        Assert.Contains("3 need attention", Read(bed));
+        // One conflict, one warning, and "Also: unpublish", which is only told.
+        await bed.Open("Changesets");
+        await bed.Press(PhysicalKey.ArrowDown);
+        await bed.Record();
+        Assert.Contains("2 need attention", Read(bed));
+        Assert.Equal(2, bed.Sheet.Blocks.Count(b => b.Marked));
+    });
+
+    [Fact]
+    public Task A_run_is_asked_for_by_one_id_and_copied_by_its_own() => TestApp.Run(async bed =>
+    {
+        await Start(bed, "Jobs");
+        bed.List.Drawer.Follow(new RecordTarget("jobs", "run:b1"), null);
+        await bed.Until(() => bed.List.Drawer.Pane is { Detail.Id: "b1" }, "the run");
+        Assert.Contains("publish-scheduled", Read(bed));
+        await bed.Click(bed.Button("Copy id"));
+        Assert.Equal("b1", bed.Clipboard);
+        await bed.Press(PhysicalKey.F5);
+        await bed.Until(() => bed.Pace.Asked.Count(a => a == "record:run:b1") == 2, "the run once more");
+        // It is still there, and About behind it.
+        Assert.Equal((1, "b1"), (bed.List.Drawer.At, bed.List.Drawer.Pane!.Detail!.Id));
+        await bed.Press(PhysicalKey.ArrowLeft, Bed.Alt);
+        Assert.Contains("The scheduler runs", Read(bed));
+    });
+
+    [Fact]
+    public Task A_row_with_columns_left_out_opens_to_all_of_them() => TestApp.Run(async bed =>
+    {
+        await Start(bed, "Handlers");
+        bed.List.Grid.Select(2);
+        await bed.Record();
+        bed.Sheet.ScrollTo(1e9);
+        await bed.Settle();
+        Assert.Contains("4 more columns in an opened row", Read(bed));
+        var rows = bed.Sheet.Shown.OfType<RecordRows>().Single();
+        rows.Focus();
+        await bed.Press(PhysicalKey.Space);
+        Assert.Equal(0, rows.Opened);
+        Assert.Contains("lastFailedAt 2026-12-28", Avalonia.Automation.AutomationProperties.GetName(rows));
+    });
+
+    [Fact]
+    public void Columns_that_cannot_be_read_are_left_out_and_links_stay()
+    {
+        RecordColumn[] columns = [new("name", ColumnKind.Text), new("reason", ColumnKind.Text), new("at", ColumnKind.Date), new("until", ColumnKind.Date), new("job", ColumnKind.Ref)];
+        Value date = new("2026-12-29 14:20");
+        var fit = new RowColumns(columns, [new(null, [new(new string('a', 60)), new(null), date, date, new("job-1", Target: new RecordTarget("jobs", "job-1"))])]);
+        Assert.Equal(0, fit.LeftOut(900));
+        Assert.All(fit.Fit(900), w => Assert.True(w > 0));
+        // The one without values goes first, and the last date after it.
+        Assert.Equal([1], Gone(410));
+        Assert.Equal([1, 3], Gone(300));
+        // The dates that stay are whole.
+        Assert.True(fit.Fit(300)[2] >= 16 * 7.2);
+        // Whatever the width, the name and the link stay.
+        Assert.Equal([1, 2, 3], Gone(60));
+        int[] Gone(double width) { var w = fit.Fit(width); return [.. Enumerable.Range(0, w.Length).Where(i => w[i] == 0)]; }
+    }
 
     // Links.
 
