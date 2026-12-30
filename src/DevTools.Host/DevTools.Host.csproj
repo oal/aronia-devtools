@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Aronia.DevTools.Host</AssemblyName>
+    <RootNamespace>Aronia.DevTools.Host</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- The copied CLI files use the CLI's unsafe interop and conditional compilation. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);ARONIA_CLI</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DevTools.Core/DevTools.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DevTools.Host.Tests" />
+  </ItemGroup>
+</Project>

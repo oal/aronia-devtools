@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
-using Aronia.Explorer.Core;
-using Aronia.Explorer.Host;
+using Aronia.DevTools.Core;
+using Aronia.DevTools.Host;
 
 if (args.Length < 1)
 {
@@ -79,7 +79,7 @@ try
     }
     return 0;
 }
-catch (ExplorerException e)
+catch (DevToolsException e)
 {
     Console.Error.WriteLine($"error ({e.Failure}): {e.Message}");
     if (e.Hint is not null)

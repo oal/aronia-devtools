@@ -2,10 +2,10 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>Probe</AssemblyName>
-    <RootNamespace>Aronia.Explorer.Probe</RootNamespace>
+    <RootNamespace>Aronia.DevTools.Probe</RootNamespace>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Explorer.Host/Explorer.Host.csproj" />
+    <ProjectReference Include="../../src/DevTools.Host/DevTools.Host.csproj" />
   </ItemGroup>
 </Project>

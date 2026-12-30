@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>aronia-devtools</AssemblyName>
+    <RootNamespace>Aronia.DevTools</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <StripSymbols>true</StripSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DevTools.Core/DevTools.Core.csproj" />
+    <ProjectReference Include="../DevTools.Host/DevTools.Host.csproj" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
+    <AvaloniaResource Include="Assets/*.ttf" />
+  </ItemGroup>
+</Project>

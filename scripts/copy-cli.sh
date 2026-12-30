@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copies the smallest set of the Aronia CLI's files the explorer needs to share its
+# Copies the smallest set of the Aronia CLI's files DevTools needs to share its
 # credentials, token refresh, keychain, project config and browser sign-in.
 # Usage: scripts/copy-cli.sh <aronia checkout>
 set -euo pipefail
@@ -7,7 +7,7 @@ set -euo pipefail
 source="${1:?usage: scripts/copy-cli.sh <aronia checkout>}"
 source=$(cd "$source" && pwd)
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-dest="$root/src/Explorer.Host/Cli"
+dest="$root/src/DevTools.Host/Cli"
 
 files=(
   CliContext.cs

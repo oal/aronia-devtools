@@ -4,8 +4,8 @@ A desktop app for developers to look through the content of an Aronia host: ever
 history. It only reads. It is written in C# with Avalonia, without XAML, and compiles to a native program.
 
 ```sh
-dotnet run -c Release --project src/Explorer                  # the environments the Aronia CLI knows
-dotnet run -c Release --project src/Explorer -- --demo        # made-up content, without a network
+dotnet run -c Release --project src/DevTools                  # the environments the Aronia CLI knows
+dotnet run -c Release --project src/DevTools -- --demo        # made-up content, without a network
 ```
 
 ## Finding entries
@@ -23,6 +23,8 @@ article status:changed,draft words>1000 author:moe -kind:news no:hero sort:-upda
 |---|---|
 | `harbour` | whose title has the word |
 | `field:value` | whose field has the text, or one of several with commas between |
+| `place:"Bergen, Norway",Oslo` | the same, where quotes keep a comma or a space in a value |
+| `author:<id>` | whose field refers to that entry, at any depth |
 | `words>1000`, `updatedAt>=2026-12` | whose number or date is beyond a limit |
 | `has:field`, `no:field` | with and without a value |
 | `-term` | that the term leaves out |
@@ -59,17 +61,17 @@ configuration folder. The demo has a `demo.json` of its own. A missing or broken
 
 ## The code
 
-- `src/Explorer.Core` has the contract between the app and a host, the queries and the facets.
-- `src/Explorer.Host` signs in and reads from a host.
-- `src/Explorer` is the app. `Frame` has the window, the environments, the commands and the overlays. `Content` is a place in it, and `Demo` the made-up content.
-- `tests/Explorer.Ui.Tests` drives the real window without a screen, and takes pictures of it.
+- `src/DevTools.Core` has the contract between the app and a host, the queries and the facets.
+- `src/DevTools.Host` signs in and reads from a host.
+- `src/DevTools` is the app. `Frame` has the window, the environments, the commands and the overlays. `Content` is a place in it, and `Demo` the made-up content.
+- `tests/DevTools.Ui.Tests` drives the real window without a screen, and takes pictures of it.
 
 A new place implements `IPlace` and gives its commands. The shortcuts overlay and the command palette are drawn from those.
 
 ```sh
-dotnet publish src/Explorer -c Release -r linux-x64 -p:PublishAot=true -o artifacts/aot
+dotnet publish src/DevTools -c Release -r linux-x64 -p:PublishAot=true -o artifacts/aot
 artifacts/aot/aronia-devtools --demo --bench
-dotnet run -c Release --project tests/Explorer.Ui.Tests       # the checks, and the pictures in artifacts/shots
+dotnet run -c Release --project tests/DevTools.Ui.Tests       # the checks, and the pictures in artifacts/shots
 ```
 
-Figtree and JetBrains Mono are under the SIL Open Font License, beside the fonts in `src/Explorer/Assets`.
+Figtree and JetBrains Mono are under the SIL Open Font License, beside the fonts in `src/DevTools/Assets`.

@@ -1,0 +1,160 @@
+using System.Diagnostics;
+using Aronia.DevTools.Core;
+using Aronia.DevTools.Demo;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Xunit;
+
+[assembly: CollectionBehavior(DisableTestParallelization = true)]
+
+namespace Aronia.DevTools.Checks;
+
+public static class TestApp
+{
+    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure(() => new App()).UseSkia().UseHarfBuzz().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+    private static readonly HeadlessUnitTestSession Session = HeadlessUnitTestSession.StartNew(typeof(TestApp), AvaloniaTestIsolationLevel.PerAssembly);
+
+    /// <summary>Runs a check on the UI thread, with a window over made-up environments.</summary>
+    public static Task Run(Func<Bed, Task> check, HeldPace? pace = null, Settings? settings = null, Uri? environment = null, (int, int)? size = null, IEnvironments? environments = null, bool uncounted = false) => Session.Dispatch(async () =>
+    {
+        settings ??= Settings.Load(null);
+        settings.Environment ??= (environment ?? DemoEnvironments.Local).AbsoluteUri;
+        if (size is { } s) { (settings.Width, settings.Height) = s; }
+        pace ??= new();
+        var bed = new Bed(new MainWindow(environments ?? new DemoEnvironments(pace, 3000, uncounted), settings), pace);
+        bed.Window.FollowTheme();
+        bed.Window.Show();
+        try { await check(bed); } finally { bed.Window.Close(); await bed.Settle(); }
+        return 0;
+    }, TestContext.Current.CancellationToken);
+}
+
+/// <summary>Holds the answers a check names until the check lets them go. Everything else comes at once.</summary>
+public class HeldPace : Pace
+{
+    private readonly List<(string What, string About, TaskCompletionSource Gate)> _held = [];
+    private readonly Lock _lock = new();
+    /// <summary>What is held: <c>entry</c>, or <c>entry:id</c> for one of them.</summary>
+    public HashSet<string> Hold { get; } = [];
+    public Dictionary<string, Exception> Throw { get; } = [];
+    public List<string> Asked { get; } = [];
+    /// <summary>Whether a table loads to the end by itself.</summary>
+    public bool Loads { get; init; } = true;
+    public List<DemoTable> Tables { get; } = [];
+
+    public override async Task Wait(string what, string about, CancellationToken ct)
+    {
+        TaskCompletionSource? gate = null;
+        lock (_lock)
+        {
+            Asked.Add($"{what}:{about}");
+            if (Throw.TryGetValue(what, out var e) || Throw.TryGetValue($"{what}:{about}", out e)) { throw e; }
+            if (Hold.Contains(what) || Hold.Contains($"{what}:{about}")) { _held.Add((what, about, gate = new(TaskCreationOptions.RunContinuationsAsynchronously))); }
+        }
+        // A host may answer although nobody waits any more, so a held answer ignores the cancellation.
+        if (gate is not null) { await gate.Task; }
+    }
+
+    public int Count(string what) { lock (_lock) { return Asked.Count(a => a.StartsWith(what + ":", StringComparison.Ordinal)); } }
+    public int Held { get { lock (_lock) { return _held.Count; } } }
+    public void Release(string? about = null)
+    {
+        lock (_lock) { foreach (var h in _held.Where(h => about is null || h.About == about || h.What == about).ToList()) { _held.Remove(h); h.Gate.SetResult(); } }
+    }
+
+    public override Task Load(DemoTable table, bool slow, CancellationToken ct)
+    {
+        lock (_lock) { Tables.Add(table); }
+        if (Loads) { table.Advance(table.Total, table.Total); }
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>A window under test, with what a person can do to it.</summary>
+public sealed class Bed(MainWindow window, HeldPace pace)
+{
+    public MainWindow Window => window;
+    public HeldPace Pace => pace;
+    public ContentPlace Place => window.Content_;
+    public GridSurface Grid => Place.Grid;
+    public QueryLine Line => Place.Line;
+    public Drawer Drawer => Place.Drawer;
+    public static readonly RawInputModifiers Ctrl = RawInputModifiers.Control, Shift = RawInputModifiers.Shift, Alt = RawInputModifiers.Alt;
+    public string? Clipboard => window.Clipboard is { } c ? Avalonia.Input.Platform.ClipboardExtensions.TryGetTextAsync(c).GetAwaiter().GetResult() : null;
+
+    public async Task Settle(int turns = 3)
+    {
+        for (var i = 0; i < turns; i++) { Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); await Task.Delay(1); }
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    public async Task Until(Func<bool> true_, string what, int seconds = 10)
+    {
+        var watch = Stopwatch.StartNew();
+        while (!true_())
+        {
+            if (watch.Elapsed.TotalSeconds > seconds) { Assert.Fail($"Waited {seconds} s for {what}. The line says '{Place.Summary}', the state is '{(window.State as Notice)?.Heading}'."); }
+            await Settle(1);
+            await Task.Delay(2);
+        }
+        await Settle();
+    }
+
+    public Task Ready() => Until(() => window.Workspace is not null && Place.Table is not null && !Place.Busy && Grid.Table is not null, "the first table");
+
+    /// <summary>Waits for the answer to a large table's query, which comes from another thread.</summary>
+    public Task Answered() => Until(() => !Place.Busy, "the answer");
+
+    public async Task Go(string text) { Place.Go(text); await Until(() => Place.Table is not null && !Place.Busy, text); }
+
+    /// <summary>Types with real key and text events, after what is in the line.</summary>
+    public async Task Type(string text) { foreach (var c in text) { window.KeyTextInput(c.ToString()); } await Settle(); }
+    public async Task Replace(string text) { await Press(PhysicalKey.L, Ctrl); await Press(PhysicalKey.A, Ctrl); await Type(text); }
+
+    public async Task Press(PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None, int times = 1)
+    {
+        for (var i = 0; i < times; i++) { window.KeyPressQwerty(key, modifiers); window.KeyReleaseQwerty(key, modifiers); }
+        await Settle();
+    }
+
+    public async Task Click(Visual on, double x, double y, int times = 1, MouseButton button = MouseButton.Left, RawInputModifiers modifiers = RawInputModifiers.None)
+    {
+        var p = on.TranslatePoint(new Point(x, y), window)!.Value;
+        window.MouseMove(p, modifiers);
+        for (var i = 0; i < times; i++) { window.MouseDown(p, button, modifiers); window.MouseUp(p, button, modifiers); }
+        await Settle();
+    }
+    public Task Click(Control on) => Click(on, on.Bounds.Width / 2, on.Bounds.Height / 2);
+
+    public async Task Drag(Visual on, Point from, Point to)
+    {
+        Point At(Point p) => on.TranslatePoint(p, window)!.Value;
+        window.MouseMove(At(from));
+        window.MouseDown(At(from), MouseButton.Left);
+        for (var i = 1; i <= 8; i++) { window.MouseMove(At(from + (to - from) * (i / 8.0))); }
+        window.MouseUp(At(to), MouseButton.Left);
+        await Settle();
+    }
+
+    /// <summary>The visible button with this name.</summary>
+    public Tap Button(string name) => Find(name) ?? throw new Xunit.Sdk.XunitException($"There is no button '{name}'. There are: {string.Join(", ", Taps.Select(Name))}");
+    public Tap? Find(string name) => Taps.FirstOrDefault(t => Name(t) == name) ?? Taps.FirstOrDefault(t => Name(t)?.StartsWith(name, StringComparison.Ordinal) == true);
+    private IEnumerable<Tap> Taps => window.GetVisualDescendants().OfType<Tap>().Where(t => t.IsEffectivelyVisible);
+    private static string? Name(Control c) => Avalonia.Automation.AutomationProperties.GetName(c);
+    public string Texts(Visual of) => string.Join('\n', of.GetVisualDescendants().Append(of).OfType<TextBlock>().Where(t => t.IsEffectivelyVisible).Select(t => t.Text));
+
+    public async Task Shot(string name, string folder = "shots")
+    {
+        await Settle(4);
+        // The focus and what a pointer hovers over would differ from run to run.
+        var path = Path.Combine(Root, "artifacts", folder);
+        Directory.CreateDirectory(path);
+        window.CaptureRenderedFrame()!.Save(Path.Combine(path, name + ".png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
+    }
+
+    private static string Root { get { var d = AppContext.BaseDirectory; while (!File.Exists(Path.Combine(d, "AGENTS.md"))) { d = Path.GetDirectoryName(d)!; } return d; } }
+}
