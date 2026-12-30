@@ -1,24 +1,354 @@
+using System.Globalization;
+using System.Text.Json;
 using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools.Host;
 
 /// <summary>
 /// Every call of an operation: reads, dry runs and the calls a person agreed to. Nothing else may write to a host
-/// (docs/plan.md, "Rules for writing"). It sends nothing yet.
+/// (docs/plan.md, "Rules for writing"). All that writes goes through <see cref="SendAsync"/> below.
 /// </summary>
 internal sealed class Writer(EnvironmentRef environment, string environmentKind, HostSession session, Func<string, CancellationToken, Task<HostOperation>> find)
 {
-    private readonly EnvironmentRef _environment = environment;
-    private readonly string _environmentKind = environmentKind;
-    private readonly HostSession _session = session;
-    private readonly Func<string, CancellationToken, Task<HostOperation>> _find = find;
+    private const int MaxWaits = 3;
 
-    public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => NotYet<RecordDetail>();
+    /// <summary>How long a review holds when the host gives no confirm token.</summary>
+    private static readonly TimeSpan ReviewLifetime = TimeSpan.FromMinutes(10);
 
-    public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => NotYet<Review>();
+    /// <summary>The host forgets an idempotency key after 24 hours. Then the same call would be done a second time.</summary>
+    private static readonly TimeSpan KeyLifetime = TimeSpan.FromHours(23);
 
-    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct) => NotYet<Outcome>();
+    /// <summary>The only kind of review that can be run. What the host needs with the real call is private to this file.</summary>
+    private sealed class Checked : Review
+    {
+        internal required Writer Maker;
+        internal required CallRequest Request;
+        internal required string? ConfirmToken;
+        internal readonly string Key = Guid.NewGuid().ToString();
+        internal readonly Lock Lock = new();
 
-    private static Task<T> NotYet<T>() =>
-        Task.FromException<T>(new DevToolsException(Failure.Unexpected, "Running operations isn't there yet. Nothing was sent."));
+        /// <summary>The sending that is going on, or the latest one.</summary>
+        internal Task<Outcome>? Run;
+        internal DateTimeOffset? FirstSent;
+
+        /// <summary>Whether any sending so far may have been carried out without its result being known.</summary>
+        internal bool MayHaveRun;
+    }
+
+    public async Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct)
+    {
+        var found = await FindAsync(call, ct).ConfigureAwait(false);
+        if (found.Operation.Effect != Effect.Read)
+        {
+            throw Refuse($"{call.Operation} doesn't only read, so it needs a review. Nothing was sent.");
+        }
+        using var input = CallRequest.Input(call);
+        var request = CallRequest.Make(session.BaseUrl, found, call, input.RootElement);
+        if (request.Method != HttpMethod.Get && request.Method != HttpMethod.Post)
+        {
+            throw Refuse($"{call.Operation} reads with {request.Method}, which isn't supported. Nothing was sent.");
+        }
+        try
+        {
+            using var answer = request.Method == HttpMethod.Get
+                ? await session.GetJsonAsync(request.Url.AbsoluteUri, ct).ConfigureAwait(false)
+                : await session.PostReadAsync(request.Url, request.Body!, ct).ConfigureAwait(false);
+            return Answers.Read(call.Operation, answer.RootElement);
+        }
+        catch (DevToolsException e) when (found.Operation.NeedsAdmin && e.InnerException is HostStatusException { Reason: "missingScope" })
+        {
+            throw new DevToolsException(e.Failure, e.Message, e.Hint, e.InnerException) { Errors = e.Errors, NeedsAdmin = true };
+        }
+    }
+
+    public async Task<Review> CheckAsync(OperationCall call, CancellationToken ct)
+    {
+        var found = await FindAsync(call, ct).ConfigureAwait(false);
+        var operation = found.Operation;
+        if (operation.Effect is Effect.Read or Effect.Unknown)
+        {
+            throw Refuse(operation.Effect == Effect.Read ? $"{call.Operation} only reads, so there is nothing to review." : $"This version doesn't know what {call.Operation} does.");
+        }
+        using var input = CallRequest.Input(call);
+        var changeset = ChangesetOf(operation.Layer, input.RootElement);
+        var request = CallRequest.Make(session.BaseUrl, found, call, input.RootElement);
+        if (request.Method == HttpMethod.Get)
+        {
+            throw Refuse($"{call.Operation} writes with GET, which isn't supported. Nothing was sent.");
+        }
+
+        var answer = await SendAsync(WriteCall.Try(request), null, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (answer.Lost != Lost.None)
+        {
+            throw session.Unreachable(answer);
+        }
+        if (!answer.Succeeded)
+        {
+            throw HostSession.Problem(answer, request.Method, request.Url, operation.NeedsAdmin);
+        }
+        if (!answer.Says("Aronia-Dry-Run"))
+        {
+            throw new DevToolsException(Failure.Unexpected, $"The host didn't say that this was a dry run, so {call.Operation} may have been carried out.",
+                "Look at what it changes before you try again.") { MayHaveRun = true };
+        }
+        using var json = HostSession.Json(answer) ?? throw HostSession.NotJson(request.Url);
+        var token = answer.Header("Aronia-Confirm-Token");
+        return new Checked
+        {
+            Maker = this,
+            Request = request,
+            ConfirmToken = string.IsNullOrEmpty(token) ? null : token,
+            Environment = environment,
+            EnvironmentKind = environmentKind,
+            Operation = operation,
+            Call = call,
+            Preview = Answers.Read(call.Operation, json.RootElement),
+            Consent = Consents.For(environmentKind, environment.Url, operation),
+            Until = !string.IsNullOrEmpty(token) && DateTimeOffset.TryParse(answer.Header("Aronia-Confirm-Token-Expires"), CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var expires) ? expires : session.Now + ReviewLifetime,
+            Destination = operation.Layer == Layer.None ? null : await DestinationAsync(changeset, ct).ConfigureAwait(false),
+            NotShown = NotShown(operation, json.RootElement),
+        };
+    }
+
+    /// <summary>
+    /// A review is sent by one call at a time. A second call while it is being sent, or after it has ended, gives the same outcome and sends nothing.
+    /// </summary>
+    public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct)
+    {
+        if (review is not Checked mine || !ReferenceEquals(mine.Maker, this))
+        {
+            throw new ArgumentException("The review wasn't made by this workspace. Nothing was sent.", nameof(review));
+        }
+        if (mine.Consent == Consent.Name && !string.Equals(typedName, mine.Environment.Name, StringComparison.Ordinal))
+        {
+            return new Outcome.Refused(Refuse($"Type the environment's name, {mine.Environment.Name}, to run this. Nothing was sent."));
+        }
+        Task<Outcome> run;
+        lock (mine.Lock)
+        {
+            // A run that threw was cancelled before anything was sent.
+            if (mine.Run is null || (mine.Run.IsCompleted && (!mine.Run.IsCompletedSuccessfully || mine.Run.Result is Outcome.Unknown)))
+            {
+                mine.Run = Task.Run(() => DeliverAsync(mine, ct), CancellationToken.None);
+            }
+            run = mine.Run;
+        }
+        return await run.ConfigureAwait(false);
+    }
+
+    private async Task<Outcome> DeliverAsync(Checked review, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!review.MayHaveRun && session.Now >= review.Until)
+        {
+            return new Outcome.Stale("The review is too old. Nothing was sent.");
+        }
+        if (review.MayHaveRun && session.Now >= review.FirstSent + KeyLifetime)
+        {
+            return new Outcome.Unknown("It may have been carried out. It wasn't sent again, because the host no longer remembers the first sending and could do it twice.",
+                "Look at what it changes before you check it again.");
+        }
+        review.FirstSent ??= session.Now;
+
+        var (operation, request) = (review.Operation, review.Request);
+        var answer = await SendAsync(WriteCall.Agreed(request, review.Key, review.ConfirmToken), review, ct).ConfigureAwait(false);
+        if (answer.Lost != Lost.None)
+        {
+            return Unknown(review, answer.Lost == Lost.Cancelled ? "The waiting was stopped, and not the call." : session.Unreachable(answer).Message);
+        }
+        if (answer.Succeeded)
+        {
+            using var json = HostSession.Json(answer);
+            return json is null
+                ? Unknown(review, HostSession.NotJson(request.Url).Message)
+                : new Outcome.Done(Answers.Read(operation.Name, json.RootElement), answer.Says("Aronia-Repeated") || answer.Says("Aronia-Idempotent-Replay"),
+                    RunOf(answer, json.RootElement));
+        }
+        var problem = HostSession.Problem(answer, request.Method, request.Url, operation.NeedsAdmin);
+        if (MayHaveRun(operation, answer, request.Url))
+        {
+            return Unknown(review, problem.Message, problem.Hint);
+        }
+        // The host looks the key up before it compares the token, so these also tell that an earlier sending has no result.
+        var said = (HostStatusException)problem.InnerException!;
+        if (said.Code == "needs_confirmation" || said.Reason is "approvalStale" or "badConfirmToken")
+        {
+            return new Outcome.Stale(problem.Message);
+        }
+        if (!review.MayHaveRun && (said.Status is 401 or 429 or 503) && session.Now >= review.Until)
+        {
+            return new Outcome.Stale($"The review became too old before the host took the call. {problem.Message}");
+        }
+        // Rights are checked before the key is looked up, so such a refusal says nothing of an earlier sending. A conflict or an invalid value does.
+        return review.MayHaveRun && said.Status is not (409 or 422) ? Unknown(review, problem.Message, problem.Hint) : new Outcome.Refused(problem);
+    }
+
+    private static Outcome.Unknown Unknown(Checked review, string why, string? hint = null)
+    {
+        review.MayHaveRun = true;
+        return new Outcome.Unknown($"It may have been carried out. {why}", hint ?? "Ask again: the call is sent with the same key, so that it isn't done twice.");
+    }
+
+    /// <summary>
+    /// The one place that sends a dry run (no <paramref name="review"/>) or an agreed call, and sends the very same one again: once after a broken
+    /// connection, once with a new token after a 401, and up to three times when the host asks it to wait. Throws only when nothing was sent.
+    /// </summary>
+    private async Task<HostAnswer> SendAsync(WriteCall call, Checked? review, CancellationToken ct)
+    {
+        var (resent, renewed, waits) = (false, false, 0);
+        var answer = await session.SendAsync(call, ct).ConfigureAwait(false);
+        while (true)
+        {
+            if (review is not null && !answer.Succeeded && MayHaveRun(review.Operation, answer, call.Url))
+            {
+                review.MayHaveRun = true;
+            }
+            try
+            {
+                if (answer.Lost == Lost.Broken && !resent)
+                {
+                    resent = true;
+                }
+                else if (answer.Status == 401 && !renewed)
+                {
+                    renewed = true;
+                    if (!await session.RenewTokenAsync(answer, ct).ConfigureAwait(false))
+                    {
+                        return answer;
+                    }
+                }
+                else if (waits < MaxWaits && (answer.Status == 429 || (answer.Status == 503 && answer.Header("Retry-After") is not null)))
+                {
+                    await session.WaitToRetryAsync(answer, ++waits, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    return answer;
+                }
+                if (review is { MayHaveRun: false } && session.Now >= review.Until)
+                {
+                    // Too old to send again. What the host refused wasn't carried out.
+                    return answer;
+                }
+                answer = await session.SendAsync(call, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return new HostAnswer { Lost = Lost.Cancelled };
+            }
+            catch (Exception e) when (e is DevToolsException or ObjectDisposedException)
+            {
+                // No new token, or the workspace was closed: nothing more was sent, so the latest answer stands.
+                return answer;
+            }
+        }
+    }
+
+    /// <summary>Whether a call may have been carried out although this answer isn't its result.</summary>
+    private static bool MayHaveRun(Operation operation, HostAnswer answer, Uri url)
+    {
+        if (answer.Lost != Lost.None)
+        {
+            return true;
+        }
+        var problem = HostSession.Problem(answer, HttpMethod.Post, url);
+        var said = (HostStatusException)problem.InnerException!;
+        if (problem.Hint?.Contains("may already have acted outside Aronia", StringComparison.Ordinal) == true)
+        {
+            // An external operation that failed after it began keeps its own status, and says this in its hint.
+            return true;
+        }
+        if (said.Status is 401 or 429)
+        {
+            // Refused before the operation began.
+            return false;
+        }
+        if (!said.FromAronia || said.Reason is "concurrentChange" or "idempotencyKeyReused")
+        {
+            return true;
+        }
+        if (said.Status >= 500 && (said.Status != 503 || said.Reason == "databaseUnavailable"))
+        {
+            // The connection to the database may have been lost while it committed. Every other 503 is given before anything is kept.
+            return true;
+        }
+        return operation.Effect == Effect.External && said.Status is not (400 or 403 or 404) && said.Reason is not ("approvalStale" or "badConfirmToken");
+    }
+
+    private async Task<HostOperation> FindAsync(OperationCall call, CancellationToken ct)
+    {
+        var found = await find(call.Operation, ct).ConfigureAwait(false);
+        return found.Operation.Blocked is { } why
+            ? throw new DevToolsException(Failure.Refused, why) { NeedsAdmin = found.Operation.NeedsAdmin }
+            : found;
+    }
+
+    private static DevToolsException Refuse(string message) => new(Failure.Refused, message);
+
+    /// <summary>The changeset the input names, or null for the shared draft. Refuses an input that leaves the choice to the host.</summary>
+    private static Guid? ChangesetOf(Layer layer, JsonElement input)
+    {
+        if (layer == Layer.None)
+        {
+            return null;
+        }
+        if (input.TryGetProperty("changeset", out var changeset) && changeset.ValueKind != JsonValueKind.Null)
+        {
+            return JsonValues.GuidOf(input, "changeset") ?? throw CallRequest.Invalid("changeset", "must be a changeset's id");
+        }
+        return layer == Layer.SharedUnlessNamed || JsonValues.String(input, "target") == "shared"
+            ? null
+            : throw CallRequest.Invalid("changeset", "is needed, or \"target\": \"shared\" for the shared draft");
+    }
+
+    private async Task<Destination> DestinationAsync(Guid? changeset, CancellationToken ct)
+    {
+        if (changeset is not { } id)
+        {
+            return new Destination(null, "The shared draft");
+        }
+        try
+        {
+            using var json = await session.GetJsonAsync($"{CallRequest.Api}changesets/{id}", ct).ConfigureAwait(false);
+            return new Destination(id, ChangesetListing.Name(json.RootElement));
+        }
+        catch (Exception e) when (e is DevToolsException or InvalidOperationException)
+        {
+            // The id says where it goes too.
+            return new Destination(id, id.ToString());
+        }
+    }
+
+    private static List<string> NotShown(Operation operation, JsonElement answer)
+    {
+        var sentences = new List<string>();
+        if (operation.Name == "jobs.run")
+        {
+            sentences.Add("The dry run only shows that the job can be queued, and not what the job will do.");
+        }
+        if (answer.ValueKind == JsonValueKind.Object && answer.TryGetProperty("warnings", out var warnings) && warnings.ValueKind == JsonValueKind.Array
+            && warnings.EnumerateArray().Any(w => JsonValues.String(w, "code") == "notDryRun"))
+        {
+            sentences.Add("The plan is too large for a dry run, so its steps weren't tried.");
+        }
+        return sentences;
+    }
+
+    /// <summary>The run that goes on by itself after a 202: <c>run.id</c> in the answer, or the last part of its address.</summary>
+    private static Guid? RunOf(HostAnswer answer, JsonElement json)
+    {
+        if (answer.Status != 202)
+        {
+            return null;
+        }
+        if (json.ValueKind == JsonValueKind.Object && json.TryGetProperty("run", out var run)
+            && (JsonValues.GuidOf(run, "id") ?? JsonValues.GuidOf(json, "run")) is { } id)
+        {
+            return id;
+        }
+        var location = answer.Header("Location")?.Split('/');
+        return location is [.., "runs", var last] && Guid.TryParse(last, out var named) ? named : null;
+    }
 }
