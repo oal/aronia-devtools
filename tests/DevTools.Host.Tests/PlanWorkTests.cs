@@ -275,6 +275,13 @@ public sealed class PlanWorkTests : IAsyncDisposable
         _host.Actor = "Kari (aronia-cli), an agent";
         Assert.DoesNotContain((await CheckAsync(work)).NotShown, s => s.Contains("signed in", StringComparison.Ordinal));
         _host.Actor = "Ola (aronia-cli)";
+        if (work == ProjectWork.Reset)
+        {
+            var refused = await Assert.ThrowsAsync<DevToolsException>(() => CheckAsync(work));
+            Assert.Equal(Failure.Refused, refused.Failure);
+            Assert.StartsWith("The project's CLI is signed in as Kari (aronia-cli), and this window as Ola (aronia-cli).", refused.Message, StringComparison.Ordinal);
+            return;
+        }
         Assert.Contains("The project's CLI is signed in as Kari (aronia-cli), and this window as Ola (aronia-cli). The CLI's rights count for the plan.", (await CheckAsync(work)).NotShown);
     }
 
@@ -688,6 +695,7 @@ public sealed class PlanWorkTests : IAsyncDisposable
         Exports("files/new.bin", "\0\u0001");
         Exports("same.md", "Same");
         Answered("export", """{"plan":"{plan}","steps":1,"added":["kari"],"removed":[],"texts":[]}""", ",\"warnings\":[\"A comment in {plan} is gone.\"]");
+        Answered("check", Valid);
         var before = Folder();
 
         var review = await CheckAsync(ProjectWork.WriteSeed);
@@ -706,7 +714,7 @@ public sealed class PlanWorkTests : IAsyncDisposable
         Assert.Equal(before.Count + 2, Folder().Count);
         if (!OperatingSystem.IsWindows()) { Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.UserExecute, File.GetUnixFileMode(text)); }
         Assert.Same(done, await RunAsync(review));
-        Assert.Equal("export", Order());
+        Assert.Equal("export check", Order());
     }
 
     [Fact]
@@ -720,6 +728,21 @@ public sealed class PlanWorkTests : IAsyncDisposable
         // It may differ all the same: the CLI leaves alone what it isn't sure of.
         Answered("export", "{}", ",\"warnings\":[\"Left 28 steps alone.\"]");
         Assert.Equal("Nothing would be written. The warnings say what was left as it is", (await CheckAsync(ProjectWork.WriteSeed)).NothingToDo);
+    }
+
+    /// <summary>It is written all the same when the person agrees, since the file is where it can be corrected.</summary>
+    [Fact]
+    public async Task A_written_seed_that_could_not_be_applied_is_said_in_the_review()
+    {
+        Exports("plan.yaml", "version: 1\nsteps:\n- create: article\n");
+        Answered("export", "{}");
+        Answered("check", """{"valid":false,"problemCount":2,"problems":[{"path":"/steps/3/fields/author","code":"validation","message":"It refers to an entry, which is deleted"},{"path":"/steps/4","message":"No"}],"unresolvedKeys":[]}""");
+        var review = await CheckAsync(ProjectWork.WriteSeed);
+        Assert.Contains("The written seed can't be applied as it is. It has 2 errors. The first is at /steps/3/fields/author: It refers to an entry, which is deleted", review.NotShown);
+        Assert.Null(review.NothingToDo);
+
+        Answered("check", """{"valid":true,"problems":[],"unresolvedKeys":[{"path":"/steps/1","key":"kari"}],"unresolvedKeyCount":1}""");
+        Assert.Contains("The written seed names an entry that it doesn't make, 'kari', so it can't be applied to an empty database.", (await CheckAsync(ProjectWork.WriteSeed)).NotShown);
     }
 
     private async Task<Review> ThreeFilesAsync()

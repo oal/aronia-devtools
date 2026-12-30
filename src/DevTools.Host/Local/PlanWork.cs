@@ -311,13 +311,17 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
                 Errors = errors,
             };
         }
+        if (OtherPerson(workspace, meta) is { } other)
+        {
+            // The window would delete, and the CLI apply the seed with rights that nobody has looked at.
+            throw new DevToolsException(Failure.Refused, $"{other} The content would be deleted as one and the seed applied as the other.", "Sign in again here, or with the CLI, so that both are the same.");
+        }
         var reset = await workspace.CheckAsync(new OperationCall("system.reset", "{}"), ct).ConfigureAwait(false);
         List<string> sentences = [.. reset.NotShown, "The seed can't be tried before the content is gone. Its form was checked."];
         if (gone.Count > 0)
         {
             sentences.Add($"{gone.Count.ToString("N0", CultureInfo.InvariantCulture)} of the entries that the seed makes {(gone.Count == 1 ? "is" : "are")} deleted now. The host doesn't check such a step before the reset.");
         }
-        SignedInAs(workspace, meta, sentences);
         var form = CheckedPlan(seed);
         var until = made.Now + ReviewLifetime;
         return new Checked
@@ -379,6 +383,10 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         })).Sections;
         List<string> sentences = ["These files are overwritten. What isn't in git or in another copy can't be brought back.",
             "Drafts are written too, also those of entries that were never published. What is only in a changeset isn't."];
+        if (differences.Count > 0 && await WrittenAsync(project, workspace, copy, ct).ConfigureAwait(false) is { } wrong)
+        {
+            sentences.Add(wrong);
+        }
         SignedInAs(workspace, meta, sentences);
         var operation = new Operation("export", "Writes the content of this environment into the seed's files.", Effect.Write, []);
         return new Checked
@@ -412,6 +420,29 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             Files = differences.Count,
             NothingToDo = differences.Count > 0 ? null : Items(meta, "warnings").Any() ? "Nothing would be written. The warnings say what was left as it is" : "The seed already says this",
         };
+    }
+
+    /// <summary>
+    /// Why the seed couldn't be applied once it is written, or null: it may still name an entry that was deleted in the host. That doesn't stop the writing,
+    /// since the file is then the place to correct it.
+    /// </summary>
+    private async Task<string?> WrittenAsync(Project project, IWorkspace workspace, PlanCopy copy, CancellationToken ct)
+    {
+        try
+        {
+            var (data, _) = await FormAsync(project, workspace, copy, "{0}", ct).ConfigureAwait(false);
+            return Items(data, "unresolvedKeys").FirstOrDefault() is { ValueKind: JsonValueKind.Object } key
+                ? $"The written seed names an entry that it doesn't make, '{ProjectReader.Safe(JsonValues.String(key, "key") ?? "")}', so it can't be applied to an empty database."
+                : null;
+        }
+        catch (DevToolsException e) when (e.Errors is [var first, ..])
+        {
+            return $"The written seed can't be applied as it is. It has {e.Message}. The first is at {first.Pointer}: {first.Message}";
+        }
+        catch (DevToolsException e)
+        {
+            return $"Whether the written seed can be applied couldn't be checked: {e.Message}";
+        }
     }
 
     /// <summary>What <c>apply --check</c> says of a plan without errors. One with errors throws them.</summary>
@@ -490,11 +521,18 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     /// <summary>Says so when the CLI isn't signed in as the window is. What it may do, and what it sees, is then another's.</summary>
     private static void SignedInAs(IWorkspace workspace, JsonElement meta, List<string> sentences)
     {
-        var window = workspace.Actor.EndsWith(", an agent", StringComparison.Ordinal) ? workspace.Actor[..^", an agent".Length] : workspace.Actor;
-        if (JsonValues.String(meta, "actor") is { Length: > 0 } cli && cli != window)
+        if (OtherPerson(workspace, meta) is { } other)
         {
-            sentences.Add($"The project's CLI is signed in as {ProjectReader.Safe(cli)}, and this window as {ProjectReader.Safe(window)}. The CLI's rights count for the plan.");
+            sentences.Add($"{other} The CLI's rights count for the plan.");
         }
+    }
+
+    private static string? OtherPerson(IWorkspace workspace, JsonElement meta)
+    {
+        var window = workspace.Actor.EndsWith(", an agent", StringComparison.Ordinal) ? workspace.Actor[..^", an agent".Length] : workspace.Actor;
+        return JsonValues.String(meta, "actor") is { Length: > 0 } cli && cli != window
+            ? $"The project's CLI is signed in as {ProjectReader.Safe(cli)}, and this window as {ProjectReader.Safe(window)}."
+            : null;
     }
 
     /// <summary>Why an answer isn't from the host that is open, or null. A command that failed before it asked the host says no kind.</summary>

@@ -83,7 +83,8 @@ short list for signing in. No argument, link or file makes the tool write.
 **Plans and the seed (step 4).** The CLI works on a private copy of the plan's folder, made before the check and kept until the review ends. So what was
 reviewed is what runs. When the originals have changed, nothing runs.
 
-- `aronia reset` and `seed` aren't run. A reset is `system.reset` through `Writer`, and then the seed applied as a plan.
+- `aronia reset` and `seed` aren't run. A reset is `system.reset` through `Writer`, and then the seed applied as a plan. It isn't
+  offered when the seed is sure to be refused afterwards: it names entries that it doesn't make, an agent's seed publishes, or the CLI is signed in as someone else.
 - Writing the seed changes files and not a host. `export --into` changes the copy, the review shows the differences, and agreeing moves all the files or none.
 
 **Drafts (step 5)** are saved through `Writer` without a question, by a short list of operations. Each names an open changeset and the revision that was read. A
