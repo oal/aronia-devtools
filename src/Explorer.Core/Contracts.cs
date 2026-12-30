@@ -66,7 +66,14 @@ public sealed record TypeInfo(string Key, string Label, string Kind, string? Des
 public sealed record FieldInfo(string Key, string Kind, bool Localized, bool Required);
 
 /// <summary>How far a table has come. <see cref="Detailed"/> counts the entries whose fields are read; until then their cells are <see cref="Cell.Pending"/>.</summary>
-public sealed record Loading(int Listed, int Detailed, bool Complete, bool Truncated, ExplorerException? Error);
+public sealed record Loading(int Listed, int Detailed, bool Complete, bool Truncated, ExplorerException? Error)
+{
+    /// <summary>Entries whose fields could not be read. Their cells stay pending. <see cref="Complete"/> is true when nothing more is on its way, so check this too.</summary>
+    public int Failed { get; init; }
+
+    /// <summary>When reading goes on, while it waits so as not to use up the person's requests on the host. Null when it isn't waiting.</summary>
+    public DateTimeOffset? WaitingUntil { get; init; }
+}
 
 /// <summary>Whether a cell has a value, is null, or isn't read yet.</summary>
 public enum Cell { Value, Null, Pending }
@@ -80,7 +87,10 @@ public interface ITable
     TypeInfo Type { get; }
     string? Locale { get; }
 
-    /// <summary>The title first, then status, then the type's fields in the schema's order, then updatedAt, updatedBy, site, locales, url and id.</summary>
+    /// <summary>
+    /// The title first, under its field's key when the type has a title field (else <c>title</c>), then status, then the type's other fields in the
+    /// schema's order, then updatedAt, updatedBy, site, locales, url and id. Keys are unique: a field named like one of these is <c>fields.status</c>, say.
+    /// </summary>
     IReadOnlyList<Column> Columns { get; }
     int Count { get; }
     Loading Loading { get; }
@@ -92,6 +102,12 @@ public interface ITable
     /// <summary><c>published</c>, <c>changed</c>, <c>draft</c> or <c>scheduled</c>.</summary>
     string Status(int row);
     int? RowOf(Guid id);
+
+    /// <summary>
+    /// Asks for these rows' fields first, usually those on screen: a large type takes minutes to read whole, because a host limits requests by the minute.
+    /// Replaces the previous wish. Cheap to call, from any thread.
+    /// </summary>
+    void Prefer(IReadOnlyList<int> rows) { }
 }
 
 public enum ColumnKind { Text, Status, Enum, Boolean, Number, Date, Ref, Refs, Rich, Json, Id }

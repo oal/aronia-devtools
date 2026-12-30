@@ -26,8 +26,12 @@ and issues. Take out a step when it is done, after what still holds has moved to
 | A type's entries are loaded into memory and queried there, up to 20,000 | It works with hosts as they are released today, filters on every field with drafts included, and answers at once. The sites it was planned on have hundreds of entries. |
 | The window's frame is separate from its places, and commands are a list | Content is the first of several places. The palette, the shortcuts and later the CLI's verbs all come from that list. |
 
-A server-side query over drafts (`entries.query`: select, filter and sort by any field, with a limit on its cost) comes when a real site has more entries of a
-type than fit. It would be an operation in Aronia, so the CLI and MCP get it too.
+Listing gives 100 entries a request, but their fields take a request each, and a host allows a person 1,200 requests a minute across everything they use. So a type
+of 400 entries is read in about two seconds, and one of 5,000 takes minutes. The rows on screen are read first, and reading leaves part of the limit to the person's
+other tools. Two changes in Aronia would lift this, in this order:
+
+- `entries.find` with `select`, so a page of 100 brings its fields along. It is small, and makes 20,000 entries about 200 requests.
+- `entries.query`: filter and sort by any field in the database, drafts included, with a limit on its cost. Only when a real site outgrows the first.
 
 ## The order of work
 

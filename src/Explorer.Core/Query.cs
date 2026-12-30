@@ -82,7 +82,8 @@ public sealed class Query
             }
             if (name is "has" or "no")
             {
-                if (Find(table, value) is { } present) { var want = (name == "has") != not; _columns.Add(present); _tests.Add(r => present.State(r) == Cell.Value == want); }
+                if (Find(table, value) is not { } present) { Error = $"{table.Type.Key} has no field '{value}'"; return; }
+                var want = (name == "has") != not; _columns.Add(present); _tests.Add(r => present.State(r) == Cell.Value == want);
                 return;
             }
             if (Find(table, name) is not { } c) { Error = $"{table.Type.Key} has no field '{name}'"; return; }
