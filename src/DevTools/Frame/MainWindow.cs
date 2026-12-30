@@ -17,16 +17,18 @@ namespace Aronia.DevTools;
 /// The frame: which environment is open, the place that is shown, the sidebar's edge, the status line, commands and
 /// their overlays. It opens environments, and shows what stands in the way when one can't be opened.
 /// </summary>
-public sealed class MainWindow : Window, IFrame
+public sealed class MainWindow : Window, IProjectFrame
 {
     public const string Product = "Aronia DevTools";
     private readonly IEnvironments _environments;
+    private readonly IProjects _projects;
     private readonly Border _top = new() { Height = 3, Background = Brushes.Transparent }, _side = Ui.Box(null, Ui.Raised, border: new(0, 0, 1, 0)), _chip = new(), _state = new() { Background = Ui.Surface };
     private readonly Panel _body = new();
     private readonly TextBlock _who = Ui.Text("", 12, Ui.Ink3), _said = Ui.Text("", 12, Ui.Ink2), _traffic = Ui.Text("", 11.5, Ui.Ink3, mono: true);
     private readonly DispatcherTimer _quiet;
     private readonly List<Command> _commands;
     private readonly ContentPlace _content;
+    private readonly ProjectPlace _project;
     private readonly PlaceBar _placeBar;
     private readonly Tap _back, _sideTap;
     // The lists that were opened in this environment, those places that know it, and where Back leads.
@@ -52,7 +54,7 @@ public sealed class MainWindow : Window, IFrame
 
     public Settings Settings { get; }
     public Overlays Overlays { get; } = new();
-    /// <summary>Content, and the lists that were opened in this environment.</summary>
+    /// <summary>Content, and the lists that were opened in this environment. The project belongs to none.</summary>
     public IReadOnlyList<IPlace> Places => _operations is null ? [_content, .. _lists.Values] : [_content, .. _lists.Values, _operations];
     public OperationsPlace Operations => _operations ??= new(this);
     public bool KeyRepeats { get; private set; }
@@ -63,11 +65,15 @@ public sealed class MainWindow : Window, IFrame
     public Control? State => _state.Child;
     public string Message => _said.Text ?? "";
     public ContentPlace Content_ => _content;
+    public ProjectPlace Project => _project;
 
-    public MainWindow(IEnvironments environments, Settings settings)
+    public MainWindow(IEnvironments environments, Settings settings, IProjects projects)
     {
-        (_environments, Settings) = (environments, settings);
+        (_environments, Settings, _projects) = (environments, settings, projects);
         Place = _content = new ContentPlace(this);
+        _project = new(this, projects);
+        _project.Changed += () => _ = ReadEnvironmentsAsync();
+        _project.HostReady += OnHostReady;
         Title = Product;
         (Width, Height, MinWidth, MinHeight) = (settings.Width, settings.Height, 760, 480);
         (Background, WindowState) = (Ui.Surface, settings.Maximized ? WindowState.Maximized : WindowState.Normal);
@@ -78,9 +84,12 @@ public sealed class MainWindow : Window, IFrame
         [
             new("Window", "Open an environment", "Ctrl+O", ChooseEnvironment),
             new("Window", "Sign in with admin rights", null, SignInWithAdmin, () => _environment is not null && !_connecting),
-            new("Window", "Try again", "F5, Ctrl+R", () => Open(_environment!), () => _environment is not null && _workspace is null && !_connecting),
+            new("Window", "Try again", "F5, Ctrl+R", () => Open(_environment!), () => Place.NeedsEnvironment && _environment is not null && _workspace is null && !_connecting),
+            new("Window", "Open a project folder", "Ctrl+Shift+O", ChooseProject),
             new("Window", "Run a command", "Ctrl+P", ShowPalette),
-            FindEntryCommand.Create(ShowFindEntry, () => _workspace is not null),
+            // In the project's place the same keys find in the log.
+            FindEntryCommand.Create(ShowFindEntry, () => _workspace is not null && Place != _project),
+            new("Window", "Pull content from another environment", null, PullContent, () => _workspace is not null && (_operations is not { All.Count: > 0 } read || read.NoPull is null)),
             new("Window", "Show or hide the sidebar", "Ctrl+B", () => { Settings.Sidebar = !Settings.Sidebar; Sidebar(); Settings.Touch(); }, () => _workspace is null || Place.Side is not null),
             new("Window", "Back to the place before", "Alt+Left", Back, () => _past.Count > 0 && !Place.CanGoBack),
             new("Window", "Light or dark theme", "F6", () => Choose(Ui.Dark ? ThemeChoice.Light : ThemeChoice.Dark)),
@@ -108,9 +117,9 @@ public sealed class MainWindow : Window, IFrame
         var status = Ui.Box(Ui.Cells("Auto,*,Auto", "Auto", _who.At(), _said.At(1), _traffic.At(2)), Ui.Raised, new(14, 3), new(0, 1, 0, 0));
         status.MinHeight = 24;
         Content = new Panel { Children = { Ui.Cells("*", "Auto,Auto,*,Auto", _top.At(), bar.At(0, 1), middle.At(0, 2), status.At(0, 3)), Overlays } };
-        Overlays.Fallback = () => { if (_workspace is not null) { Place.Focus(); } else { Focus(); } };
-        Sidebar();
-        Chip();
+        Overlays.Fallback = () => { if (_workspace is not null || !Place.NeedsEnvironment) { Place.Focus(); } else { Focus(); } };
+        _ways = Always();
+        Update();
 
         // Before everything else that handles keys, and whatever handles them.
         AddHandler(KeyDownEvent, (_, e) => KeyRepeats = !_down.Add(e.Key), RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -122,12 +131,17 @@ public sealed class MainWindow : Window, IFrame
         SizeChanged += (_, _) => { if (IsVisible) { Settings.Pixels = Bounds.Width * Bounds.Height * RenderScaling * RenderScaling; } if (WindowState == WindowState.Normal && IsVisible) { (Settings.Width, Settings.Height) = (Bounds.Width, Bounds.Height); Settings.Touch(); } };
         PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty && WindowState != WindowState.Minimized) { Settings.Maximized = WindowState == WindowState.Maximized; Settings.Touch(); } };
         Closed += (_, _) => { _opening.Cancel(); LeavePlaces(); _workspace?.Dispose(); Settings.Flush(); };
-        Opened += async (_, _) => await StartAsync();
+        Opened += async (_, _) => { await FindProjectAsync(); await StartAsync(); };
+        DragDrop.SetAllowDrop(this, true);
+        DragDrop.AddDragOverHandler(this, (_, e) => { e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; });
+        DragDrop.AddDropHandler(this, OnDrop);
     }
 
     // Environments.
 
     private bool _connecting;
+    // What couldn't be opened, and may answer once the project runs.
+    private Uri? _unreached;
     private IReadOnlyList<EnvironmentRef> _known = [];
 
     private async Task StartAsync()
@@ -141,7 +155,9 @@ public sealed class MainWindow : Window, IFrame
 
     private async Task<DevToolsException?> ReadEnvironmentsAsync()
     {
-        try { _known = await Task.Run(() => _environments.ListAsync(CancellationToken.None)); return null; }
+        // A project's own environments come first.
+        var folder = _project.Project?.Folder;
+        try { _known = await Task.Run(() => _environments.ListAsync(folder, CancellationToken.None)); return null; }
         catch (Exception e) { return e as DevToolsException ?? new(Failure.Unexpected, e.Message); }
     }
 
@@ -149,17 +165,33 @@ public sealed class MainWindow : Window, IFrame
     private void Offer()
     {
         var list = EnvironmentList();
-        _state.Child = Placed(Overlays.Card(list, 640).Named("Environments"));
-        _state.IsVisible = true;
+        var card = EnvironmentCard(list);
+        (card.VerticalAlignment, card.Margin, card.BoxShadow) = (VerticalAlignment.Top, new(24, 72, 24, 24), default);
+        _offered = list;
+        Cover(card, list.Box);
         Chip();
-        list.Box.Focus();
-        static Control Placed(Border card) { (card.VerticalAlignment, card.Margin, card.BoxShadow) = (VerticalAlignment.Top, new(24, 72, 24, 24), default); return card; }
     }
+
+    // The list that is the page itself.
+    private Chooser? _offered;
+
+    private Border EnvironmentCard(Chooser list) =>
+        Overlays.Card(Ui.Cells("*", "*,Auto", list.At(), Ui.Box(Ui.Across(0, Ui.Button("Open a project folder", () => { Overlays.Close(false); ChooseProject(); })), padding: new(12, 9), border: new(0, 1, 0, 0)).At(0, 1)), 640).Named("Environments");
+
+    /// <summary>What stands in the way of an environment. A place that needs none stays as it is, with the focus where it was.</summary>
+    private void Cover(Control what, Control focus)
+    {
+        _state.Child = what;
+        Sidebar();
+        if (_state.IsVisible) { if (!Overlays.Open) { focus.Focus(); } } else if (what is Notice notice) { Say(notice.Heading); }
+    }
+
+    private void Uncover() { (_state.Child, _offered) = (null, null); Sidebar(); }
 
     private Chooser EnvironmentList() => new("Find an environment", "Find an environment, or type the address of a host",
         "No environment is known on this machine. Type the address of a host here, such as https://admin.example.com.", text =>
         {
-            var known = Chooser.Matching(_known.Select(e => new Choice(e.Name, string.Join(", ", new[] { e.Url.Authority == e.Name ? null : e.Url.Authority, Project(e) }.Where(t => t is not null)),
+            var known = Chooser.Matching(_known.Select(e => new Choice(e.Name, string.Join(", ", new[] { e.Url.Authority == e.Name ? null : e.Url.Authority, FolderOf(e) }.Where(t => t is not null)),
                 e.Url.AbsoluteUri == _workspace?.Environment.Url.AbsoluteUri ? "open" : e.SignedIn ? null : "not signed in", () => { Overlays.Close(false); Open(e); }, Ui.Server)), text);
             var typed = text.Contains("://") ? text.Trim() : "https://" + text.Trim();
             return text.Contains('.') && Uri.TryCreate(typed, UriKind.Absolute, out var url) && url.Scheme is "https" or "http" && url.Host.Length > 0 && _known.All(e => e.Url != url)
@@ -167,13 +199,13 @@ public sealed class MainWindow : Window, IFrame
         });
 
     /// <summary>The project's folder, when the environment comes from its aronia.json.</summary>
-    private static string? Project(EnvironmentRef e) => e.Project is null ? null : Path.GetFileName(Path.GetDirectoryName(e.Project)) is { Length: > 0 } folder ? folder : e.Project;
+    private static string? FolderOf(EnvironmentRef e) => e.Project is null ? null : Path.GetFileName(Path.GetDirectoryName(e.Project)) is { Length: > 0 } folder ? folder : e.Project;
 
     public async void ChooseEnvironment()
     {
-        if (_state.Child is Border { Child: Chooser offered }) { offered.Box.Focus(); return; }
+        if (_state.IsVisible && _state.Child is not Notice && _offered is { } offered) { offered.Box.Focus(); return; }
         var list = EnvironmentList();
-        Overlays.Show(Overlays.Card(list, 640).Named("Environments"), list.Box);
+        Overlays.Show(EnvironmentCard(list), list.Box);
         // Another terminal may have signed in since.
         if (await ReadEnvironmentsAsync() is null && list.IsEffectivelyVisible) { list.Fill(); }
     }
@@ -192,13 +224,14 @@ public sealed class MainWindow : Window, IFrame
             _environment = workspace.Environment;
             Settings.Environment = environment.Url.AbsoluteUri;
             Settings.Touch();
-            (_state.Child, _state.IsVisible) = (null, false);
+            Uncover();
             Update();
             Ways(workspace);
             // Another environment may have been chosen while the browser was open.
             var restore = _restore?.Environment == environment.Url ? _restore : null;
             _restore = null;
-            if (restore is null)
+            if (Place == _project) { Show(_project); Say($"{environment.Name} is open"); }
+            else if (restore is null)
             {
                 Show(_last == OperationsKey ? Operations : workspace.Listings.FirstOrDefault(l => l.Key == _last) is { } last ? List(last) : _content);
             }
@@ -223,7 +256,7 @@ public sealed class MainWindow : Window, IFrame
         _opening = new();
         LeavePlaces();
         _workspace?.Dispose();
-        (_workspace, _environment) = (null, environment);
+        (_workspace, _environment, _unreached) = (null, environment, null);
         Chip();
         Update();
         return (_opening, _opening.Token);
@@ -233,8 +266,7 @@ public sealed class MainWindow : Window, IFrame
     {
         _connecting = true;
         var cancel = Ui.Button("Cancel", () => { if (mine == _opening) { Leave(null); _connecting = false; Offer(); } });
-        (_state.Child, _state.IsVisible) = (new Notice(heading, text, cancel), true);
-        if (!Overlays.Open) { cancel.Focus(); }
+        Cover(new Notice(heading, text, cancel), cancel);
     }
 
     private void Fail(DevToolsException e)
@@ -247,16 +279,15 @@ public sealed class MainWindow : Window, IFrame
         Control[] buttons = e.NeedsAdmin && _environment is not null ? [Ui.Button("Sign in with admin rights", SignInWithAdmin, true), other]
             : e.Failure == Failure.NotSignedIn && _environment is not null ? [Ui.Button("Sign in", SignIn, true), other]
             : [Again(true), other];
-        _state.Child = new Notice(e.Failure switch
+        _unreached = e.Failure == Failure.NotSignedIn ? null : _environment?.Url;
+        Cover(new Notice(e.Failure switch
         {
             Failure.NotSignedIn => $"You are not signed in to {name}",
             Failure.Unreachable => $"{name} can't be reached",
             Failure.Refused => $"{name} refused access",
             Failure.NotAronia => $"{name} isn't an Aronia host",
             _ => _environment is null ? "The environments can't be read" : $"{name} can't be opened",
-        }, text, buttons);
-        _state.IsVisible = true;
-        if (!Overlays.Open) { buttons[0].Focus(); }
+        }, text, buttons), buttons[0]);
     }
 
     public void SignIn() => SignInAsync(admin: false);
@@ -350,7 +381,7 @@ public sealed class MainWindow : Window, IFrame
         if (!_body.Children.Contains(place.View)) { _body.Children.Insert(0, place.View); }
         if (_workspace is { } workspace)
         {
-            _last = place == _operations ? OperationsKey : (place as ListingPlace)?.Listing.Key;
+            if (place != _project) { _last = place == _operations ? OperationsKey : (place as ListingPlace)?.Listing.Key; }
             Sidebar();
             if (_entered.Add(place)) { place.Enter(workspace); }
             else if (_old.Remove(place)) { place.Renew(); }
@@ -362,7 +393,15 @@ public sealed class MainWindow : Window, IFrame
     {
         if (place != Place) { _past.Clear(); }
         Show(place);
-        place.Focus();
+        FocusPlace();
+    }
+
+    /// <summary>What covers the place has the focus instead of it.</summary>
+    private void FocusPlace()
+    {
+        if (!_state.IsVisible) { Place.Focus(); }
+        else if (_state.Child is Notice notice) { Stops.In(notice).FirstOrDefault()?.Focus(); }
+        else { _offered?.Box.Focus(); }
     }
 
     public void Follow(Target target, string? title)
@@ -415,28 +454,142 @@ public sealed class MainWindow : Window, IFrame
         _entered.Clear();
         _old.Clear();
         _past.Clear();
-        _ways = [];
+        _ways = Always();
         foreach (var list in _lists.Values) { _body.Children.Remove(list.View); }
         _lists.Clear();
         if (_operations is not null) { _body.Children.Remove(_operations.View); _operations = null; }
-        Place = _content;
+        // The project has nothing to do with the environment.
+        if (Place != _project) { Place = _content; }
     }
+
+    /// <summary>The ways to the places that are there without an environment. Content then shows what stands in the way.</summary>
+    private List<Command> Always() => [new("Places", "Go to Content", "Alt+1", () => Go(_content)), new("Places", "Go to Project", "Alt+P", () => Go(_project))];
 
     /// <summary>The commands that lead to a place or a type, the same wherever the person is.</summary>
     private void Ways(IWorkspace workspace)
     {
         _ways = [.. _content.TypeCommands(workspace)];
-        _ways.Add(new("Places", "Go to Content", "Alt+1", () => Go(_content)));
+        var always = Always();
+        _ways.Add(always[0]);
         for (var i = 0; i < workspace.Listings.Count; i++)
         {
             var listing = workspace.Listings[i];
             _ways.Add(new("Places", $"Go to {listing.Label}", i < 8 ? $"Alt+{i + 2}" : null, () => Go(List(listing))));
         }
         _ways.Add(new("Places", "Go to Operations", "Alt+0", () => Go(Operations)));
+        _ways.Add(always[1]);
     }
 
     private void ChoosePlace(Control anchor) =>
         Menu.Show(Overlays, anchor, "Places", _ways.Where(w => w.Group == "Places").Select(w => new Menu.Item(w.Title["Go to ".Length..], w.Run!, w.Title["Go to ".Length..] == Place.Title)));
+
+    /// <summary>Goes to the operations and asks what to pull. Whether this host can is known once its operations are read.</summary>
+    private async void PullContent()
+    {
+        if (_workspace is not { } workspace) { return; }
+        var from = (Place, FocusManager?.GetFocusedElement());
+        if (_entered.Add(Operations)) { Operations.Enter(workspace); }
+        await Operations.ReadAsync();
+        // The person may have gone on meanwhile, and isn't taken back.
+        if (workspace != _workspace || Place != from.Place) { return; }
+        if (Operations.NoPull is { } why) { Say(why); return; }
+        if (Place != _operations) { _past.Add(from); }
+        Show(Operations);
+        await Operations.PullAsync();
+    }
+
+    // The project on this machine.
+
+    /// <summary>How a person chooses a folder, or null when they don't. Checks answer it themselves.</summary>
+    public Func<Task<string?>>? PickFolder { get; set; }
+
+    /// <summary>At the start: the project of the working directory, or else the last one. It is only read.</summary>
+    private async Task FindProjectAsync()
+    {
+        var problem = await _project.OpenAsync(Environment.CurrentDirectory);
+        // One that is there and can't be read is the one that was meant.
+        if (problem is { Failure: Failure.NotFound } && Settings.Project is { } last) { problem = await _project.OpenAsync(last); }
+        else if (problem is { Failure: Failure.NotFound }) { return; }
+        if (problem is not null) { _project.Say(problem); }
+    }
+
+    public async void ChooseProject()
+    {
+        try
+        {
+            var folder = PickFolder is { } pick ? await pick()
+                : (await StorageProvider.OpenFolderPickerAsync(new() { Title = "Open a project folder", AllowMultiple = false })).FirstOrDefault()?.TryGetLocalPath();
+            if (folder is not null) { OpenProject(folder); }
+        }
+        catch (Exception e) { Say($"No folder can be chosen: {e.Message}"); }
+    }
+
+    public async void OpenProject(string folder)
+    {
+        var problem = await _project.OpenAsync(folder);
+        if (problem is null) { if (!Overlays.Open) { Go(_project); } else { Show(_project); } return; }
+        var other = Ui.Button("Choose another folder", () => { Overlays.Close(); ChooseProject(); }, true);
+        var close = Ui.Button("Close", () => Overlays.Close());
+        Overlays.Show(Overlays.Card(new QuestionCard("That project can't be opened", problem.Hint is null || problem.Hint == problem.Message ? problem.Message : $"{problem.Message}\n{problem.Hint}", other, close), 520).Named("That project can't be opened"), other);
+    }
+
+    private void OnDrop(object? sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        var item = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
+        var path = item?.TryGetLocalPath();
+        // The file that makes a folder a project means that folder.
+        if (item is IStorageFile && Path.GetFileName(path) == "aronia.json") { path = Path.GetDirectoryName(path); }
+        else if (item is not IStorageFolder) { path = null; }
+        if (path is null) { Say("Drop a project's folder here to open it"); return; }
+        OpenProject(path);
+    }
+
+    /// <summary>The project's host answers now. Only when it is what the window couldn't open is it opened by itself.</summary>
+    private void OnHostReady()
+    {
+        if (_unreached is { } url && url == _project.Project?.Dev?.Address && _environment is { } environment && _workspace is null && !_connecting) { Open(environment); }
+    }
+
+    public void GoTo(EnvironmentRef environment)
+    {
+        if (_workspace?.Environment.Url == environment.Url) { Go(_content); return; }
+        Show(_content);
+        Open(environment);
+    }
+
+    // Closing. What was started here is stopped first, or the person is told what goes on.
+
+    private enum Leaving { No, Stopping, Ending, Now }
+    private Leaving _leaving;
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        // The system stops every program itself, and the project stops when this one ends.
+        if (e.Cancel || _leaving == Leaving.Now || !_project.Busy || e.CloseReason == WindowCloseReason.OSShutdown) { return; }
+        e.Cancel = true;
+        if (_leaving == Leaving.No) { _leaving = Leaving.Stopping; _ = LeaveAsync(_project.StopAsync); }
+        else if (_leaving == Leaving.Stopping) { _leaving = Leaving.Ending; _ = _project.AbandonAsync(); }
+    }
+
+    private async Task LeaveAsync(Func<Task> stop)
+    {
+        Overlays.Close(false);
+        _project.Closing = true;
+        Go(_project);
+        await stop();
+        _project.Closing = false;
+        // It couldn't clean up after itself. Whoever closed it twice was told that before.
+        if (_project.State.Phase == DevPhase.Failed && _leaving != Leaving.Ending || _project.Busy)
+        {
+            _leaving = _project.Busy ? Leaving.Now : Leaving.No;
+            Say(_project.Busy ? "The project can't be stopped. Close the window again to leave it running." : "Not everything was stopped. Close the window again when you have read what is left.");
+            return;
+        }
+        _leaving = Leaving.Now;
+        Close();
+    }
 
     // The frame's own parts.
 
@@ -463,7 +616,8 @@ public sealed class MainWindow : Window, IFrame
         if (Place.Side is { } side) { _side.Child = side; }
         (_sideTap.IsEnabled, _sideTap.Opacity) = (Place.Side is not null, Place.Side is not null ? 1 : .4);
         _side.IsVisible = Settings.Sidebar && Place.Side is not null && _workspace is not null;
-        Place.View.IsVisible = _workspace is not null;
+        Place.View.IsVisible = _workspace is not null || !Place.NeedsEnvironment;
+        _state.IsVisible = _workspace is null && Place.NeedsEnvironment && _state.Child is not null;
     }
 
     public void Update()

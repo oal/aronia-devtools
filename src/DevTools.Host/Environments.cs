@@ -42,7 +42,7 @@ public sealed class Environments : IEnvironments
     /// <summary>Only ARONIA_AGENT=1 decides whether the agent's stored token is used.</summary>
     private bool Agent => _context.GetEnvironmentVariable("ARONIA_AGENT") == "1";
 
-    public Task<IReadOnlyList<EnvironmentRef>> ListAsync(CancellationToken ct)
+    public Task<IReadOnlyList<EnvironmentRef>> ListAsync(string? projectFolder, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var list = new List<EnvironmentRef>();
@@ -52,7 +52,9 @@ public sealed class Environments : IEnvironments
         var environmentToken = _context.GetEnvironmentVariable("ARONIA_TOKEN") is { Length: > 0 };
         try
         {
-            var config = ProjectConfig.Find(_context);
+            var config = projectFolder is null
+                ? ProjectConfig.Find(_context)
+                : ProjectReader.FindConfig(projectFolder, _context);
             if (config is not null)
             {
                 foreach (var (name, url) in config.Environments)

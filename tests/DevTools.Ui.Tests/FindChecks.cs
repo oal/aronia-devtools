@@ -21,7 +21,7 @@ public sealed class FindEnvironments : IEnvironments
         Workspace.Find = find ?? ((_, _, _, _) => Task.FromResult(new FoundEntries([], null)));
     }
 
-    public Task<IReadOnlyList<EnvironmentRef>> ListAsync(CancellationToken ct) =>
+    public Task<IReadOnlyList<EnvironmentRef>> ListAsync(string? projectFolder, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<EnvironmentRef>>([new("local", Url, null, true)]);
 
     public Task<IWorkspace> OpenAsync(EnvironmentRef environment, CancellationToken ct) => Task.FromResult<IWorkspace>(Workspace);
@@ -86,7 +86,7 @@ public sealed class FindWorkspace : IWorkspace
     public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => throw new NotSupportedException();
     public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => throw new NotSupportedException();
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => throw new NotSupportedException();
-    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct) => throw new NotSupportedException();
+    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => throw new NotSupportedException();
     public void Dispose() { }
 
     private sealed class FindTable(TypeInfo type) : ITable

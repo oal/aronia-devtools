@@ -48,7 +48,7 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, 
     private volatile bool _signedIn;
     public DemoContent Content => _content.Value;
 
-    public async Task<IReadOnlyList<EnvironmentRef>> ListAsync(CancellationToken ct)
+    public async Task<IReadOnlyList<EnvironmentRef>> ListAsync(string? projectFolder, CancellationToken ct)
     {
         await _pace.Wait("list", "", ct);
         return
@@ -133,7 +133,7 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => Operations.OperationAsync(call, ct);
     public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => Operations.ReadAsync(call, ct);
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => Operations.CheckAsync(call, ct);
-    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct) => Operations.RunAsync(review, typedName, ct);
+    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => Operations.RunAsync(review, typedName, ct, progress);
 
     public void Dispose() => _closed.Cancel();
 }

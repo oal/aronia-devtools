@@ -42,6 +42,7 @@ public sealed class ContentPlace : IPlace, IEntries
 
     public string Title => "Content";
     public string Icon => Ui.Entry;
+    public bool NeedsEnvironment => true;
     public Control View { get; }
     public Control? Side => _types;
     public string? Subject => _type?.Key;

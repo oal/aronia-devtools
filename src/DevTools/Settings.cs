@@ -41,7 +41,7 @@ public sealed class HostSettings
 /// <summary>What the app remembers between two starts. A file that is missing or can't be read gives the defaults.</summary>
 public sealed class Settings : IDrawerState
 {
-    public const int MostRecent = 50;
+    public const int MostRecent = 50, MostProjects = 10, MostTrusted = 200;
     public double Width { get; set; } = 1440;
     public double Height { get; set; } = 900;
     public bool Maximized { get; set; }
@@ -60,6 +60,12 @@ public sealed class Settings : IDrawerState
     double IDrawerState.Width { get => DrawerWidth; set => DrawerWidth = value; }
     public ThemeChoice Theme { get; set; }
     public string? Environment { get; set; }
+    /// <summary>The folder of the project that was open last. It is read at the next start, and nothing of it is run.</summary>
+    public string? Project { get; set; }
+    /// <summary>The folders that were opened, the latest first.</summary>
+    public List<string> Projects { get; set; } = [];
+    /// <summary>The folders, with links resolved, whose code the person has said may run.</summary>
+    public List<string> Trusted { get; set; } = [];
     public Dictionary<string, HostSettings> Hosts { get; set; } = [];
 
     private string? _file;
@@ -90,6 +96,9 @@ public sealed class Settings : IDrawerState
         Records ??= new();
         (Records.Height, Records.Width) = (Sane(Records.Height, 120, 8_000, 380), Sane(Records.Width, 280, 8_000, 620));
         if (!Enum.IsDefined(Theme)) { Theme = ThemeChoice.System; }
+        if (string.IsNullOrWhiteSpace(Project)) { Project = null; }
+        Projects = [.. (Projects ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Distinct().Take(MostProjects)];
+        Trusted = [.. (Trusted ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Distinct().TakeLast(MostTrusted)];
         Hosts ??= [];
         foreach (var key in Hosts.Keys.ToList())
         {
@@ -108,6 +117,19 @@ public sealed class Settings : IDrawerState
     {
         if (!Hosts.TryGetValue(url.AbsoluteUri, out var host)) { Hosts[url.AbsoluteUri] = host = new(); }
         return host;
+    }
+
+    public void Opened(string folder)
+    {
+        Project = folder;
+        Projects = [.. Projects.Where(p => p != folder).Prepend(folder).Take(MostProjects)];
+        Touch();
+    }
+
+    public void Trust(string folder)
+    {
+        Trusted = [.. Trusted.Where(p => p != folder).Append(folder).TakeLast(MostTrusted)];
+        Touch();
     }
 
     /// <summary>Saves soon, once for many changes in a row. Called on the UI thread, which is the only one that changes the settings.</summary>

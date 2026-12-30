@@ -16,7 +16,7 @@ public class FrameChecks
     private sealed class RecordingEnvironments(IEnvironments inner) : IEnvironments
     {
         public List<(string Name, bool Admin)> SignIns { get; } = [];
-        public Task<IReadOnlyList<EnvironmentRef>> ListAsync(CancellationToken ct) => inner.ListAsync(ct);
+        public Task<IReadOnlyList<EnvironmentRef>> ListAsync(string? projectFolder, CancellationToken ct) => inner.ListAsync(projectFolder, ct);
         public Task<IWorkspace> OpenAsync(EnvironmentRef environment, CancellationToken ct) => inner.OpenAsync(environment, ct);
         public Task SignInAsync(EnvironmentRef environment, bool admin, CancellationToken ct)
         {

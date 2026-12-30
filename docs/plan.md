@@ -7,7 +7,7 @@ Progress belongs in commits and issues. Take out a step when it is done, after w
 ## What it must be
 
 - **Fast.** The targets, on a normal developer machine: a first frame within 300 ms, the grid drawn in under 2 ms, and a query over 20,000 entries in under 10 ms.
-- **Light.** At most 150 MB of memory at the first frame. It takes about 100 MB there, and 210 MB after scrolling through 100,000 entries.
+- **Light.** At most 150 MB of memory at the first frame.
 - **Honest.** It says how much is loaded, what a query could not decide yet, and which environment is open. Production is unmistakable.
 - **For the keyboard first,** and complete with a mouse.
 - **On Linux, macOS and Windows.** Only Linux has been tried.
@@ -16,7 +16,7 @@ Progress belongs in commits and issues. Take out a step when it is done, after w
 
 | Decision | Why |
 |---|---|
-| .NET and Avalonia, published as native AOT | The CLI's sign-in and connection code can be used as it is. Blood was too young. |
+| .NET and Avalonia, published as native AOT | The CLI's sign-in and connection code can be used as it is. |
 | Our own grid, drawn by hand | Avalonia's `DataGrid` is deprecated, and `TreeDataGrid` is paid. Drawing only the visible cells makes it fast. |
 | A query line over a dense grid, a type sidebar that can be toggled, and a trail of references in the drawer | Chosen from three prototypes, which are on the branch `spike/gui`. |
 | It is an HTTP client of the Authoring API and never opens a database | As the CLI (Aronia's ADR 0014): permissions and the audit hold, and a remote host works like a local one. |
@@ -27,24 +27,23 @@ Progress belongs in commits and issues. Take out a step when it is done, after w
 | The window's frame is separate from its places, and commands are a list | Content is the first of several places. The palette and the shortcuts come from that list. |
 | Any operation has one generated form, and a button on an entry or a job opens that form filled in | A host describes some 130 operations, and modules add their own. A new action is a line in a table. |
 | Local work comes before editing | A developer does it daily, it is smaller, and a mistake costs a seed. The form can already edit, and editors have the admin. |
-| Files and processes are left to the project's own `aronia`, run as a process with JSON output | Its `dev` and plans are over 10,000 lines that change with Aronia, and the project's version fits its host. |
+| Files and processes are left to the project's own `aronia`, run as a process | Its `dev` and plans are over 10,000 lines that change with Aronia, and the project's version fits its host. |
 
 Listing gives 100 entries a request. With `select` on `entries.find`, a page brings its fields too. Older hosts give the fields of one entry per request, and
-allow 1,200 a minute, so 5,000 entries take minutes. The rows on screen are read first, and part of the limit is left to the person's other tools.
+allow 1,200 a minute. The rows on screen are read first, and part of the limit is left to the person's other tools.
 
 ## The order of work
 
-1. **Content, reading only.** Environments, the query line, the grid, the drawer with fields, JSON, references and history. *Built, and being tried out.*
-   CLI: `find`, `get`, `refs`, `history`, `types`, `env`, `login`.
+1. **Content, reading only.** Environments, the query line, the grid, the drawer with fields, JSON, references and history. *Built.*
 2. **The other places, reading only.** Changesets with their diffs, schema status and plans, jobs and their runs, event handlers, webhooks and deliveries, redirects. *Built.*
-   CLI: `cs ls`, `cs show`, `cs diff`, `schema status`, `schema plan`, `jobs`, `handlers`, `webhooks`, `redirects`.
-3. **Any operation, from a form.** The one way to write, the review, the form, and buttons that open it filled in. Also open an entry by its address or by words
-   in its text, which the form's entry picker needs. Approving needs a passkey, so it opens the host's page. *Built.*
+3. **Any operation, from a form.** The one way to write, the review, the form, and buttons that open it filled in. An entry
+   opens by its address or by words in its text. Approving needs a passkey, so it opens the host's page. *Built.*
    CLI: `ops`, `op`, `search`, `publish`, `unpublish`, `move`, `duplicate`, `delete`, `restore`, `restore-version`, `discard`, the rest of `cs`, `jobs run`,
    `schema apply`, and `users`, `roles`, `token`, `clients` and `connections` without places of their own.
-4. **The project on this machine.** Open its folder, start and stop it with its log, check its setup, seed or reset it, pull content from another environment,
-   apply a plan, and write entries back into the seed.
-   CLI: `dev`, `doctor`, `seed`, `reset`, `sync pull`, `apply`, `export`.
+4. **The project on this machine,** in two parts.
+   First: open its folder, start and stop it with its log, check its setup, and pull content from another environment. `dev` seeds an empty database by itself.
+   *Built.* CLI: `dev`, `doctor`, `sync pull`.
+   Then: seed or reset it, apply a plan, and write entries back into the seed. CLI: `seed`, `reset`, `apply`, `export`.
 5. **Editing content** in a changeset that the window always names. First plain fields in the drawer, with Markdown and JSON as text, then new entries and files,
    then one field for up to 500 selected entries, as one plan so that all or none are written.
    CLI: `set`, `create`, `upload`, `locale add`, `cs use`.
@@ -67,7 +66,7 @@ The host checks the input, and the form shows each error at its field.
 
 ## Rules for writing, from step 3 on
 
-Until step 3, the content client only sends GET. Then the rule is: **nothing is written without a review that the host answered and a person agreed to.** Drafts in step 5 are the one exception.
+**Nothing is written without a review that the host answered and a person agreed to.** Drafts in step 5 are the one exception.
 
 **One door in the code.** `HostSession` gets one method that can write. It takes a checked call, which only the class `Writer` can make, from a dry run, and
 `Writer` runs only the reviews it made itself. A read may be a POST only when the catalog gives its effect as `read`. `CliRunner` alone starts the CLI, from a
@@ -80,7 +79,7 @@ short list that signing in needs. No argument, link or file makes the tool write
 - The dry run is asked for in the header and the query. If the answer doesn't say that it was one, the window says that the call may have been carried out.
 - Its confirm token, if any, goes with the real call. After ten minutes, or when the content has changed, there is a new dry run and a new question. Without a token
   the host doesn't compare, so only the ten minutes hold.
-- What a dry run can't show is said in words: what a job will do, a plan too large to try, the later pages of a pull. `sync push` has none, so its review
+- What a dry run can't show is said in words: what a job will do, a plan too large to try, the later pages of a pull, which go on under the same review with a key for each step. A step answered over ten minutes late is the last. `sync push` has none, so its review
   lists the changes to send. A plan's dry run does upload its files.
 
 **Drafts (step 5)** are saved through `Writer` without a question, by a short list of operations. Each names an open changeset and the revision that was read. A
@@ -94,7 +93,7 @@ with the same key, never a new one.
 
 | Host | Before a real call |
 |---|---|
-| Development or test, on this machine | The review. Enter agrees, except when it deletes. |
+| Development or test, on this machine | The review. Enter agrees, except when it deletes or pulls. |
 | Development, test or staging elsewhere | The review and a click. No key agrees. |
 | Production, or a kind the tool doesn't know | The review, and the environment's name typed. |
 
@@ -103,13 +102,15 @@ with the same key, never a new one.
 - An agent's token follows the same rules, and the window says that it is one.
 - The host decides what is allowed. The tool holds no content rule of its own.
 
-**Running the CLI.** The project's own tool comes first (`dotnet aronia`, then its npm package), then `aronia` on the path. The window shows which one and its
-version. If it is missing or too old, only these actions are off, with the command that installs it. Opening a folder runs nothing, since the tool is
-the project's code. Each call names the host's address and whether a person or an agent runs it. The window stops the `dev` it started and
-waits for its cleanup. One started elsewhere is left alone.
+**Running the CLI.** The project's own tool comes first (`dotnet aronia`, then its npm package), then `aronia` on the path. The window shows which one. If it is
+missing or too old, only these actions are off, with the command that installs it.
+- Opening a folder only reads. The tool is the project's code, so the window asks once for each folder before it runs anything there.
+- Each call names the host's address and whether a person or an agent runs it. Arguments never pass through a shell. The tool doesn't get a token that this window was started with. A fix that `doctor` suggests is shown and never run.
+- `dev` stops when its input closes, so it also stops when the window crashes. It is never killed, since that leaves the host and the container running. An older
+  CLI gets SIGTERM on Linux and macOS, and isn't started on Windows. A `dev` started elsewhere is left alone.
+- The log is kept in memory only.
 
 ## Not decided
 
 - Whether the repository is public, its licence, and how the tool is distributed and updated.
 - Whether the copied CLI code should become a package that both use, and whether `aronia devtools` should start the window.
-- How `dev` is stopped on Windows, and when the window crashes. A CLI that stops when its input closes would solve both.

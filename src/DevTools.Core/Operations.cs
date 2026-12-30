@@ -101,7 +101,7 @@ public static class Consents
     /// <param name="address">The host's address, which decides whether it is this machine. A name decides nothing.</param>
     public static Consent For(string kind, Uri address, Operation operation) => kind switch
     {
-        "development" or "test" when address.IsLoopback => operation.Destructive || operation.Effect is Effect.Destructive or Effect.Unknown ? Consent.Click : Consent.Enter,
+        "development" or "test" when address.IsLoopback => operation.Destructive || operation.Effect is Effect.Destructive or Effect.Unknown || SyncPull.Is(operation) ? Consent.Click : Consent.Enter,
         "development" or "test" or "staging" => Consent.Click,
         _ => Consent.Name,
     };

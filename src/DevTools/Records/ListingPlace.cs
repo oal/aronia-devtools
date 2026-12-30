@@ -39,6 +39,7 @@ public sealed class ListingPlace : IPlace, IRecords
     public Listing Listing { get; }
     public string Title => Listing.Label;
     public string Icon => Ui.Columns;
+    public bool NeedsEnvironment => true;
     public Control View { get; }
     public Control? Side => null;
     public string? Subject => Listing.Label;

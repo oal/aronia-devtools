@@ -37,6 +37,8 @@ public sealed class PlaceBar : Panel
                 if (keys is not null) { ToolTip.SetTip(tap, $"{name} ({Ui.Keys(keys)})"); }
                 _all.Children.Add(tap);
             }
+            _wide = double.NaN;
+            InvalidateMeasure();
         }
         for (var i = 0; i < places.Count; i++)
         {

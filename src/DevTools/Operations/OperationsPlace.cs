@@ -30,10 +30,39 @@ public sealed class Work(Operation operation)
     public int Round { get; set; }
     /// <summary>Ends the waiting for a call that is sent, and not the call.</summary>
     public CancellationTokenSource? Waiting { get; set; }
+    /// <summary>The pull that is sent, step by step. Null for a call that is one step.</summary>
+    public Steps? Steps { get; set; }
+    /// <summary>Whether any step of a pull was done under this review. Then something was changed, whatever the next step gives.</summary>
+    public bool Moved { get; set; }
     /// <summary>The required values that the draft's operation was last asked for with.</summary>
     public string? Shaped { get; set; }
     /// <summary>The page that is shown. It is kept, so coming back finds it as it was.</summary>
     public Control? Page { get; set; }
+}
+
+/// <summary>
+/// What a pull says while it runs, and the wish to stop it. It stops after the step that is on its way, because only then is it known what was done.
+/// The writer looks at the token right after it has told of a step, so that is when it is cancelled.
+/// </summary>
+public sealed class Steps(CancellationTokenSource waiting) : IProgress<string>
+{
+    private volatile bool _stopping, _moved;
+    private volatile string? _latest;
+
+    public bool Stopping => _stopping;
+    public bool Moved => _moved;
+    public string? Latest => _latest;
+    /// <summary>There is something else to show. Raised on the window's thread.</summary>
+    public event Action? Changed;
+
+    public void Stop() { _stopping = true; Changed?.Invoke(); }
+
+    public void Report(string value)
+    {
+        (_latest, _moved) = (value, true);
+        if (_stopping) { waiting.Cancel(); }
+        Dispatcher.UIThread.Post(() => Changed?.Invoke());
+    }
 }
 
 /// <summary>Every operation of the host: a list to find one in, and beside it the operation's form, its review and what came of it.</summary>
@@ -47,7 +76,10 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     private readonly TextBlock _count = Ui.Text("", 12.5, Ui.Ink3);
     private readonly Border _over = new() { IsVisible = false, Background = Ui.Surface }, _side;
     private readonly Decorator _page = new();
-    private readonly Grid _view;
+    // Which way a pull goes. The review's own band names only the environment that is written to.
+    private readonly TextBlock _way = Ui.Text("", 14, weight: Avalonia.Media.FontWeight.SemiBold);
+    private readonly Border _ways;
+    private readonly Grid _view, _open;
     private readonly List<Command> _commands;
     private readonly Dictionary<string, Work> _works = [];
     private readonly DispatcherTimer _rest, _settled;
@@ -59,9 +91,12 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     // A call that came before the list was read.
     private OperationCall? _wanted;
     private Operation? _next;
+    // The names that this host pulls from, once they are read.
+    private IReadOnlyList<string> _sources = [];
 
     public string Title => "Operations";
     public string Icon => Ui.Server;
+    public bool NeedsEnvironment => true;
     public Control View => _view;
     public Control? Side => null;
     public string? Subject => _work is null ? Title : _work.Operation.Name;
@@ -104,7 +139,10 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         _list.Chosen += o => { if (_view!.Bounds.Width >= Wide) { _next = o; _rest.Stop(); _rest.Start(); } };
         _list.Opened += (o, key) => { _next = null; _rest.Stop(); Choose(o, key || _view!.Bounds.Width < Wide); };
 
-        _view = Ui.Cells("Auto,*", "*", _side.At(), _page.At(1), _over.At(0, 0, 2));
+        _ways = Ui.Box(_way, Ui.Raised, new(16, 8), new(0, 0, 0, 1));
+        _ways.IsVisible = false;
+        _open = Ui.Cells("*", "Auto,*", _ways.At(), _page.At(0, 1));
+        _view = Ui.Cells("Auto,*", "*", _side.At(), _open.At(1), _over.At(0, 0, 2));
         _view.SizeChanged += (_, _) => Lay();
         _view.AddHandler(InputElement.KeyDownEvent, OnEscape);
 
@@ -135,17 +173,21 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         _works.Clear();
         _rest.Stop();
         _settled.Stop();
-        (_workspace, _reading, _all, _work, _wanted, _next, _page.Child, Folded) = (workspace, null, [], null, null, null, null, false);
+        (_workspace, _reading, _all, _work, _wanted, _next, _page.Child, Folded, _sources, _ways.IsVisible) = (workspace, null, [], null, null, null, null, false, [], false);
         _list.Show([], []);
+        _read = null;
         if (workspace is not null) { _ = ReadAsync(); }
     }
 
     /// <summary>Reads the list. The palette asks for it too, and one question is enough for both.</summary>
-    public async Task ReadAsync()
+    public Task ReadAsync() => _read is { IsCompleted: false } ? _read : _read = ReadOnceAsync();
+    // Until the list is kept, and not only until the host has answered.
+    private Task? _read;
+
+    private async Task ReadOnceAsync()
     {
         if (_workspace is not { } workspace) { return; }
         if (_all.Count > 0) { return; }
-        if (_reading is { IsCompleted: false }) { try { await _reading; } catch (Exception) { } return; }
         Cover(new Notice("Reading the operations", null));
         try
         {
@@ -203,7 +245,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     {
         var wide = _view.Bounds.Width >= Wide || _view.Bounds.Width == 0;
         _side.Width = wide ? Math.Clamp(_view.Bounds.Width * .32, 320, 460) : Math.Max(0, _view.Bounds.Width);
-        (_side.IsVisible, _page.IsVisible) = (wide || !Folded, wide || Folded);
+        (_side.IsVisible, _open.IsVisible) = (wide || !Folded, wide || Folded);
         _side.BorderThickness = new(0, 0, wide ? 1 : 0, 0);
         Form?.Lay(!wide);
     }
@@ -267,6 +309,8 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             Stage.Sending => Sending(work),
             _ => new FormPage(work, this, () => _ = CheckAsync(work), () => Stop(work), ToList, _frame.SignInWithAdmin),
         };
+        _ways.IsVisible = work.Stage is Stage.Review or Stage.Sending && SyncPull.Is(work.Operation) && work.Review is not null;
+        if (_ways.IsVisible) { _way.Text = Way(work.Review!); }
         Lay();
         _frame.Update();
     }
@@ -314,7 +358,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         try
         {
             var call = new OperationCall(work.Operation.Name, work.Draft.Form.Json);
-            var now = await Task.Run(() => workspace.OperationAsync(call, CancellationToken.None));
+            var now = Sourced(await Task.Run(() => workspace.OperationAsync(call, CancellationToken.None)));
             if (workspace != _workspace || work.Shaped != required || work.Draft.Text is not null) { return; }
             if (now.Inputs.Count == work.Draft.Operation.Inputs.Count && now.Inputs.SequenceEqual(work.Draft.Operation.Inputs)) { return; }
             work.Draft.Use(now);
@@ -354,7 +398,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             {
                 var review = await Task.Run(() => workspace.CheckAsync(call, CancellationToken.None));
                 if (workspace != _workspace || round != work.Round) { return; }
-                work.Review = review;
+                (work.Review, work.Moved) = (review, false);
                 Turn(work, Stage.Review);
             }
         }
@@ -393,7 +437,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     private static string? Next(Operation operation, RecordDetail answer) =>
         operation.Inputs.Any(i => i.Key == "cursor") && JsonEdit.TryRead(answer.Json, out var json, out _) && JsonEdit.Step(json, "next") is { ValueKind: System.Text.Json.JsonValueKind.String } next ? next.GetString() : null;
 
-    private Control Sending(Work work) =>
+    private Control Sending(Work work) => work.Steps is { } steps ? Pulling(work, steps) :
         new Notice($"Sending {work.Operation.Name} to {work.Review!.Environment.Name}", "The call is on its way and can't be taken back.", Ui.Button("Stop waiting", () => work.Waiting?.Cancel()));
 
     /// <summary>Sends what the person agreed to. The same review is sent again after an answer that never came.</summary>
@@ -402,15 +446,18 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         if (_workspace is not { } workspace || work.Review is not { } review || work.Stage is not (Stage.Review or Stage.Outcome)) { return; }
         var waiting = work.Waiting = new();
         work.Typed = typed;
+        var steps = work.Steps = SyncPull.Is(review.Operation) ? new Steps(waiting) : null;
         Turn(work, Stage.Sending);
         Outcome outcome;
-        try { outcome = await Task.Run(() => workspace.RunAsync(review, typed, waiting.Token)); }
+        try { outcome = await Task.Run(() => workspace.RunAsync(review, typed, waiting.Token, steps)); }
         // A failure is an outcome by the contract. One that comes otherwise says nothing of whether the call arrived.
         catch (Exception e) { outcome = new Outcome.Unknown(e is OperationCanceledException ? "The waiting stopped before the host answered." : e.Message); }
         if (workspace != _workspace) { return; }
+        work.Moved |= steps is { Moved: true };
+        if (work.Moved && outcome is not Core.Outcome.Done { Answer.State: null }) { GoOn(work); }
         var doubt = work.Doubt;
         work.Doubt = outcome is Core.Outcome.Unknown || (doubt && outcome is not Core.Outcome.Done);
-        if (outcome is Core.Outcome.Done or Core.Outcome.Unknown) { _frame.Written(); }
+        if (work.Moved || outcome is Core.Outcome.Done or Core.Outcome.Unknown) { _frame.Written(); }
         if (outcome is not Core.Outcome.Unknown) { work.Review = null; }
         if (outcome is Core.Outcome.Refused { Problem: { Failure: Failure.NotSignedIn } lost }) { work.Stage = Stage.Input; Lost(lost); return; }
         if (outcome is Core.Outcome.Refused { Problem: var refused }) { work.Draft.Found(refused.Errors); }
@@ -418,14 +465,82 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         void CheckAgain() { Edit(work, false); _ = CheckAsync(work); }
         Turn(work, Stage.Outcome, outcome switch
         {
-            Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, Follower(workspace, review.Operation), secret => Copy(secret, "the secret")),
-            Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, Back, _frame.SignInWithAdmin),
-            Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, Back, CheckAgain),
+            Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, Follower(workspace, review.Operation), secret => Copy(secret, "the secret"), _frame.Browse),
+            Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, work.Moved, Back, _frame.SignInWithAdmin),
+            Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, work.Moved, Back, CheckAgain),
             Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, () => _ = RunAsync(work, work.Typed)),
             _ => throw new InvalidOperationException(),
         });
         if (_work != work || !_view.IsEffectivelyVisible) { _frame.Say($"{review.Operation.Name}: {(work.Page as OutcomeView)?.Heading}"); }
         _frame.Update();
+    }
+
+    // Pulling from another environment. The command is the window's, since it is offered in every place.
+
+    /// <summary>Why this host can't be pulled into, or null when it can. Known once the operations are read.</summary>
+    public string? NoPull => _all.FirstOrDefault(SyncPull.Is) is not { } pull ? _all.Count == 0 ? "The operations can't be read" : "This host can't pull content" : pull.Blocked;
+
+    /// <summary>Opens the form of a pull with what this host can pull from: the only source filled in, or several to choose from.</summary>
+    public async Task PullAsync()
+    {
+        if (_workspace is not { } workspace) { return; }
+        var call = new OperationCall(SyncPull.Name, "{}");
+        try
+        {
+            var answer = await Task.Run(() => workspace.ReadAsync(new("sync.sources", "{}"), CancellationToken.None));
+            if (workspace != _workspace) { return; }
+            _sources = JsonEdit.TryRead(answer.Json, out var json, out _) && JsonEdit.Step(json, "configured") is { ValueKind: System.Text.Json.JsonValueKind.Array } names
+                ? [.. names.EnumerateArray().Where(n => n.ValueKind == System.Text.Json.JsonValueKind.String).Select(n => n.GetString()!)] : [];
+            if (_sources.Count == 0) { _frame.Say($"{workspace.Environment.Name} has no source to pull from. Its setting Aronia:Sync:Sources names them."); return; }
+            if (_sources.Count == 1) { call = call with { Json = $"{{\"source\":{JsonEdit.Text(_sources[0]).GetRawText()}}}" }; }
+        }
+        catch (Exception e)
+        {
+            if (workspace != _workspace || Lost(e)) { return; }
+            // The name can be written without them.
+            _frame.Say($"The sources can't be read: {e.Message}");
+        }
+        // The person may have gone to another place meanwhile, and isn't taken back.
+        if (!_view.IsEffectivelyVisible || _all.FirstOrDefault(SyncPull.Is) is not { } operation) { return; }
+        if (Of(operation) is { Stage: not Stage.Sending } work) { work.Draft.Use(Sourced(operation)); }
+        Open(call, form: true);
+    }
+
+    /// <summary>The operation with the host's sources to choose from, when it is a pull and there are several.</summary>
+    private Operation Sourced(Operation operation) => !SyncPull.Is(operation) || _sources.Count < 2 ? operation : operation with
+    {
+        Inputs = [.. operation.Inputs.Select(i => i.Key != "source" ? i : i with { Kind = InputKind.Choice, Choices = [.. _sources.Select(s => new Core.Choice(s, JsonEdit.Text(s).GetRawText()))] })],
+    };
+
+    private static string Way(Review review) =>
+        $"Pull from {(JsonEdit.TryRead(review.Call.Json, out var json, out _) && JsonEdit.Step(json, "source") is { ValueKind: System.Text.Json.JsonValueKind.String } source ? source.GetString() : "another environment")} into {review.Environment.Name}";
+
+    /// <summary>What a pull has done so far, and two ways to leave it. The second one shows after the first, beside it, so that a double click doesn't take both.</summary>
+    private static Notice Pulling(Work work, Steps steps)
+    {
+        var said = Ui.Text("", 14, Ui.Ink2, wrap: true);
+        var stop = Ui.Button("Stop", steps.Stop);
+        var leave = Ui.Button("Stop waiting", () => work.Waiting?.Cancel());
+        void Tell()
+        {
+            said.Text = (steps.Latest ?? "The first step is on its way.") + (steps.Stopping ? "\nIt stops when the step that is on its way has its answer." : "");
+            leave.IsVisible = steps.Stopping;
+        }
+        steps.Changed += Tell;
+        Tell();
+        return new($"Sending {work.Operation.Name} to {work.Review!.Environment.Name}", "It takes one step after the other. What a step has written stays.", Ui.Down(12, said, Ui.Across(8, stop, leave)));
+    }
+
+    /// <summary>
+    /// The next pull goes on where this one stopped. With <c>reset</c> still in the input it would start over, and one that needs a new review to publish would never end.
+    /// </summary>
+    private void GoOn(Work work)
+    {
+        var now = work.Draft.Json;
+        var next = SyncPull.Following(new(work.Operation.Name, now)).Json;
+        if (next == now) { return; }
+        work.Draft.Take(next);
+        _frame.Say("The input no longer has reset, so that the next pull goes on where this one stopped.");
     }
 
     /// <summary>Shows a run that goes on by itself. A job's run is a record among the jobs, and any other is read with <c>runs.get</c>.</summary>

@@ -29,6 +29,9 @@ namespace Aronia.DevTools
         /// <summary>The one place that chooses where content comes from.</summary>
         private static IEnvironments Environments(bool demo, bool bench) => demo || bench ? new Demo.DemoEnvironments(bench ? new Demo.NoPace() : null) : new Host.Environments();
 
+        /// <summary>And where the project on this machine comes from.</summary>
+        private static IProjects Projects(bool demo, bool bench) => demo || bench ? new Demo.DemoProjects(bench ? new Demo.NoPace() : null) : new Host.LocalProjects();
+
         private static string? After(string[] args, string name) => Array.IndexOf(args, name) is >= 0 and var i && i + 1 < args.Length ? args[i + 1] : null;
 
         /// <summary>The demonstration has settings of its own, and a measurement neither reads nor leaves any.</summary>
@@ -47,7 +50,7 @@ namespace Aronia.DevTools
                     settings.Environment = Demo.DemoEnvironments.Local.AbsoluteUri;
                     if (After(args, "--size")?.Split('x') is [var w, var h] && int.TryParse(w, out var wide) && int.TryParse(h, out var high)) { (settings.Width, settings.Height) = (wide, high); }
                 }
-                var window = new MainWindow(Environments(demo, bench), settings);
+                var window = new MainWindow(Environments(demo, bench), settings, Projects(demo, bench));
                 window.FollowTheme();
                 if (PlatformSettings is { } platform) { platform.ColorValuesChanged += (_, _) => window.FollowTheme(); }
                 if (bench) { Bench.Run(window); }
