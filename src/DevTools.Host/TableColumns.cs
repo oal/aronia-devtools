@@ -199,14 +199,20 @@ internal sealed class NumberData : FieldColumnData
 
 internal sealed class DateData : FieldColumnData
 {
+    public const string DateFormat = "yyyy-MM-dd";
+    public const string DateTimeFormat = "yyyy-MM-dd HH:mm";
+
     private readonly Chunks<long> _values;
     private readonly string _format;
 
     public DateData(RowFlags? detailed, bool withTime) : base(detailed)
     {
         _values = new Chunks<long>(0);
-        _format = withTime ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd";
+        _format = withTime ? DateTimeFormat : DateFormat;
     }
+
+    public static string Format(long ticks, bool withTime) =>
+        new DateTime(ticks, DateTimeKind.Utc).ToString(withTime ? DateTimeFormat : DateFormat, CultureInfo.InvariantCulture);
 
     public void Set(int row, long ticks) => _values.Set(row, ticks);
 
