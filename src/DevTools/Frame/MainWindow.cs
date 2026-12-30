@@ -72,6 +72,7 @@ public sealed class MainWindow : Window, IFrame
             new("Window", "Sign in with admin rights", null, SignInWithAdmin, () => _environment is not null && !_connecting),
             new("Window", "Try again", "F5, Ctrl+R", () => Open(_environment!), () => _environment is not null && _workspace is null && !_connecting),
             new("Window", "Run a command", "Ctrl+P", ShowPalette),
+            FindEntryCommand.Create(ShowFindEntry, () => _workspace is not null),
             new("Window", "Show or hide the sidebar", "Ctrl+B", () => { Settings.Sidebar = !Settings.Sidebar; Sidebar(); Settings.Touch(); }, () => _workspace is null || Place.Side is not null),
             new("Window", "Back to the place before", "Alt+Left", Back, () => _past.Count > 0 && !Place.CanGoBack),
             new("Window", "Light or dark theme", "F6", () => Choose(Ui.Dark ? ThemeChoice.Light : ThemeChoice.Dark)),
@@ -485,4 +486,9 @@ public sealed class MainWindow : Window, IFrame
     }
 
     public void ShowShortcuts() => Overlays.Show(Shortcuts.Card(Commands, () => Overlays.Close()));
+
+    private void ShowFindEntry()
+    {
+        if (_workspace is { } workspace) { FindEntry.Show(this, workspace); }
+    }
 }

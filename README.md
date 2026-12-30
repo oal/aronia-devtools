@@ -13,6 +13,10 @@ dotnet run -c Release --project src/DevTools -- --demo        # made-up content,
 Ctrl+O lists the environments. The app uses the CLI's sign-ins, and offers to sign in when there is none. A production host has
 a red frame around its name and the word "production" beside it.
 
+Ctrl+F opens "Find an entry" from anywhere in the window. Type an entry's id (with an optional `:locale` or `@version`), a path such as
+`/docs/routes` or `docs:/en/routes`, a full URL, or words from its text. The list shows each entry's title, type, locale, status, address and the
+matching text, a page at a time. The arrow keys move, Enter opens the entry, and Escape closes the search.
+
 One line decides what the grid shows. The first word is the type, and the rest filters and sorts:
 
 ```
