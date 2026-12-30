@@ -10,6 +10,9 @@ the one line that starts the app with the real environments. Change `Contracts.c
   native AOT: no reflection, JSON through `Utf8JsonReader`, `JsonDocument` or source generation.
 - **Never show part of the data as if it were all of it.** Say how much is loaded, and how many rows a query couldn't decide yet.
 - The code under `src/DevTools.Host/Cli` is copied from the Aronia CLI by `scripts/copy-cli.sh`. Don't edit it here.
-- Tests never talk to a real host. No token, real site name or real content goes into the repository, tests and pictures included.
+- Tests never talk to a real host.
+- **The repository will become public with its whole history.** No token, customer, real site, private project, real content or path from someone's machine goes
+  into a file, a picture, a commit message, a branch name, an issue or a pull request. Use `example.com` and made-up content. A later commit doesn't take it out again.
+- No GitHub Actions, until the maintainer asks for them. Run the tests locally.
 - UI is built in C#, without XAML. Warnings are errors.
 - The three layouts it was chosen from are on the branch `spike/gui`.
