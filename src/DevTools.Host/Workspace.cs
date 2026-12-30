@@ -45,7 +45,7 @@ public sealed class Workspace : IWorkspace
         _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
         Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
         _catalog = new OperationCatalog(session);
-        _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync);
+        _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync, (call, ct) => Contents.ReadAsync(this, call, ct));
     }
 
     /// <summary>A site's display name, or its id when the host gives no name.</summary>
