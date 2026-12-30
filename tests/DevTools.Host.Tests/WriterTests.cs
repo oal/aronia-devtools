@@ -305,6 +305,10 @@ public class WriterTests
         Assert.Single((await job.CheckAsync()).NotShown);
         using var plan = new Rig { Dry = () => DryRun(null, """{"warnings":[{"code":"notDryRun","message":"Too large"}]}""") };
         Assert.Single((await plan.CheckAsync()).NotShown);
+        using var secret = new Rig { Dry = () => DryRun(null, """{"token":{"id":"t1"},"secret":"arp_never"}""") };
+        var review = await secret.CheckAsync();
+        Assert.Contains("never works", Assert.Single(review.NotShown), StringComparison.Ordinal);
+        Assert.DoesNotContain("arp_never", new Outcome.Done(review.Preview).ToString(), StringComparison.Ordinal);
         using var other = new Rig();
         Assert.Empty((await other.CheckAsync()).NotShown);
     }

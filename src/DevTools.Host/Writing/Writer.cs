@@ -359,6 +359,10 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         {
             sentences.Add("The plan is too large for a dry run, so its steps weren't tried.");
         }
+        if (answer.ValueKind == JsonValueKind.Object && (JsonValues.String(answer, "secret") ?? JsonValues.String(answer, "token") ?? JsonValues.String(answer, "link")) is not null)
+        {
+            sentences.Add("The secret or link in this dry run never works. The real one is shown once, when the call is done.");
+        }
         return sentences;
     }
 
