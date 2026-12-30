@@ -27,6 +27,14 @@ public sealed record Command(string Group, string Title, string? Keys, Action? R
     }
 }
 
+/// <summary>The command that finds an entry from anywhere in the window.</summary>
+public static class FindEntryCommand
+{
+    public const string Keys = "Ctrl+F";
+
+    public static Command Create(Action show, Func<bool> can) => new("Window", "Find an entry", Keys, show, can);
+}
+
 /// <summary>All shortcuts, drawn from the commands.</summary>
 public static class Shortcuts
 {
