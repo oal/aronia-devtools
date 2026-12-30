@@ -108,7 +108,7 @@ public class ListingProtocolTests
             var path = request.RequestUri!.AbsolutePath;
             if (path == $"/api/authoring/v1/changesets/{PlaceSample.ChangesetId}")
             {
-                return Reply.Json($$"""{"id":"{{PlaceSample.ChangesetId}}","title":"CS","state":"open","entries":[],"review":{},"sites":[]}""");
+                return Reply.Json($$"""{"id":"{{PlaceSample.ChangesetId}}","title":"CS","state":"open","entries":[{"id":"{{PlaceSample.EntryId}}","type":"article","title":"T"}],"review":{},"sites":[]}""");
             }
             if (path == $"/api/authoring/v1/changesets/{PlaceSample.ChangesetId}/diff")
             {
@@ -121,7 +121,7 @@ public class ListingProtocolTests
         Assert.Equal("CS", detail.Title);
         Assert.Equal("open", detail.State?.Text);
         Assert.DoesNotContain(detail.Facts, f => f.Label == "State");
-        Assert.NotNull(PlaceSample.Section<RecordsSection>(detail, "entries"));
+        Assert.Single(PlaceSample.Section<RecordsSection>(detail, "entries").Records);
         var diff = PlaceSample.Section<ChangesSection>(detail, "diff");
         Assert.Empty(diff.Changes);
         Assert.NotNull(diff.Note);

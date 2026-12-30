@@ -23,7 +23,7 @@ internal static class RedirectListing
         new("movedAt", ColumnKind.Date),
     ];
 
-    private static readonly IReadOnlyList<RecordColumn> SiteColumns = [new("site", ColumnKind.Text), .. Columns];
+    private static readonly IReadOnlyList<RecordColumn> SiteColumns = [Columns[0], new("site", ColumnKind.Text), .. Columns.Skip(1)];
 
     /// <summary>
     /// The host answers for one site at a time, and refuses to choose when it serves several. Then the sites follow
@@ -99,8 +99,8 @@ internal static class RedirectListing
                 Value[] owner = site is null ? [] : [RecordReader.Text(workspace.SiteName(site))];
                 records.Add(new Record(null,
                 [
-                    .. owner,
                     RecordReader.Text(JsonValues.String(item, "from")),
+                    .. owner,
                     RecordReader.Text(toText, !hasTo ? Tone.Quiet : Tone.Plain, target),
                     RecordReader.Text(toUrl),
                     RecordReader.Number(status, status == 410 ? Tone.Quiet : Tone.Plain),

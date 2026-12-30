@@ -1051,7 +1051,7 @@ public class ListingTests
         do
         {
             var page = await workspace.ListAsync("redirects", next, CancellationToken.None);
-            Assert.Equal("site", page.Columns[0].Key);
+            Assert.Equal(["from", "site"], page.Columns.Take(2).Select(c => c.Key));
             Assert.All(page.Records, r => Assert.Equal(page.Columns.Count, r.Cells.Count));
             rows.AddRange(page.Records.Select((_, i) => PlaceSample.Cell(page, i, "site").Text + PlaceSample.Cell(page, i, "from").Text));
             next = page.Next;

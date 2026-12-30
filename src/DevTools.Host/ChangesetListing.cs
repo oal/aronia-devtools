@@ -95,7 +95,8 @@ internal static class ChangesetListing
             Name(root),
             RecordReader.Text(state, StateTone(state)),
             Facts(root, workspace),
-            [diff, EntriesSection(root, id)],
+            // A published changeset doesn't always say which entries it had. Its changes do.
+            EntriesSection(root, id) is RecordsSection { Records.Count: > 0 } entries ? [diff, entries] : [diff],
             JsonValues.Pretty(root));
     }
 

@@ -1,7 +1,7 @@
 # Aronia DevTools
 
-A desktop app for developers to look through the content of an Aronia host: every type and entry, with its fields, JSON, references and
-history. It only reads. It is written in C# with Avalonia, without XAML, and compiles to a native program.
+A desktop app for developers to look through an Aronia host: every type and entry, with its fields, JSON, references and history, and the
+host's changesets, schema, jobs, event handlers, webhooks and redirects. It only reads. It is written in C# with Avalonia, without XAML, and compiles to a native program.
 
 ```sh
 dotnet run -c Release --project src/DevTools                  # the environments the Aronia CLI knows
@@ -37,6 +37,21 @@ Space opens the selected entry below the grid or beside it. Following a referenc
 
 F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd takes the place of Ctrl.
 
+## The other places
+
+The top bar leads to them, and all work alike. The line over the list finds words in what is read so far, and "Read more" reads on. Space opens a record:
+
+| Place | A record shows |
+|---|---|
+| Changesets | each field before and after, conflicts, reviews. A published changeset is compared through its entries' versions |
+| Schema | a type's fields. "About the list" shows what the next deploy changes, and what would lose data |
+| Jobs | the schedule, the latest runs and their errors |
+| Handlers | what the handler waits on, the latest error and its failures |
+| Webhooks | the address, the filters and the deliveries |
+
+A redirect opens the entry it leads to. An entry opened from a changeset is shown as it is outside the changeset. Jobs, handlers and webhooks need a sign-in
+with admin rights: `aronia login --admin`.
+
 ## What is read, and when
 
 A host that supports `select` on `entries.find` gives a page's fields with its list. Older hosts give the fields of one entry for each request, and allow a
@@ -64,7 +79,7 @@ configuration folder. The demo has a `demo.json` of its own. A missing or broken
 
 - `src/DevTools.Core` has the contract between the app and a host, the queries and the facets.
 - `src/DevTools.Host` signs in and reads from a host.
-- `src/DevTools` is the app. `Frame` has the window, the environments, the commands and the overlays. `Content` is a place in it, and `Demo` the made-up content.
+- `src/DevTools` is the app. `Frame` has the window, the environments, the commands and the overlays. `Content` and `Records` are the places in it, and `Demo` the made-up content.
 - `tests/DevTools.Ui.Tests` drives the real window without a screen, and takes pictures of it.
 
 A new place implements `IPlace` and gives its commands. The shortcuts overlay and the command palette are drawn from those.

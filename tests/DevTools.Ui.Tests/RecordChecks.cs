@@ -453,7 +453,7 @@ public class RecordChecks
         await bed.Record();
         bed.Sheet.ScrollTo(1e9);
         await bed.Settle();
-        Assert.Contains("4 more columns in an opened row", Read(bed));
+        Assert.Contains("3 more columns in an opened row", Read(bed));
         var rows = bed.Sheet.Shown.OfType<RecordRows>().Single();
         rows.Focus();
         await bed.Press(PhysicalKey.Space);

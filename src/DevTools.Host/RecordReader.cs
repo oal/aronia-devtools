@@ -201,15 +201,6 @@ internal static class RecordReader
         }
     }
 
-    public static string? Link(string? title, string? url)
-    {
-        if (!string.IsNullOrEmpty(title) && !string.IsNullOrEmpty(url) && !title.Equals(url, StringComparison.Ordinal))
-        {
-            return $"{title} ({url})";
-        }
-        return title is { Length: > 0 } ? title : url is { Length: > 0 } ? url : null;
-    }
-
     /// <summary>Runs a section's request: a refusal or other failure becomes the section's note; a lost sign-in or cancellation is thrown.</summary>
     public static async Task<Section> SectionAsync(Func<Task<Section>> read, Func<string, Section> failed)
     {
