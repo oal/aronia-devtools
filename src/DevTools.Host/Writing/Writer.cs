@@ -31,6 +31,10 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         internal Task<Outcome>? Run;
         internal DateTimeOffset? FirstSent;
 
+        /// <summary>When it was made and first sent by <see cref="HostSession.Elapsed"/>, so that a clock set back doesn't make either younger.</summary>
+        internal required TimeSpan Made;
+        internal TimeSpan FirstElapsed;
+
         /// <summary>Whether any sending so far may have been carried out without its result being known.</summary>
         internal bool MayHaveRun;
     }
@@ -99,6 +103,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
             Maker = this,
             Request = request,
             ConfirmToken = string.IsNullOrEmpty(token) ? null : token,
+            Made = session.Elapsed,
             Environment = environment,
             EnvironmentKind = environmentKind,
             Operation = operation,
@@ -141,16 +146,19 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
     private async Task<Outcome> DeliverAsync(Checked review, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!review.MayHaveRun && session.Now >= review.Until)
+        if (!review.MayHaveRun && TooOld(review))
         {
             return new Outcome.Stale("The review is too old. Nothing was sent.");
         }
-        if (review.MayHaveRun && session.Now >= review.FirstSent + KeyLifetime)
+        if (review.MayHaveRun && (session.Now >= review.FirstSent + KeyLifetime || session.Elapsed - review.FirstElapsed >= KeyLifetime))
         {
             return new Outcome.Unknown("It may have been carried out. It wasn't sent again, because the host no longer remembers the first sending and could do it twice.",
                 "Look at what it changes before you check it again.");
         }
-        review.FirstSent ??= session.Now;
+        if (review.FirstSent is null)
+        {
+            (review.FirstSent, review.FirstElapsed) = (session.Now, session.Elapsed);
+        }
 
         var (operation, request) = (review.Operation, review.Request);
         var answer = await SendAsync(WriteCall.Agreed(request, review.Key, review.ConfirmToken), review, ct).ConfigureAwait(false);
@@ -177,13 +185,16 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         {
             return new Outcome.Stale(problem.Message);
         }
-        if (!review.MayHaveRun && (said.Status is 401 or 429 or 503) && session.Now >= review.Until)
+        if (!review.MayHaveRun && (said.Status is 401 or 429 or 503) && TooOld(review))
         {
             return new Outcome.Stale($"The review became too old before the host took the call. {problem.Message}");
         }
         // Rights are checked before the key is looked up, so such a refusal says nothing of an earlier sending. A conflict or an invalid value does.
         return review.MayHaveRun && said.Status is not (409 or 422) ? Unknown(review, problem.Message, problem.Hint) : new Outcome.Refused(problem);
     }
+
+    /// <summary>Whether a review no longer holds. The host's time for its token counts too, but never makes a review hold longer than the rule says.</summary>
+    private bool TooOld(Checked review) => session.Now >= review.Until || session.Elapsed - review.Made >= ReviewLifetime;
 
     private static Outcome.Unknown Unknown(Checked review, string why, string? hint = null)
     {
@@ -227,7 +238,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
                 {
                     return answer;
                 }
-                if (review is { MayHaveRun: false } && session.Now >= review.Until)
+                if (review is { MayHaveRun: false } && TooOld(review))
                 {
                     // Too old to send again. What the host refused wasn't carried out.
                     return answer;

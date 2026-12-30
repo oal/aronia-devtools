@@ -132,6 +132,7 @@ public sealed class HostSession : IDisposable
     private readonly Func<string, CancellationToken, Task<string?>>? _refreshToken;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Func<DateTimeOffset> _now;
+    private readonly Func<TimeSpan> _elapsed;
     private readonly TimeSpan _timeout;
     private readonly TimeSpan _writeTimeout;
     private string? _token;
@@ -149,15 +150,17 @@ public sealed class HostSession : IDisposable
     /// <param name="timeout">How long a read may wait for the host to begin its answer.</param>
     /// <param name="now">The UTC clock, for rate-limit windows and the age of a review; tests replace it.</param>
     /// <param name="writeTimeout">How long a dry run or a write may take. Longer than a read, since a plan or a large publish takes minutes.</param>
+    /// <param name="elapsed">A clock that nobody can set, for ages; tests replace it.</param>
     public HostSession(Uri baseUrl, string? token, bool agent = false, HttpMessageHandler? handler = null,
         Func<string, CancellationToken, Task<string?>>? refreshToken = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? timeout = null,
-        Func<DateTimeOffset>? now = null, TimeSpan? writeTimeout = null)
+        Func<DateTimeOffset>? now = null, TimeSpan? writeTimeout = null, Func<TimeSpan>? elapsed = null)
     {
         _baseUrl = baseUrl.AbsoluteUri.EndsWith('/') ? baseUrl : new Uri(baseUrl.AbsoluteUri + "/");
         _token = token;
         _refreshToken = refreshToken;
         _delay = delay ?? Task.Delay;
         _now = now ?? (() => DateTimeOffset.UtcNow);
+        _elapsed = elapsed ?? (() => TimeSpan.FromMilliseconds(Environment.TickCount64));
         _timeout = timeout ?? TimeSpan.FromSeconds(30);
         _writeTimeout = writeTimeout ?? TimeSpan.FromMinutes(5);
         // Each request has a timer of its own (ExchangeAsync).
@@ -185,6 +188,9 @@ public sealed class HostSession : IDisposable
     public Uri BaseUrl => _baseUrl;
 
     internal DateTimeOffset Now => _now();
+
+    /// <summary>Time that passes whatever is done to the machine's clock. It may stand still while the machine sleeps, so an age goes by the longer of the two.</summary>
+    internal TimeSpan Elapsed => _elapsed();
 
     /// <summary>When background reading goes on, while it waits so as not to spend the person's request share.</summary>
     public DateTimeOffset? BackgroundWaitingUntil
