@@ -63,7 +63,8 @@ public sealed class LogBuffer : ILog
     private int _secretState;
     private bool _afterCr;
     private bool _sayPhase;
-    private LogTone _lastTone = LogTone.Plain;
+    // By source, since the lines of two processes come between each other.
+    private readonly LogTone[] _lastTone = new LogTone[3];
     private readonly Decoder _utf8 = new UTF8Encoding(false, false).GetDecoder();
 
     // What readers see of the unfinished last line, under _gate.
@@ -457,8 +458,8 @@ public sealed class LogBuffer : ILog
         }
         if (cp == 0x1B)
         {
+            // What is known of a token goes on after a colour, since the line is shown without it.
             _escapeState = 1;
-            _secretState = SecretNone;
             return;
         }
         if (cp <= 0x7F)
@@ -727,7 +728,7 @@ public sealed class LogBuffer : ILog
     {
         var source = SourcePrefix(_line.AsSpan(0, _lineLength), out var prefixLength);
         var body = _line.AsSpan(prefixLength, _lineLength - prefixLength);
-        var tone = ToneOf(body, _lastTone);
+        var tone = ToneOf(body, _lastTone[source]);
         var flags = Flags(source, tone, _cut);
         var bodyLength = body.Length;
         if (source == SourceNone && !_sayPhase && Own is not null)
@@ -758,7 +759,7 @@ public sealed class LogBuffer : ILog
             _partialPresent = false;
             _partialLength = 0;
         }
-        _lastTone = tone;
+        _lastTone[source] = tone;
         ResetLine();
         changed = true;
     }
@@ -786,7 +787,7 @@ public sealed class LogBuffer : ILog
         }
         var source = SourcePrefix(_line.AsSpan(0, _lineLength), out var prefixLength);
         var body = _line.AsSpan(prefixLength, _lineLength - prefixLength);
-        var tone = ToneOf(body, _lastTone);
+        var tone = ToneOf(body, _lastTone[source]);
         var flags = Flags(source, tone, _cut);
         lock (_gate)
         {

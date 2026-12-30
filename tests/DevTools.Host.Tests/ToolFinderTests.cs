@@ -241,6 +241,24 @@ public class ToolFinderTests
     }
 
     [Fact]
+    public void AFolderInTheProjectOnThePathIsSkippedAlsoThroughALink()
+    {
+        using var temp = new TempDirectory();
+        var (project, web, tools, work) = Folders(temp);
+        var bin = Path.GetDirectoryName(File(project, "node_modules/.bin/aronia"))!;
+        var link = Path.Combine(work, "link");
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(link, bin);
+        }
+        var real = File(tools, "aronia");
+
+        var (found, _) = ToolFinder.Find(project, web, Env(string.Join(Path.PathSeparator, bin, link, tools)), windows: false, workingDirectory: work);
+
+        Assert.Equal(real, found!.Program);
+    }
+
+    [Fact]
     public void AFileNamedAroniaInTheProjectIsNotChosenOnThePath()
     {
         using var temp = new TempDirectory();

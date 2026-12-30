@@ -171,12 +171,6 @@ internal static class ToolFinder
         var separator = windows ? ';' : Path.PathSeparator;
         var fileName = windows ? name + ".exe" : name;
         var comparison = windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var skipped = new List<string> { project };
-        if (web is not null)
-        {
-            skipped.Add(web);
-        }
-        skipped.Add(here);
         foreach (var part in path.Split(separator, StringSplitOptions.None))
         {
             var entry = part.Length >= 2 && part[0] == '"' && part[^1] == '"' ? part[1..^1] : part;
@@ -193,17 +187,27 @@ internal static class ToolFinder
             {
                 continue;
             }
-            if (skipped.Any(s => string.Equals(s, directory, comparison)))
+            // The working directory only itself: it may be the home folder, which has ~/.dotnet in it.
+            if (string.Equals(here, directory, comparison))
             {
                 continue;
             }
             var candidate = Path.Combine(directory, fileName);
-            if (File.Exists(candidate))
+            if (File.Exists(candidate) && !Inside(candidate, project, comparison) && !(web is not null && Inside(candidate, web, comparison)))
             {
                 return candidate;
             }
         }
         return null;
+    }
+
+    /// <summary>Whether a file is anywhere in a folder, as written or with the links followed.</summary>
+    private static bool Inside(string file, string folder, StringComparison comparison)
+    {
+        return Under(file, folder) || Under(ProjectReader.RealPath(file), ProjectReader.RealPath(folder));
+
+        bool Under(string path, string parent) =>
+            path.StartsWith(Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar, comparison);
     }
 
     private static string Normalize(string path)

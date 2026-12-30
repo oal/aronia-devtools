@@ -205,7 +205,7 @@ public class LogBufferTests
             warn: a warning
               detail three
             [host] crit: host critical
-              host detail
+            [host]   host detail
             """u8);
         log.Write("\n"u8);
 
@@ -289,6 +289,28 @@ public class LogBufferTests
 
         Assert.Equal(expected, Snapshot(log)[0].Text);
         AssertSameAtEveryCut(input + "\n");
+    }
+
+    [Theory]
+    [InlineData("aru_abc\u001b[31mdef tail", "aru_(hidden) tail")]
+    [InlineData("aru_\u001b[0mabc tail", "aru_(hidden) tail")]
+    [InlineData("ar\u001b[1mu_abc tail", "aru_(hidden) tail")]
+    public void AColourInsideASecretHidesItStill(string input, string expected)
+    {
+        var log = new LogBuffer();
+        log.Write(Bytes(input + "\n"));
+
+        Assert.Equal(expected, Snapshot(log)[0].Text);
+        AssertSameAtEveryCut(input + "\n");
+    }
+
+    [Fact]
+    public void AnIndentedLineHasTheToneOfItsOwnProcess()
+    {
+        var log = new LogBuffer();
+        log.Write("[host] fail: broken\n[web] ready\n[host]       at Example.Run()\n[web]   more\n"u8);
+
+        Assert.Equal([LogTone.Error, LogTone.Plain, LogTone.Error, LogTone.Plain], Snapshot(log).Select(l => l.Tone));
     }
 
     [Fact]
