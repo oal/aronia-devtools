@@ -93,7 +93,7 @@ with the same key, never a new one.
 
 | Host | Before a real call |
 |---|---|
-| Development or test, on this machine | The review. Enter agrees, except when it deletes. |
+| Development or test, on this machine | The review. Enter agrees, except when it deletes or pulls. |
 | Development, test or staging elsewhere | The review and a click. No key agrees. |
 | Production, or a kind the tool doesn't know | The review, and the environment's name typed. |
 
