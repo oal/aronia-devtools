@@ -456,6 +456,15 @@ public class WriterTests
         Assert.Equal(has ? Guid.Parse(Changeset) : null, Assert.IsType<Outcome.Done>(await rig.RunAsync(review)).Run);
     }
 
+    [Fact]
+    public async Task ARunOfAJobIsNamedThoughTheHostAnswers200()
+    {
+        using var rig = new Rig(name: "jobs.run");
+        var review = await rig.CheckAsync();
+        rig.Answers(() => Reply.Json("{\"id\":\"" + Changeset + "\",\"job\":\"oauth.registrations\",\"state\":\"queued\"}", 200));
+        Assert.Equal(Guid.Parse(Changeset), Assert.IsType<Outcome.Done>(await rig.RunAsync(review)).Run);
+    }
+
     // ---- Sending again
 
     [Fact(Timeout = 20000)]

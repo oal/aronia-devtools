@@ -179,7 +179,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
             return json is null
                 ? Unknown(review, HostSession.NotJson(request.Url).Message)
                 : new Outcome.Done(Answers.Read(operation.Name, json.RootElement), answer.Says("Aronia-Repeated") || answer.Says("Aronia-Idempotent-Replay"),
-                    RunOf(answer, json.RootElement));
+                    RunOf(operation, answer, json.RootElement));
         }
         var problem = HostSession.Problem(answer, request.Method, request.Url, operation.NeedsAdmin);
         if (MayHaveRun(operation, answer, request.Url))
@@ -373,15 +373,21 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         return sentences;
     }
 
-    /// <summary>The run that goes on by itself after a 202: <c>run.id</c> in the answer, or the last part of its address.</summary>
-    private static Guid? RunOf(HostAnswer answer, JsonElement json)
+    /// <summary>The run that goes on by itself after a 202: <c>run.id</c> in the answer, or the last part of its address. <c>jobs.run</c> answers 200 with
+    /// the job run it queued.</summary>
+    private static Guid? RunOf(Operation operation, HostAnswer answer, JsonElement json)
     {
-        if (answer.Status != 202)
+        var job = string.Equals(operation.Name, "jobs.run", StringComparison.Ordinal);
+        if (answer.Status != 202 && !job)
         {
             return null;
         }
         try
         {
+            if (job)
+            {
+                return JsonValues.GuidOf(json, "id");
+            }
             if (json.ValueKind == JsonValueKind.Object && json.TryGetProperty("run", out var run)
                 && (JsonValues.GuidOf(run, "id") ?? JsonValues.GuidOf(json, "run")) is { } id)
             {

@@ -39,7 +39,7 @@ allow 1,200 a minute, so 5,000 entries take minutes. The rows on screen are read
 2. **The other places, reading only.** Changesets with their diffs, schema status and plans, jobs and their runs, event handlers, webhooks and deliveries, redirects. *Built.*
    CLI: `cs ls`, `cs show`, `cs diff`, `schema status`, `schema plan`, `jobs`, `handlers`, `webhooks`, `redirects`.
 3. **Any operation, from a form.** The one way to write, the review, the form, and buttons that open it filled in. Also open an entry by its address or by words
-   in its text, which the form's entry picker needs. Approving needs a passkey, so it opens the host's page.
+   in its text, which the form's entry picker needs. Approving needs a passkey, so it opens the host's page. *Built.*
    CLI: `ops`, `op`, `search`, `publish`, `unpublish`, `move`, `duplicate`, `delete`, `restore`, `restore-version`, `discard`, the rest of `cs`, `jobs run`,
    `schema apply`, and `users`, `roles`, `token`, `clients` and `connections` without places of their own.
 4. **The project on this machine.** Open its folder, start and stop it with its log, check its setup, seed or reset it, pull content from another environment,

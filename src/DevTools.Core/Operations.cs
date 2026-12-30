@@ -142,7 +142,8 @@ public abstract record Outcome
 
     /// <summary>
     /// It was carried out. <see cref="Repeated"/> is true when the host answered an earlier sending of the same call, which leaves out a secret that is
-    /// shown once. <see cref="Run"/> is set when the host only accepted it and goes on by itself: <c>runs.get</c> tells how it goes.
+    /// shown once. <see cref="Run"/> is set when the host only accepted it and goes on by itself: <c>runs.get</c> tells how it goes, or <c>jobs.getRun</c>
+    /// after <c>jobs.run</c>.
     /// </summary>
     public sealed record Done(RecordDetail Answer, bool Repeated = false, Guid? Run = null) : Outcome;
 

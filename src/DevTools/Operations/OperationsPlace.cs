@@ -418,7 +418,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         void CheckAgain() { Edit(work, false); _ = CheckAsync(work); }
         Turn(work, Stage.Outcome, outcome switch
         {
-            Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, workspace.Listings.Any(l => l.Key == "jobs") ? run => _frame.Follow(new RecordTarget("jobs", "run:" + run), review.Operation.Name) : null, secret => Copy(secret, "the secret")),
+            Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, Follower(workspace, review.Operation), secret => Copy(secret, "the secret")),
             Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, Back, _frame.SignInWithAdmin),
             Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, Back, CheckAgain),
             Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, () => _ = RunAsync(work, work.Typed)),
@@ -427,6 +427,11 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         if (_work != work || !_view.IsEffectivelyVisible) { _frame.Say($"{review.Operation.Name}: {(work.Page as OutcomeView)?.Heading}"); }
         _frame.Update();
     }
+
+    /// <summary>Shows a run that goes on by itself. A job's run is a record among the jobs, and any other is read with <c>runs.get</c>.</summary>
+    private Action<Guid>? Follower(IWorkspace workspace, Operation operation) =>
+        operation.Name == "jobs.run" ? workspace.Listings.Any(l => l.Key == "jobs") ? run => _frame.Follow(new RecordTarget("jobs", "run:" + run), operation.Name) : null
+        : _all.Any(o => o is { Name: "runs.get", Blocked: null }) ? run => _frame.Run(new("runs.get", $"{{\"run\":\"{run}\"}}")) : null;
 
     private void OnEscape(object? sender, KeyEventArgs e)
     {

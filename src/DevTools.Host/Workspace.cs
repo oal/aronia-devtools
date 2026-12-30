@@ -134,6 +134,10 @@ public sealed class Workspace : IWorkspace
         var name = JsonValues.String(actor, "name") ?? JsonValues.String(actor, "id") ?? "";
         var client = JsonValues.String(actor, "client");
         var label = client is { Length: > 0 } ? $"{name} ({client})" : name;
+        if (RecordReader.Bool(actor, "agent") == true)
+        {
+            label += ", an agent";
+        }
         return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"));
     }
 
