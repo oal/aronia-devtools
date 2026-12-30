@@ -164,7 +164,8 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
 
     /// <summary>
     /// The steps of a pull, one after the other, each delivered as any other call. A step without an answer stays with the review, so running it again asks for
-    /// that one first.
+    /// that one first. A step whose answer came long after it was sent, because it was asked for later or the machine slept, is the last one: what follows would
+    /// be written and published on an agreement that nobody remembers.
     /// </summary>
     private async Task<Outcome> PullAsync(Checked review, Pull pull, IProgress<string>? progress, CancellationToken ct)
     {
@@ -198,7 +199,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
             {
                 // The step is done whether anyone could be told or not.
             }
-            if (end is not null || ct.IsCancellationRequested)
+            if (end is not null || ct.IsCancellationRequested || session.Now >= step.FirstSent + ReviewLifetime || session.Elapsed - step.FirstElapsed >= ReviewLifetime)
             {
                 return end ?? pull.Stopped();
             }
@@ -206,15 +207,16 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
     }
 
     /// <summary>
-    /// A later step of the pull that a person agreed to. The review's age and its confirm token count for the first one only, so this one never becomes too old.
+    /// A later step of the pull that a person agreed to. The review's age and its confirm token count for the first one only. This one has an age of its own, so
+    /// that a step without an answer is only asked about when it is old, as any other call.
     /// </summary>
-    private static Checked StepAfter(Checked review) => new()
+    private Checked StepAfter(Checked review) => new()
     {
         Maker = review.Maker,
         Request = review.Following!,
         ConfirmToken = null,
-        Made = TimeSpan.MaxValue,
-        Until = DateTimeOffset.MaxValue,
+        Made = session.Elapsed,
+        Until = session.Now + ReviewLifetime,
         Environment = review.Environment,
         EnvironmentKind = review.EnvironmentKind,
         Operation = review.Operation,
@@ -439,7 +441,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         var sentences = new List<string>();
         if (SyncPull.Is(operation))
         {
-            sentences.Add(Pull.NotShown);
+            sentences.Add(JsonValues.String(answer, "step") == "published" ? Pull.PublishesAtOnce : Pull.NotShown);
         }
         if (operation.Name == "jobs.run")
         {

@@ -22,6 +22,8 @@ public class PullTests
         public readonly Said Said = new();
         /// <summary>Answers a sending by its number from 1.</summary>
         public Func<int, CancellationToken, Task<HttpResponseMessage>> Real = (_, _) => Task.FromResult(Published());
+        /// <summary>What the dry run answers.</summary>
+        public string Dry = Page(1);
         public readonly HostSession Session;
         public readonly Writer Writer;
         private readonly string _name;
@@ -35,8 +37,8 @@ public class PullTests
                 var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
                 if (Header("Aronia-Dry-Run") is not null)
                 {
-                    return token is null ? Reply.Json(Page(1), 200, ("Aronia-Dry-Run", "true"))
-                        : Reply.Json(Page(1), 200, ("Aronia-Dry-Run", "true"), ("Aronia-Confirm-Token", token), ("Aronia-Confirm-Token-Expires", Start.AddMinutes(5).ToString("O")));
+                    return token is null ? Reply.Json(Dry, 200, ("Aronia-Dry-Run", "true"))
+                        : Reply.Json(Dry, 200, ("Aronia-Dry-Run", "true"), ("Aronia-Confirm-Token", token), ("Aronia-Confirm-Token-Expires", Start.AddMinutes(5).ToString("O")));
                 }
                 int number;
                 lock (_reals)
@@ -87,7 +89,7 @@ public class PullTests
         using var rig = new Rig(token: Token);
         rig.Answers(Pulled(1), Pulled(2, 2), Pulled(3), Published);
         var review = await rig.CheckAsync("""{"source":"staging","theirs":false,"n":1.50,"reset":true}""");
-        Assert.Contains("Only the first page was tried. The pull goes on to the end and then publishes what it wrote, or asks for approval where that is needed.", review.NotShown);
+        Assert.Contains("Only the first page was tried. The pull goes on to the end and then publishes what it wrote, together with what an earlier pull left in the same changeset, or asks for approval where that is needed.", review.NotShown);
         var done = Assert.IsType<Outcome.Done>(await rig.RunAsync(review));
 
         Assert.Equal(4, rig.Reals.Count);
@@ -166,6 +168,24 @@ public class PullTests
         Assert.True(Json(done).GetProperty("more").GetBoolean());
     }
 
+    [Fact(Timeout = 20000)]
+    public async Task AnAbandonedPullIsNotToldAsDone()
+    {
+        using var rig = new Rig();
+        rig.Answers(Pulled(1), () => Reply.Json(Last("abandoned")));
+        var state = Assert.IsType<Outcome.Done>(await rig.RunAsync(await rig.CheckAsync())).Answer.State;
+        Assert.Contains("nothing of it was published", state?.Text, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AReviewThatStartsWithThePublishSaysSo()
+    {
+        // An earlier pull read everything and was stopped before the end. This one reads no page: it publishes what that one left.
+        using var rig = new Rig { Dry = Last("published") };
+        var said = Assert.Single((await rig.CheckAsync()).NotShown);
+        Assert.StartsWith("This publishes the changeset that an earlier pull left here", said, StringComparison.Ordinal);
+    }
+
     // ---- Refused, at the first, a middle and the last step
 
     [Theory(Timeout = 20000)]
@@ -214,14 +234,74 @@ public class PullTests
         Assert.Equal(at + 1, rig.Reals.Count);
         var key = rig.Reals[^1].Key;
         lost = false;
-        // The review's age counts before the first step only, and an answer may be asked for long after.
-        rig.Clock.Advance(TimeSpan.FromHours(2));
+        rig.Clock.Advance(TimeSpan.FromMinutes(5));
         var done = Assert.IsType<Outcome.Done>(await rig.RunAsync(review));
         Assert.Equal((key, rig.Reals[at - 1].Body), (rig.Reals[at + 1].Key, rig.Reals[at + 1].Body));
         Assert.Equal(at + 1 + 5 - at + 1, rig.Reals.Count);
         Assert.Equal(5, rig.Reals.Select(r => r.Key).Distinct().Count());
         Assert.Equal(8, Json(done).GetProperty("written").GetInt32());
         Assert.All(rig.Reals.Where(r => r.Key != rig.Reals[0].Key), r => Assert.Equal(("""{"source":"staging"}""", null), (r.Body, r.Token)));
+    }
+
+    [Theory(Timeout = 20000)]
+    [InlineData(1, true)]
+    [InlineData(3, true)]
+    [InlineData(1, false)]
+    [InlineData(3, false)]
+    public async Task AStepAskedForHoursLaterIsOnlyAskedAboutAndNothingFollowsIt(int at, bool arrived)
+    {
+        // The host does as Aronia does: the key first, then the token, then the work.
+        using var rig = new Rig();
+        var worked = new HashSet<string>();
+        var lost = true;
+        rig.Real = (_, _) =>
+        {
+            var sent = rig.Reals[^1];
+            var again = worked.Contains(sent.Key!);
+            if (lost && worked.Count == at - 1 && !arrived) { return Task.FromResult(Broken()); }
+            if (!again && sent.Token is not null) { return Task.FromResult(Problem(400, "usage", "badConfirmToken")); }
+            worked.Add(sent.Key!);
+            return Task.FromResult(lost && worked.Count == at ? Broken() : Reply.Json(Page(worked.Count), 200, ("Aronia-Idempotent-Replay", again ? "true" : "false")));
+        };
+        var review = await rig.CheckAsync();
+        Assert.IsType<Outcome.Unknown>(await rig.RunAsync(review));
+        var (sent, done) = (rig.Reals.Count, worked.Count);
+        lost = false;
+        rig.Clock.Advance(TimeSpan.FromHours(2));
+        var outcome = await rig.RunAsync(review);
+        Assert.Equal(done, worked.Count);
+        Assert.Equal(sent + 1, rig.Reals.Count);
+        Assert.Equal(rig.Reals[sent - 1].Key, rig.Reals[sent].Key);
+        if (arrived)
+        {
+            var stopped = Assert.IsType<Outcome.Done>(outcome);
+            Assert.Equal("Stopped before the end. Pull again to go on.", stopped.Answer.State?.Text);
+            Assert.Equal(2 * at, Json(stopped).GetProperty("written").GetInt32());
+        }
+        else
+        {
+            Assert.IsType<Outcome.Unknown>(outcome);
+        }
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AStepThatTheMachineSleptThroughIsTheLast()
+    {
+        using var rig = new Rig();
+        rig.Real = (number, _) => { if (number == 2) { rig.Clock.Advance(TimeSpan.FromHours(8)); } return Task.FromResult(number == 4 ? Published() : Pulled(number)()); };
+        Assert.NotNull(Assert.IsType<Outcome.Done>(await rig.RunAsync(await rig.CheckAsync())).Answer.State);
+        Assert.Equal(2, rig.Reals.Count);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task APullAgreedToAtTheLastMomentGoesOn()
+    {
+        using var rig = new Rig();
+        rig.Real = (number, _) => { rig.Clock.Advance(TimeSpan.FromMinutes(2)); return Task.FromResult(number == 3 ? Published() : Pulled(number)()); };
+        var review = await rig.CheckAsync();
+        rig.Clock.Advance(TimeSpan.FromMinutes(9));
+        Assert.Null(Assert.IsType<Outcome.Done>(await rig.RunAsync(review)).Answer.State);
+        Assert.Equal(3, rig.Reals.Count);
     }
 
     [Fact(Timeout = 20000)]

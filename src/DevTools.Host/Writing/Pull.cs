@@ -14,7 +14,8 @@ namespace Aronia.DevTools.Host;
 /// </summary>
 public sealed class Pull(Uri baseUrl)
 {
-    public const string NotShown = "Only the first page was tried. The pull goes on to the end and then publishes what it wrote, or asks for approval where that is needed.";
+    public const string NotShown = "Only the first page was tried. The pull goes on to the end and then publishes what it wrote, together with what an earlier pull left in the same changeset, or asks for approval where that is needed.";
+    public const string PublishesAtOnce = "This publishes the changeset that an earlier pull left here. What is in it isn't shown: look at the changeset first.";
     private const int MostSteps = 10_000, MostConflicts = 1_000;
 
     /// <summary>The conflicts that are kept, as the host wrote them.</summary>
@@ -47,7 +48,12 @@ public sealed class Pull(Uri baseUrl)
         }
         if (!JsonValues.Bool(answer, "more") || Text(answer, "step") is "awaitingApproval" or "upToDate" or "abandoned")
         {
-            return Done(Text(answer, "step") == "awaitingApproval" ? "The content is in a changeset here, and isn't published before someone approves it." : null);
+            return Done(Text(answer, "step") switch
+            {
+                "awaitingApproval" => "The content is in a changeset here, and isn't published before someone approves it.",
+                "abandoned" => "The changeset of the pull was abandoned here, so nothing of it was published. Its changes only come again when they change at the source, or with reset.",
+                _ => null,
+            });
         }
         return same ? Failed("The host gave the same answer twice in a row, so the pull doesn't get any further.")
             : _steps >= MostSteps ? Failed("The host still has more, and that is as far as one pull goes.")
