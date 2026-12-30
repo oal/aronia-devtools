@@ -39,9 +39,10 @@ F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd take
 
 ## What is read, and when
 
-A host gives the fields of one entry for each request, and allows a person so many requests a minute. A large type therefore takes minutes to read. The
-entries on the screen come first. The line over the grid says how many are read, how many a filter can't decide yet, when reading goes on after a pause, how
-many entries couldn't be read, and whether the list was cut. A grey bar in a cell means that it isn't read yet, and `null` that it has no value.
+A host that supports `select` on `entries.find` gives a page's fields with its list. Older hosts give the fields of one entry for each request, and allow a
+person so many requests a minute, so a large type takes minutes to read. The entries on the screen come first. The line over the grid says how many are read,
+how many a filter can't decide yet, when reading goes on after a pause, how many entries couldn't be read, and whether the list was cut. A grey bar in a cell
+means that it isn't read yet, and `null` that it has no value.
 
 The app doesn't ask the host for news by itself. F5 reads what has changed.
 

@@ -12,13 +12,23 @@ namespace Aronia.DevTools.Host;
 /// <summary>A request a person waits for, or background reading that gives way to it.</summary>
 public enum RequestPriority { Person, Background }
 
+/// <summary>One error in a host's problem answer: where it points and what it says.</summary>
+internal sealed record HostProblemError(string Pointer, string Message);
+
 /// <summary>
 /// Marks an error answer that came from the host over HTTP, as opposed to an unreachable host.
 /// The detail reader retries an HTTP error once at the end instead of stopping the table.
 /// </summary>
-internal sealed class HostStatusException(int status) : Exception($"HTTP {status}")
+internal sealed class HostStatusException(
+    int status,
+    string? code = null,
+    string? reason = null,
+    IReadOnlyList<HostProblemError>? errors = null) : Exception($"HTTP {status}")
 {
     public int Status { get; } = status;
+    public string? Code { get; } = code;
+    public string? Reason { get; } = reason;
+    public IReadOnlyList<HostProblemError> Errors { get; } = errors ?? [];
 }
 
 /// <summary>
@@ -419,7 +429,8 @@ public sealed class HostSession : IDisposable
     /// <summary>Turns an error answer (RFC 9457 problem details) into an DevToolsException.</summary>
     private DevToolsException Problem(int status, string? body, Uri url)
     {
-        string? detail = null, title = null, hint = null;
+        string? detail = null, title = null, hint = null, code = null, reason = null;
+        var errors = new List<HostProblemError>();
         if (!string.IsNullOrWhiteSpace(body))
         {
             try
@@ -431,6 +442,19 @@ public sealed class HostSession : IDisposable
                     detail = JsonValues.String(root, "detail");
                     title = JsonValues.String(root, "title");
                     hint = JsonValues.String(root, "hint");
+                    code = JsonValues.String(root, "code");
+                    reason = JsonValues.String(root, "reason");
+                    if (root.TryGetProperty("errors", out var errorArray) && errorArray.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var error in errorArray.EnumerateArray())
+                        {
+                            if (error.ValueKind == JsonValueKind.Object)
+                            {
+                                errors.Add(new HostProblemError(JsonValues.String(error, "pointer") ?? "",
+                                    JsonValues.String(error, "message") ?? ""));
+                            }
+                        }
+                    }
                 }
             }
             catch (JsonException)
@@ -454,7 +478,7 @@ public sealed class HostSession : IDisposable
             Failure.Unreachable => "Check that the host is running and that the environment's URL points at it.",
             _ => null,
         };
-        return new DevToolsException(failure, message, hint, new HostStatusException(status));
+        return new DevToolsException(failure, message, hint, new HostStatusException(status, code, reason, errors));
     }
 
     public void Dispose()

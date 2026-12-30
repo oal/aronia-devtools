@@ -277,7 +277,8 @@ public class TableDefectsTests
         var tables = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Same(tables[0], tables[1]);
         await Sample.WaitCompleteAsync(tables[0]);
-        Assert.Equal(1, Finds(handler));
+        // The first page, then the select probe this host ignores.
+        Assert.Equal(2, Finds(handler));
         Assert.Equal(1, tables[0].Count);
     }
 
@@ -315,7 +316,7 @@ public class TableDefectsTests
         var table = await second;
         await Sample.WaitCompleteAsync(table);
         Assert.Equal(1, table.Count);
-        Assert.Equal(1, Finds(handler));
+        Assert.Equal(2, Finds(handler));
     }
 
     [Fact(Timeout = 20000)]
@@ -343,7 +344,7 @@ public class TableDefectsTests
         var table = await workspace.OpenAsync("article", null, CancellationToken.None);
         await Sample.WaitCompleteAsync(table);
         Assert.Equal(1, table.Count);
-        Assert.Equal(2, findCalls);
+        Assert.Equal(3, findCalls);
     }
 
     [Fact(Timeout = 20000)]
@@ -388,7 +389,7 @@ public class TableDefectsTests
         await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2));
         var table = await workspace.OpenAsync("article", null, CancellationToken.None);
         await Sample.WaitCompleteAsync(table);
-        Assert.Equal(2, findCalls);
+        Assert.Equal(3, findCalls);
         Assert.Equal(1, table.Count);
     }
 
@@ -468,7 +469,7 @@ public class TableDefectsTests
         await Task.Delay(50);
         gate.SetResult();
         await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(2, Finds(handler));
+        Assert.Equal(3, Finds(handler));
     }
 
     [Fact(Timeout = 20000)]

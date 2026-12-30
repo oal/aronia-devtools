@@ -4,6 +4,9 @@ using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools.Host;
 
+/// <summary>Whether this host supports <c>select</c> on entries.find: not known yet, yes, or no.</summary>
+internal enum SelectSupport { Unknown, Supported, Unsupported }
+
 /// <summary>
 /// One open environment. Reads who the host is, its types and sites; opens tables; and reads one
 /// entry, its incoming references and its history on demand.
@@ -15,6 +18,7 @@ public sealed class Workspace : IWorkspace
     private readonly Dictionary<string, string[]> _enums = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string? Locale), EntryTable> _tables = [];
     private readonly object _tableLock = new();
+    private int _selectSupport;
     private int _disposed;
 
     private Workspace(EnvironmentRef environment, HostSession session, MetaInfo meta, List<SchemaTypeInfo> schema,
@@ -36,6 +40,13 @@ public sealed class Workspace : IWorkspace
     }
 
     internal HostSession Session => _session;
+
+    /// <summary>Decided once for this connection: every table of the workspace shares the answer.</summary>
+    internal SelectSupport SelectSupport
+    {
+        get => (SelectSupport)Volatile.Read(ref _selectSupport);
+        set => Volatile.Write(ref _selectSupport, (int)value);
+    }
 
     /// <summary>Removes a table from the cache, for a first page that was abandoned.</summary>
     internal void Discard(EntryTable table)

@@ -62,7 +62,8 @@ public class TableTests
         Assert.True(loading.Complete);
         Assert.False(loading.Truncated);
         Assert.Null(loading.Error);
-        Assert.Equal(2, handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)));
+        // The first page, the select probe that this host ignores, and the second page.
+        Assert.Equal(3, handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)));
         Assert.Equal(3, handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries/", StringComparison.Ordinal)));
         Assert.All(handler.Requests, r => Assert.Equal("GET", r.Method));
     }
@@ -122,7 +123,7 @@ public class TableTests
         Assert.True(loading.ListingDone);
         Assert.True(loading.Truncated);
         Assert.Null(loading.Error);
-        Assert.Equal(200, handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)));
+        Assert.Equal(201, handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)));
         Assert.Equal(20000, handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries/", StringComparison.Ordinal)));
     }
 
@@ -156,7 +157,7 @@ public class TableTests
         Assert.NotNull(loading.Error);
         Assert.Equal(Failure.Unreachable, loading.Error!.Failure);
         Assert.Equal("Page failed", loading.Error.Message);
-        Assert.Equal(2, failing.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)));
+        Assert.Equal(3, failing.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)));
     }
 
     [Fact(Timeout = 20000)]
@@ -289,7 +290,7 @@ public class TableTests
         var count = handler.Requests.Count;
         await Task.Delay(100);
         Assert.Equal(count, handler.Requests.Count);
-        Assert.InRange(handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)), 1, 2);
+        Assert.InRange(handler.Requests.Count(r => r.PathAndQuery.StartsWith("/api/authoring/v1/entries?", StringComparison.Ordinal)), 1, 3);
     }
 
     [Fact(Timeout = 20000)]

@@ -1,4 +1,5 @@
 #pragma warning disable xUnit1051
+using System.Globalization;
 using System.Net;
 using System.Text;
 using Aronia.Cli;
@@ -81,6 +82,19 @@ internal static class Reply
         var body = $$$"""{"type":"urn:aronia:problem:test","title":"Problem","status":{{{status}}},"code":"internal","reason":"test","detail":{{{Sample.Json(detail)}}},"hint":{{{Sample.Json(hint)}}}}""";
         return Json(body, status);
     }
+
+    public static HttpResponseMessage Usage(string detail, string pointer = "", string message = "")
+    {
+        var body = "{\"type\":\"urn:aronia:problem:usage\",\"title\":\"The request is invalid\",\"status\":400,\"code\":\"usage\",\"reason\":\"badInput\",\"detail\":"
+            + Sample.Json(detail) + ",\"errors\":[{\"pointer\":" + Sample.Json(pointer) + ",\"code\":\"badInput\",\"message\":" + Sample.Json(message) + "}]}";
+        return Json(body, 400);
+    }
+
+    public static HttpResponseMessage SelectRefused()
+    {
+        const string message = "'select' isn't a property here (properties: type, site, q, locale, changeset, deleted, status, editedBy, mediaType, publishUntilFailed, sort, limit, cursor)";
+        return Usage("The input for 'entries.find' is invalid: /select " + message, "/select", message);
+    }
 }
 
 internal static class Sample
@@ -114,14 +128,16 @@ internal static class Sample
     }
 
     public static string Summary(Guid id, string type, string? title, string status = "published", string? site = "main",
-        string? url = "/x", string locales = "en", string updatedAt = "2026-01-01T00:00:00Z", string? scheduledAt = null, string? by = "Ada", string? locale = "en")
+        string? url = "/x", string locales = "en", string updatedAt = "2026-01-01T00:00:00Z", string? scheduledAt = null, string? by = "Ada", string? locale = "en",
+        string? fields = null, string? withheld = null)
     {
         var localesJson = string.IsNullOrEmpty(locales) ? "[]" : "[" + string.Join(",", locales.Split(',').Select(Json)) + "]";
+        var extra = (fields is null ? "" : ",\"fields\":" + fields) + (withheld is null ? "" : ",\"withheld\":" + withheld);
         return "{\"id\":\"" + id + "\",\"type\":" + Json(type) + ",\"locale\":" + Json(locale) + ",\"title\":" + Json(title)
             + ",\"status\":" + Json(status) + ",\"site\":" + Json(site) + ",\"url\":" + Json(url)
             + ",\"locales\":" + localesJson + ",\"parent\":null,\"updatedAt\":" + Json(updatedAt)
             + ",\"scheduledAt\":" + Json(scheduledAt) + ",\"lastEdit\":{\"at\":" + Json(updatedAt)
-            + ",\"by\":{\"kind\":\"user\",\"id\":\"u1\",\"client\":\"aronia-cli\",\"name\":" + Json(by) + "}}}";
+            + ",\"by\":{\"kind\":\"user\",\"id\":\"u1\",\"client\":\"aronia-cli\",\"name\":" + Json(by) + "}}" + extra + "}";
     }
 
     public static string Find(params string[] items) => $$$"""{"items":[{{{string.Join(",", items)}}}],"next":null}""";
@@ -203,6 +219,88 @@ internal static class Sample
             }
             await Task.Delay(10);
         }
+    }
+}
+
+public enum FakeSelectMode { Supported, Ignored, Refused }
+
+internal sealed record FakeEntry(Guid Id, string Fields = "{}", string Title = "Title", string Status = "published",
+    string UpdatedAt = "2026-01-01T00:00:00Z", string? Withheld = null, string Type = "article");
+
+/// <summary>A fake Aronia host that is new (select supported), or old and ignores or refuses select.</summary>
+internal sealed class FakeHost
+{
+    private readonly string _schemaTypes;
+    private readonly string _sitesJson;
+    private readonly FakeHandler _handler;
+
+    public FakeHost(string schemaTypes, IEnumerable<FakeEntry> entries, FakeSelectMode select = FakeSelectMode.Supported,
+        int? maxPage = null, string? sites = null)
+    {
+        _schemaTypes = schemaTypes;
+        _sitesJson = sites ?? Sample.Sites("en,nb");
+        Entries = [.. entries];
+        Select = select;
+        MaxPage = maxPage;
+        _handler = new FakeHandler((request, _) => Handle(request));
+    }
+
+    public List<FakeEntry> Entries { get; set; }
+    public FakeSelectMode Select { get; set; }
+    /// <summary>A host-side cap on a page's entries, as a page cut short by size is.</summary>
+    public int? MaxPage { get; set; }
+    public Func<HttpRequestMessage, HttpResponseMessage?>? Intercept { get; set; }
+    public FakeHandler Handler => _handler;
+
+    public HttpResponseMessage Handle(HttpRequestMessage request)
+    {
+        var path = request.RequestUri!.AbsolutePath;
+        switch (path)
+        {
+            case "/api/authoring/v1/meta":
+                return Reply.Json(Sample.Meta());
+            case "/api/authoring/v1/schema":
+                return Reply.Json(Sample.Schema(_schemaTypes));
+            case "/api/authoring/v1/sites":
+                return Reply.Json(_sitesJson);
+        }
+        if (Intercept?.Invoke(request) is { } answer)
+        {
+            return answer;
+        }
+        if (path == "/api/authoring/v1/entries")
+        {
+            var select = UrlQuery.Value(request.RequestUri, "select");
+            if (select is not null && Select == FakeSelectMode.Refused)
+            {
+                return Reply.SelectRefused();
+            }
+            var withFields = select is not null && Select == FakeSelectMode.Supported;
+            var limitText = UrlQuery.Value(request.RequestUri, "limit");
+            var limit = int.TryParse(limitText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : 20;
+            if (MaxPage is { } max)
+            {
+                limit = Math.Min(limit, max);
+            }
+            var type = UrlQuery.Value(request.RequestUri, "type");
+            var matching = Entries.Where(e => type is null || e.Type == type).ToList();
+            var cursor = UrlQuery.Value(request.RequestUri, "cursor");
+            var start = int.TryParse(cursor, NumberStyles.Integer, CultureInfo.InvariantCulture, out var offset) ? offset : 0;
+            var end = Math.Min(matching.Count, start + Math.Max(1, limit));
+            var items = matching.Skip(start).Take(end - start).Select(e => Sample.Summary(e.Id, e.Type, e.Title, status: e.Status,
+                updatedAt: e.UpdatedAt, fields: withFields ? e.Fields : null, withheld: withFields ? e.Withheld : null));
+            var next = end < matching.Count ? end.ToString(CultureInfo.InvariantCulture) : null;
+            return Reply.Json(Sample.FindPage(items, next));
+        }
+        if (path.StartsWith("/api/authoring/v1/entries/", StringComparison.Ordinal))
+        {
+            var id = Guid.Parse(path["/api/authoring/v1/entries/".Length..]);
+            var entry = Entries.FirstOrDefault(e => e.Id == id);
+            return entry is null
+                ? Reply.Problem(404, "gone")
+                : Reply.Json(Sample.Entry(id, entry.Type, entry.Fields, status: entry.Status, title: entry.Title, updatedAt: entry.UpdatedAt));
+        }
+        return Reply.Problem(404, "not found");
     }
 }
 

@@ -419,38 +419,53 @@ internal sealed class EntryTable : ITable, IDisposable
         var workers = StartWorkers(initial);
         try
         {
-            string? cursor = null;
-            var first = true;
-            while (true)
+            var firstToken = _firstPageCts!.Token;
+            string? previewNext = null;
+            var previewRows = false;
+            var plain = _workspace.SelectSupport == SelectSupport.Unsupported;
+            using (var doc = await _workspace.Session.GetJsonAsync(FindPath(null, select: false), RequestPriority.Person, firstToken).ConfigureAwait(false))
             {
-                var requestToken = first ? _firstPageCts!.Token : ct;
-                using var doc = await _workspace.Session.GetJsonAsync(FindPath(cursor), RequestPriority.Person, requestToken).ConfigureAwait(false);
                 var root = doc.RootElement;
-                var items = root.TryGetProperty("items", out var array) && array.ValueKind == JsonValueKind.Array ? array : default;
-                var added = items.ValueKind == JsonValueKind.Array ? AddPage(items, initial.Queue) : 0;
-                if (first)
+                var hasItems = TryItems(root, out var items);
+                if (plain)
                 {
-                    first = false;
+                    var added = hasItems ? AddPage(items, initial.Queue) : 0;
                     _firstPage.TrySetResult();
+                    if (added > 0)
+                    {
+                        SignalChanged();
+                    }
+                    if (hasItems && items.GetArrayLength() > 0 && Volatile.Read(ref _truncated) == 0)
+                    {
+                        previewNext = NextCursor(root);
+                        previewRows = !string.IsNullOrEmpty(previewNext);
+                    }
                 }
-                if (added > 0)
+                else
                 {
-                    SignalChanged();
+                    // The first request is plain so the rows show as fast as before. The selected pages
+                    // that follow bring the fields, starting over because a page with fields may hold
+                    // fewer entries than a plain one.
+                    var added = hasItems ? AddPreviewPage(items) : 0;
+                    _firstPage.TrySetResult();
+                    if (added > 0)
+                    {
+                        SignalChanged();
+                    }
+                    previewNext = hasItems ? NextCursor(root) : null;
+                    previewRows = hasItems && items.GetArrayLength() > 0 && Volatile.Read(ref _truncated) == 0;
                 }
-                if (Volatile.Read(ref _truncated) != 0 || items.ValueKind != JsonValueKind.Array || items.GetArrayLength() == 0)
+            }
+            if (plain)
+            {
+                if (previewRows)
                 {
-                    break;
+                    await LoadPlainPagesAsync(state, initial, previewNext, ct).ConfigureAwait(false);
                 }
-                cursor = root.TryGetProperty("next", out var next) && next.ValueKind == JsonValueKind.String ? next.GetString() : null;
-                if (string.IsNullOrEmpty(cursor))
-                {
-                    break;
-                }
-                if (Current.Count >= MaxRows)
-                {
-                    Volatile.Write(ref _truncated, 1);
-                    break;
-                }
+            }
+            else if (previewRows)
+            {
+                await LoadWithSelectedPagesAsync(state, initial, previewNext, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -489,6 +504,189 @@ internal sealed class EntryTable : ITable, IDisposable
         await SignalFinalAsync().ConfigureAwait(false);
     }
 
+    private static bool TryItems(JsonElement root, out JsonElement items)
+    {
+        if (root.TryGetProperty("items", out var array) && array.ValueKind == JsonValueKind.Array)
+        {
+            items = array;
+            return true;
+        }
+        items = default;
+        return false;
+    }
+
+    private static string? NextCursor(JsonElement root) =>
+        root.TryGetProperty("next", out var next) && next.ValueKind == JsonValueKind.String ? next.GetString() : null;
+
+    private static bool AllHaveFields(JsonElement items)
+    {
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object
+                || !item.TryGetProperty("fields", out var fields)
+                || fields.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// A refusal of the <c>select</c> parameter itself (an older host that doesn't know it), not a sign-in,
+    /// rate limit, other bad input or server error: only the former means the host can't select.
+    /// </summary>
+    private static bool IsSelectRefusal(DevToolsException e)
+    {
+        if (e.InnerException is not HostStatusException { Status: 400 } problem)
+        {
+            return false;
+        }
+        foreach (var error in problem.Errors)
+        {
+            var pointer = error.Pointer.TrimStart('/');
+            if ((pointer.Equals("select", StringComparison.OrdinalIgnoreCase)
+                    || pointer.StartsWith("select/", StringComparison.OrdinalIgnoreCase))
+                && NamesUnknownSelect(error.Message))
+            {
+                return true;
+            }
+        }
+        return (e.Message.Contains("/select", StringComparison.Ordinal) || e.Message.Contains("'select'", StringComparison.Ordinal))
+            && NamesUnknownSelect(e.Message);
+    }
+
+    private static bool NamesUnknownSelect(string text) =>
+        text.Contains("isn't a property", StringComparison.Ordinal)
+        || text.Contains("could not be mapped", StringComparison.Ordinal)
+        || text.Contains("unknown", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("not supported", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("isn't a parameter", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<JsonDocument?> ReadSelectedPageAsync(string? cursor, CancellationToken ct)
+    {
+        try
+        {
+            return await _workspace.Session.GetJsonAsync(FindPath(cursor, select: true), RequestPriority.Person, ct).ConfigureAwait(false);
+        }
+        catch (DevToolsException e) when (IsSelectRefusal(e))
+        {
+            _workspace.SelectSupport = SelectSupport.Unsupported;
+            return null;
+        }
+    }
+
+    /// <summary>Plain pages after the first one, with the fields filled in by the detail workers.</summary>
+    private async Task LoadPlainPagesAsync(TableState state, DetailRun run, string? cursor, CancellationToken ct)
+    {
+        while (!string.IsNullOrEmpty(cursor))
+        {
+            using var doc = await _workspace.Session.GetJsonAsync(FindPath(cursor, select: false), RequestPriority.Person, ct).ConfigureAwait(false);
+            var root = doc.RootElement;
+            var hasItems = TryItems(root, out var items);
+            var added = hasItems ? AddPage(items, run.Queue) : 0;
+            if (added > 0)
+            {
+                SignalChanged();
+            }
+            if (!hasItems || items.GetArrayLength() == 0 || Volatile.Read(ref _truncated) != 0)
+            {
+                return;
+            }
+            cursor = NextCursor(root);
+            if (Current.Count >= MaxRows)
+            {
+                Volatile.Write(ref _truncated, 1);
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Lists the type again from the start with <c>select=*</c>, filling the preview's rows and adding new
+    /// ones. A short page is followed while it has a next cursor. If the host ignores or refuses
+    /// <c>select</c>, the preview stays and the rest is read the old way.
+    /// </summary>
+    private async Task LoadWithSelectedPagesAsync(TableState state, DetailRun run, string? previewNext, CancellationToken ct)
+    {
+        string? cursor = null;
+        while (true)
+        {
+            var page = await ReadSelectedPageAsync(cursor, ct).ConfigureAwait(false);
+            if (page is null)
+            {
+                QueuePendingRows(state, run.Queue);
+                await LoadPlainPagesAsync(state, run, previewNext, ct).ConfigureAwait(false);
+                return;
+            }
+            var ignored = false;
+            var ended = false;
+            string? next = null;
+            using (page)
+            {
+                var root = page.RootElement;
+                if (!TryItems(root, out var items))
+                {
+                    ended = true;
+                }
+                else if (items.GetArrayLength() > 0 && !AllHaveFields(items))
+                {
+                    _workspace.SelectSupport = SelectSupport.Unsupported;
+                    ignored = true;
+                }
+                else
+                {
+                    if (items.GetArrayLength() > 0)
+                    {
+                        _workspace.SelectSupport = SelectSupport.Supported;
+                        if (AddSelectedPage(items, state) > 0)
+                        {
+                            SignalChanged();
+                        }
+                    }
+                    if (items.GetArrayLength() == 0 || Volatile.Read(ref _truncated) != 0)
+                    {
+                        ended = true;
+                    }
+                    else if (Current.Count >= MaxRows)
+                    {
+                        Volatile.Write(ref _truncated, 1);
+                        ended = true;
+                    }
+                    else
+                    {
+                        next = NextCursor(root);
+                        ended = string.IsNullOrEmpty(next);
+                    }
+                }
+            }
+            if (ignored)
+            {
+                QueuePendingRows(state, run.Queue);
+                await LoadPlainPagesAsync(state, run, previewNext, ct).ConfigureAwait(false);
+                return;
+            }
+            if (ended)
+            {
+                break;
+            }
+            cursor = next;
+        }
+        // A preview row that a selected page didn't cover (an entry moved while listing) still gets read.
+        QueuePendingRows(state, run.Queue);
+    }
+
+    private static void QueuePendingRows(TableState state, DetailQueue queue)
+    {
+        for (var row = 0; row < state.Count; row++)
+        {
+            if (state.Detailed.Get(row) == 0)
+            {
+                queue.Add(row);
+            }
+        }
+    }
+
     private int[] PreferredSnapshot() => Volatile.Read(ref _preferred);
 
     private void MarkListingDone()
@@ -499,9 +697,13 @@ internal sealed class EntryTable : ITable, IDisposable
         }
     }
 
-    private string FindPath(string? cursor)
+    private string FindPath(string? cursor, bool select = false)
     {
         var path = $"api/authoring/v1/entries?type={Uri.EscapeDataString(_schema.Key)}&limit={PageSize}";
+        if (select)
+        {
+            path += "&select=*";
+        }
         if (_locale is not null)
         {
             path += $"&locale={Uri.EscapeDataString(_locale)}";
@@ -511,6 +713,29 @@ internal sealed class EntryTable : ITable, IDisposable
             path += $"&cursor={Uri.EscapeDataString(cursor)}";
         }
         return path;
+    }
+
+    private int AddPreviewPage(JsonElement items)
+    {
+        var state = Current;
+        var added = 0;
+        foreach (var item in items.EnumerateArray())
+        {
+            if (state.Count >= MaxRows)
+            {
+                Volatile.Write(ref _truncated, 1);
+                break;
+            }
+            if (ParseSummary(item) is not { } summary || state.Rows.ContainsKey(summary.Id))
+            {
+                continue;
+            }
+            var row = state.Count;
+            WriteSummary(state, row, summary);
+            state.Count = row + 1;
+            added++;
+        }
+        return added;
     }
 
     private int AddPage(JsonElement items, DetailQueue queue)
@@ -536,6 +761,56 @@ internal sealed class EntryTable : ITable, IDisposable
             added++;
         }
         return added;
+    }
+
+    /// <summary>
+    /// Writes a page that came with <c>select=*</c>: rows already shown from the plain preview get their
+    /// fields, new rows are added whole, and a repeated id is skipped. Returns how many rows changed.
+    /// </summary>
+    private int AddSelectedPage(JsonElement items, TableState state)
+    {
+        var changed = 0;
+        foreach (var item in items.EnumerateArray())
+        {
+            if (ParseSummary(item) is not { } summary)
+            {
+                continue;
+            }
+            if (state.Rows.TryGetValue(summary.Id, out var existing))
+            {
+                if (state.Detailed.Get(existing) != 0)
+                {
+                    continue;
+                }
+                WriteSummary(state, existing, summary);
+                ApplyItemFields(state, existing, item);
+                state.Detailed.Set(existing, 1);
+                Interlocked.Increment(ref _detailed);
+                changed++;
+                continue;
+            }
+            if (state.Count >= MaxRows)
+            {
+                Volatile.Write(ref _truncated, 1);
+                break;
+            }
+            var row = state.Count;
+            WriteSummary(state, row, summary);
+            ApplyItemFields(state, row, item);
+            state.Detailed.Set(row, 1);
+            state.Count = row + 1;
+            Interlocked.Increment(ref _detailed);
+            changed++;
+        }
+        return changed;
+    }
+
+    private void ApplyItemFields(TableState state, int row, JsonElement item)
+    {
+        if (item.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
+        {
+            ApplyFields(state, row, fields);
+        }
     }
 
     private Task[] StartWorkers(DetailRun run)
@@ -923,72 +1198,107 @@ internal sealed class EntryTable : ITable, IDisposable
             await _loadTask.ConfigureAwait(false);
         }
         var ct = _lifeCts?.Token ?? CancellationToken.None;
-        var listed = new List<RowSummary>();
-        var seen = new HashSet<Guid>();
-        string? cursor = null;
-        var truncated = false;
-        while (true)
-        {
-            using var doc = await _workspace.Session.GetJsonAsync(FindPath(cursor), RequestPriority.Person, ct).ConfigureAwait(false);
-            var root = doc.RootElement;
-            if (!root.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
-            {
-                break;
-            }
-            foreach (var item in items.EnumerateArray())
-            {
-                if (listed.Count >= MaxRows)
-                {
-                    truncated = true;
-                    break;
-                }
-                if (ParseSummary(item) is { } summary && seen.Add(summary.Id))
-                {
-                    listed.Add(summary);
-                }
-            }
-            if (truncated)
-            {
-                break;
-            }
-            cursor = root.TryGetProperty("next", out var next) && next.ValueKind == JsonValueKind.String ? next.GetString() : null;
-            if (string.IsNullOrEmpty(cursor))
-            {
-                break;
-            }
-        }
-
         var old = Current;
         var fresh = CreateState(old);
+        var seen = new HashSet<Guid>();
+        var needsDetail = new List<int>();
         var detailed = 0;
         var failed = 0;
-        var needsDetail = new List<int>();
-        for (var row = 0; row < listed.Count; row++)
+        var rows = 0;
+        var truncated = false;
+        string? cursor = null;
+        while (true)
         {
-            var summary = listed[row];
-            WriteSummary(fresh, row, summary);
-            if (old.Rows.TryGetValue(summary.Id, out var oldRow)
-                && old.Detailed.Get(oldRow) != 0
-                && ((DateData)old.Columns[_updatedAtColumn]).Get(oldRow) == summary.UpdatedTicks)
+            JsonDocument doc;
+            var selected = _workspace.SelectSupport != SelectSupport.Unsupported;
+            if (selected)
             {
-                // The summary is new; only the field values are kept when the entry itself didn't change.
-                for (var i = 0; i < _schema.Fields.Count; i++)
+                var page = await ReadSelectedPageAsync(cursor, ct).ConfigureAwait(false);
+                if (page is null)
                 {
-                    var index = _fieldColumns[i];
-                    if (index >= 0)
-                    {
-                        fresh.Columns[index].CopyRow(old.Columns[index], oldRow, row);
-                    }
+                    selected = false;
+                    doc = await _workspace.Session.GetJsonAsync(FindPath(cursor, select: false), RequestPriority.Person, ct).ConfigureAwait(false);
                 }
-                fresh.Detailed.Set(row, 1);
-                detailed++;
+                else
+                {
+                    doc = page;
+                }
             }
             else
             {
-                needsDetail.Add(row);
+                doc = await _workspace.Session.GetJsonAsync(FindPath(cursor, select: false), RequestPriority.Person, ct).ConfigureAwait(false);
+            }
+            using (doc)
+            {
+                var root = doc.RootElement;
+                if (!TryItems(root, out var items))
+                {
+                    break;
+                }
+                if (selected && items.GetArrayLength() > 0)
+                {
+                    if (!AllHaveFields(items))
+                    {
+                        _workspace.SelectSupport = SelectSupport.Unsupported;
+                        selected = false;
+                    }
+                    else
+                    {
+                        _workspace.SelectSupport = SelectSupport.Supported;
+                    }
+                }
+                foreach (var item in items.EnumerateArray())
+                {
+                    if (seen.Count >= MaxRows)
+                    {
+                        truncated = true;
+                        break;
+                    }
+                    if (ParseSummary(item) is not { } summary || !seen.Add(summary.Id))
+                    {
+                        continue;
+                    }
+                    var row = rows++;
+                    WriteSummary(fresh, row, summary);
+                    if (old.Rows.TryGetValue(summary.Id, out var oldRow)
+                        && old.Detailed.Get(oldRow) != 0
+                        && ((DateData)old.Columns[_updatedAtColumn]).Get(oldRow) == summary.UpdatedTicks)
+                    {
+                        // The summary is new; only the field values are kept when the entry itself didn't change.
+                        for (var i = 0; i < _schema.Fields.Count; i++)
+                        {
+                            var index = _fieldColumns[i];
+                            if (index >= 0)
+                            {
+                                fresh.Columns[index].CopyRow(old.Columns[index], oldRow, row);
+                            }
+                        }
+                        fresh.Detailed.Set(row, 1);
+                        detailed++;
+                    }
+                    else if (selected)
+                    {
+                        ApplyItemFields(fresh, row, item);
+                        fresh.Detailed.Set(row, 1);
+                        detailed++;
+                    }
+                    else
+                    {
+                        needsDetail.Add(row);
+                    }
+                }
+                if (truncated)
+                {
+                    break;
+                }
+                cursor = NextCursor(root);
+                if (string.IsNullOrEmpty(cursor))
+                {
+                    break;
+                }
             }
         }
-        fresh.Count = listed.Count;
+        fresh.Count = rows;
 
         if (needsDetail.Count > 0)
         {
