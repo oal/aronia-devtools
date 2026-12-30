@@ -24,6 +24,7 @@ and issues. Take out a step when it is done, after what still holds has moved to
 | It is an HTTP client of the Authoring API and never opens a database | As for the CLI (Aronia's ADR 0014): permissions and the audit hold, and a remote host works like a local one. |
 | It shares the CLI's credentials, by copying the CLI's own code for them | One sign-in serves both. Two implementations of rotating refresh tokens would sign people out. |
 | A type's entries are loaded into memory and queried there, up to 20,000 | It works with hosts as they are released today, filters on every field with drafts included, and answers at once. The sites it was planned on have hundreds of entries. |
+| Everything but content has one shape: a list of records, and a detail of facts and sections | One screen draws changesets, the schema, jobs, handlers, webhooks and redirects. A new list needs only its reading on the host side. |
 | The window's frame is separate from its places, and commands are a list | Content is the first of several places. The palette, the shortcuts and later the CLI's verbs all come from that list. |
 
 Listing gives 100 entries a request. On a host with `entries.find` and `select`, a page brings its fields too, so 20,000 entries take about 200 requests. Older
