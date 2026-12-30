@@ -27,6 +27,10 @@ public class DemoOperationChecks
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
+    private static Fact Fact(RecordDetail detail, string label) => Assert.Single(detail.Facts, f => f.Label == label);
+    private static Section Section(RecordDetail detail, string key) => Assert.Single(detail.Sections, s => s.Key == key);
+    private static string? Secret(RecordDetail detail) => detail.Facts.Where(f => f.Label == "secret").Select(f => f.Value.Text).SingleOrDefault();
+
     private static IEnumerable<Input> AllInputs(IEnumerable<Input> inputs)
     {
         foreach (var input in inputs)
@@ -105,24 +109,29 @@ public class DemoOperationChecks
         var (environments, workspace) = await OpenAsync(DemoEnvironments.Local);
         using var ws = workspace;
         var find = await ws.ReadAsync(new("entries.find", """{"type":["article"],"q":"the","limit":5}"""), Ct);
-        Assert.Equal("Entries", find.Title);
+        Assert.Equal("entries.find", find.Title);
         using (var findJson = JsonDocument.Parse(find.Json))
         {
             Assert.InRange(findJson.RootElement.GetProperty("items").GetArrayLength(), 1, 5);
         }
-        Assert.NotEmpty(find.Sections);
+        Assert.IsType<RecordsSection>(Section(find, "items"));
         Assert.Contains(find.Actions, a => a is OperationAction action && action.Call.Operation == "entries.get");
 
         var article = environments.Content["article"];
         var get = await ws.ReadAsync(new("entries.get", $"{{\"entry\":\"{article.Id(0)}\",\"locale\":\"en\"}}"), Ct);
-        Assert.Equal(article.Title(0), get.Title);
+        Assert.Equal("entries.get", get.Title);
+        Assert.Equal(article.Id(0).ToString(), Fact(get, "id").Value.Text);
+        Assert.IsType<RecordsSection>(Section(get, "fields"));
         Assert.Contains(get.Actions, a => a is OperationAction action && action.Call.Operation == "entries.update");
 
         var stats = await ws.ReadAsync(new("statistics.pages", """{"site":"main","days":7}"""), Ct);
+        Assert.Equal("statistics.pages", stats.Title);
         using (var statsJson = JsonDocument.Parse(stats.Json))
         {
-            Assert.Equal(7, statsJson.RootElement.GetProperty("days").GetInt32());
+            Assert.Equal(7, statsJson.RootElement.GetProperty("items")[0].GetProperty("viewSeries").GetArrayLength());
         }
+        Assert.IsType<RecordsSection>(Section(stats, "items"));
+        Assert.IsType<RecordsSection>(Section(stats, "counts"));
 
         var refused = await Assert.ThrowsAsync<DevToolsException>(() => ws.ReadAsync(new("changesets.create", """{"title":"Spring campaign"}"""), Ct));
         Assert.Equal(Failure.Refused, refused.Failure);
@@ -157,7 +166,7 @@ public class DemoOperationChecks
 
         var shared = await ws.CheckAsync(new("drafts.resolveConflicts", """{"entry":"0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90","resolutions":[{"field":"heading","take":"mine"}]}"""), Ct);
         Assert.Null(shared.Destination?.Changeset);
-        Assert.Equal("Shared draft", shared.Destination?.Title);
+        Assert.Equal("The shared draft", shared.Destination?.Title);
     }
 
     [Fact]
@@ -169,31 +178,69 @@ public class DemoOperationChecks
         var review = await ws.CheckAsync(call, Ct);
         Assert.Equal("DemoReview", review.GetType().Name);
         Assert.Equal(Consent.Enter, review.Consent);
+        Assert.Equal("changesets.create", review.Preview.Title);
+        Assert.Equal("cs-1001", Fact(review.Preview, "id").Value.Text);
+        Assert.IsType<RecordsSection>(Section(review.Preview, "owner"));
 
         var outcome = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
         Assert.False(outcome.Repeated);
         Assert.Null(outcome.Run);
-        Assert.Equal("Spring campaign", outcome.Answer.Title);
-        Assert.Equal("cs-1001", outcome.Answer.Id);
+        Assert.Equal("changesets.create", outcome.Answer.Title);
+        Assert.Equal("cs-1001", Fact(outcome.Answer, "id").Value.Text);
+        Assert.Equal("Spring campaign", Fact(outcome.Answer, "title").Value.Text);
+        Assert.Equal("open", Fact(outcome.Answer, "state").Value.Text);
     }
 
     [Fact]
-    public async Task The_fixed_token_create_gives_a_secret_and_a_repeat_gives_no_secret()
+    public async Task The_fixed_token_create_gives_a_secret_and_a_new_review_gives_a_new_one()
     {
         var (_, workspace) = await OpenAsync(DemoEnvironments.Local);
         using var ws = workspace;
         var call = new OperationCall("tokens.create", """{"name":"Import script","scopes":["content:read","content:write"],"expiresAt":"2027-06-01T00:00:00Z"}""");
 
-        var first = Assert.IsType<Outcome.Done>(await ws.RunAsync(await ws.CheckAsync(call, Ct), null, Ct));
+        var review = await ws.CheckAsync(call, Ct);
+        Assert.Equal("tokens.create", review.Preview.Title);
+        Assert.Equal(DemoOperations.DryRunSecret, Secret(review.Preview));
+        Assert.Equal("The secret or link in this dry run never works. The real one is shown once, when the call is done.", Assert.Single(review.NotShown));
+
+        var first = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
         Assert.False(first.Repeated);
-        Assert.Contains(DemoOperations.SampleTokenSecret, first.Answer.Json);
-        Assert.Contains(first.Answer.Facts, f => f.Value.Text == DemoOperations.SampleTokenSecret);
+        Assert.Equal("tokens.create", first.Answer.Title);
+        var firstSecret = Secret(first.Answer);
+        Assert.NotNull(firstSecret);
+        Assert.StartsWith("aru_", firstSecret, StringComparison.Ordinal);
+        var token = Assert.IsType<RecordsSection>(Section(first.Answer, "token"));
+        Assert.Contains(token.Records, r => r.Cells[0].Text == "name" && r.Cells[1].Text == "Import script");
 
         var second = Assert.IsType<Outcome.Done>(await ws.RunAsync(await ws.CheckAsync(call, Ct), null, Ct));
+        Assert.False(second.Repeated);
+        var secondSecret = Secret(second.Answer);
+        Assert.NotNull(secondSecret);
+        Assert.NotEqual(firstSecret, secondSecret);
+    }
+
+    [Fact]
+    public async Task The_fixed_lost_answer_token_is_Unknown_and_then_Done_without_the_secret()
+    {
+        var (_, workspace) = await OpenAsync(DemoEnvironments.Local);
+        using var ws = workspace;
+        var call = new OperationCall("tokens.create", """{"name":"Lost answer"}""");
+        var review = await ws.CheckAsync(call, Ct);
+
+        var first = Assert.IsType<Outcome.Unknown>(await ws.RunAsync(review, null, Ct));
+        Assert.NotEmpty(first.Message);
+
+        var second = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
         Assert.True(second.Repeated);
-        Assert.Equal(first.Answer.Id, second.Answer.Id);
-        Assert.DoesNotContain(DemoOperations.SampleTokenSecret, second.Answer.Json);
-        Assert.DoesNotContain(second.Answer.Facts, f => f.Value.Text == DemoOperations.SampleTokenSecret);
+        Assert.Equal("tokens.create", second.Answer.Title);
+        Assert.Null(Secret(second.Answer));
+        Assert.DoesNotContain(DemoOperations.DryRunSecret, second.Answer.Json);
+        Assert.Contains("Lost answer", second.Answer.Json);
+        Assert.IsType<RecordsSection>(Section(second.Answer, "token"));
+
+        var third = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
+        Assert.Same(second, third);
+        Assert.Same(second.Answer, third.Answer);
     }
 
     [Fact]
@@ -203,12 +250,22 @@ public class DemoOperationChecks
         using var ws = workspace;
         var call = new OperationCall("jobs.run", """{"job":"search-index","input":{"limit":500,"minScore":0.75,"types":["article"]}}""");
         var review = await ws.CheckAsync(call, Ct);
-        Assert.NotEmpty(review.NotShown);
-        Assert.Equal("dry run", review.Preview.State?.Text);
+        Assert.Equal("jobs.run", review.Preview.Title);
+        Assert.Equal("The dry run only shows that the job can be queued, and not what the job will do.", Assert.Single(review.NotShown));
+        Assert.Equal("search-index", Fact(review.Preview, "job").Value.Text);
+        Assert.IsType<RecordsSection>(Section(review.Preview, "actor"));
+        var input = Assert.IsType<RecordsSection>(Section(review.Preview, "input"));
+        Assert.Contains(input.Records, r => r.Cells[0].Text == "limit" && r.Cells[1].Text == "500");
+        Assert.Contains(input.Records, r => r.Cells[0].Text == "minScore" && r.Cells[1].Text == "0.75");
+
         var outcome = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
         Assert.NotNull(outcome.Run);
         Assert.False(outcome.Repeated);
-        Assert.Contains(outcome.Run!.Value.ToString(), outcome.Answer.Json);
+        Assert.Equal("jobs.run", outcome.Answer.Title);
+        Assert.Equal(outcome.Run.Value.ToString(), Fact(outcome.Answer, "id").Value.Text);
+        Assert.Equal("search-index", Fact(outcome.Answer, "job").Value.Text);
+        Assert.Equal("queued", Fact(outcome.Answer, "state").Value.Text);
+        Assert.Equal("manual", Fact(outcome.Answer, "trigger").Value.Text);
     }
 
     [Fact]
@@ -231,6 +288,7 @@ public class DemoOperationChecks
         var refused = Assert.IsType<Outcome.Refused>(await ws.RunAsync(review, null, Ct));
         Assert.Equal(Failure.Refused, refused.Problem.Failure);
         Assert.Contains(refused.Problem.Errors, e => e.Pointer == "/baseRevision");
+        Assert.Same(refused, await ws.RunAsync(review, null, Ct));
     }
 
     [Fact]
@@ -241,22 +299,31 @@ public class DemoOperationChecks
         var call = new OperationCall("changesets.publish", """{"changeset":"0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01","contentHash":"sha256:stale"}""");
         var review = await ws.CheckAsync(call, Ct);
         Assert.True(review.Destination is null);
+        Assert.Equal("changesets.publish", review.Preview.Title);
+        Assert.Equal("yes", Fact(review.Preview, "dryRun").Value.Text);
         var outcome = Assert.IsType<Outcome.Stale>(await ws.RunAsync(review, null, Ct));
         Assert.Contains("changed", outcome.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Same(outcome, await ws.RunAsync(review, null, Ct));
     }
 
     [Fact]
-    public async Task The_fixed_webhook_test_is_Unknown_and_then_Done()
+    public async Task The_fixed_webhook_test_is_Done()
     {
         var (_, workspace) = await OpenAsync(DemoEnvironments.Local);
         using var ws = workspace;
         var call = new OperationCall("webhooks.test", """{"webhook":"webhook-0"}""");
         var review = await ws.CheckAsync(call, Ct);
-        var first = Assert.IsType<Outcome.Unknown>(await ws.RunAsync(review, null, Ct));
-        Assert.NotEmpty(first.Message);
-        var second = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
-        Assert.False(second.Repeated);
-        Assert.Contains("200", second.Answer.Json);
+        Assert.Equal("webhooks.test", review.Preview.Title);
+        Assert.Equal("webhook.test", Fact(review.Preview, "type").Value.Text);
+        Assert.Equal("succeeded", Fact(review.Preview, "state").Value.Text);
+
+        var outcome = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
+        Assert.False(outcome.Repeated);
+        Assert.Equal("webhooks.test", outcome.Answer.Title);
+        Assert.Empty(outcome.Answer.Sections);
+        Assert.Equal("succeeded", Fact(outcome.Answer, "state").Value.Text);
+        Assert.Equal("200", Fact(outcome.Answer, "lastStatus").Value.Text);
+        Assert.Equal("webhook.test", Fact(outcome.Answer, "type").Value.Text);
     }
 
     [Fact]
@@ -299,14 +366,14 @@ public class DemoOperationChecks
         Assert.Equal(Consent.Name, review.Consent);
 
         var refused = Assert.IsType<Outcome.Refused>(await ws.RunAsync(review, "staging", Ct));
-        Assert.NotEmpty(refused.Problem.Message);
+        Assert.Contains("Nothing was sent", refused.Problem.Message, StringComparison.Ordinal);
 
         var done = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, "production", Ct));
         Assert.False(done.Repeated);
     }
 
     [Fact]
-    public async Task An_old_review_gives_Stale()
+    public async Task An_old_review_gives_Stale_and_the_same_outcome_afterwards()
     {
         var at = new DateTimeOffset(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
         using var ws = new DemoWorkspace(
@@ -315,31 +382,70 @@ public class DemoOperationChecks
         var review = await ws.CheckAsync(call, Ct);
         at = at.AddMinutes(11);
         var outcome = Assert.IsType<Outcome.Stale>(await ws.RunAsync(review, null, Ct));
-        Assert.Contains("ten minutes", outcome.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("too old", outcome.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Same(outcome, await ws.RunAsync(review, null, Ct));
     }
 
     [Fact]
-    public async Task A_review_that_ended_cannot_run_again()
+    public async Task A_review_that_ended_gives_the_same_outcome_again()
     {
         var (_, workspace) = await OpenAsync(DemoEnvironments.Local);
         using var ws = workspace;
         var call = new OperationCall("changesets.create", """{"title":"Spring campaign"}""");
         var review = await ws.CheckAsync(call, Ct);
-        Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
-        var again = Assert.IsType<Outcome.Refused>(await ws.RunAsync(review, null, Ct));
-        Assert.Contains("ended", again.Problem.Message, StringComparison.OrdinalIgnoreCase);
+        var first = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
+        var again = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
+        Assert.Same(first, again);
+        Assert.Same(first.Answer, again.Answer);
     }
 
     [Fact]
-    public async Task Another_workspace_s_review_is_refused()
+    public async Task Another_workspace_s_review_throws_ArgumentException()
     {
         var (_, first) = await OpenAsync(DemoEnvironments.Local);
         using var one = first;
         var (_, second) = await OpenAsync(DemoEnvironments.Local);
         using var two = second;
         var review = await one.CheckAsync(new("changesets.create", """{"title":"Spring campaign"}"""), Ct);
-        var refused = await Assert.ThrowsAsync<DevToolsException>(() => two.RunAsync(review, null, Ct));
-        Assert.Equal(Failure.Refused, refused.Failure);
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => two.RunAsync(review, null, Ct));
+        Assert.Equal("review", refused.ParamName);
+    }
+
+    [Fact]
+    public async Task Answers_are_drawn_like_the_host_answers()
+    {
+        var (environments, workspace) = await OpenAsync(DemoEnvironments.Local);
+        using var ws = workspace;
+        var article = environments.Content["article"];
+
+        var updateCall = new OperationCall("entries.update", $"{{\"entry\":\"{article.Id(0)}\",\"set\":{{\"heading\":\"Hello\"}},\"target\":\"shared\"}}");
+        var updateReview = await ws.CheckAsync(updateCall, Ct);
+        Assert.Equal("entries.update", updateReview.Preview.Title);
+        Assert.Equal("yes", Fact(updateReview.Preview, "dryRun").Value.Text);
+        Assert.Equal(["changes", "entry", "target", "draft", "links", "undo"], updateReview.Preview.Sections.Select(s => s.Key));
+        var updateChanges = Assert.IsType<ChangesSection>(Section(updateReview.Preview, "changes"));
+        Assert.Contains(updateChanges.Changes, c => c.Fields.Any(f => f.Key == "heading" && f.Draft == "Hello"));
+        var updateDone = Assert.IsType<Outcome.Done>(await ws.RunAsync(updateReview, null, Ct));
+        Assert.Equal("no", Fact(updateDone.Answer, "dryRun").Value.Text);
+        Assert.Equal("no", Fact(updateDone.Answer, "unchanged").Value.Text);
+
+        var deleteCall = new OperationCall("entries.delete", $"{{\"entry\":\"{article.Id(0)}\",\"target\":\"shared\"}}");
+        var deleteReview = await ws.CheckAsync(deleteCall, Ct);
+        Assert.Equal(["changes", "entry", "target", "links", "undo"], deleteReview.Preview.Sections.Select(s => s.Key));
+        Assert.Equal("No changes.", Section(deleteReview.Preview, "changes").Note);
+        var deleteDone = Assert.IsType<Outcome.Done>(await ws.RunAsync(deleteReview, null, Ct));
+        Assert.Equal("entries.delete", deleteDone.Answer.Title);
+        Assert.Equal("no", Fact(deleteDone.Answer, "dryRun").Value.Text);
+        using var deleteJson = JsonDocument.Parse(deleteDone.Answer.Json);
+        Assert.Equal("unpublished", deleteJson.RootElement.GetProperty("entry").GetProperty("sys").GetProperty("status").GetString());
+
+        var publishReview = await ws.CheckAsync(new("changesets.publish", """{"changeset":"0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01","contentHash":"sha256:0f1e2d"}"""), Ct);
+        Assert.Equal(["changeset", "entries"], publishReview.Preview.Sections.Select(s => s.Key));
+        var changeset = Assert.IsType<RecordsSection>(Section(publishReview.Preview, "changeset"));
+        Assert.Contains(changeset.Records, r => r.Cells[0].Text == "title" && r.Cells[1].Text == "Spring campaign");
+        var entries = Assert.IsType<RecordsSection>(Section(publishReview.Preview, "entries"));
+        Assert.Equal(["entry", "type", "published", "lifecycle", "routes"], entries.Columns.Select(c => c.Key));
+        Assert.Equal(2, entries.Records.Count);
     }
 
     [Fact]
@@ -350,15 +456,16 @@ public class DemoOperationChecks
         var article = environments.Content["article"];
         var title = article.Title(0);
         var call = new OperationCall("changesets.create", """{"title":"Spring campaign","description":"Landing page and articles"}""");
-        var created = Assert.IsType<Outcome.Done>(await ws.RunAsync(await ws.CheckAsync(call, Ct), null, Ct));
+        var first = Assert.IsType<Outcome.Done>(await ws.RunAsync(await ws.CheckAsync(call, Ct), null, Ct));
+        Assert.Equal("cs-1001", Fact(first.Answer, "id").Value.Text);
         Assert.Equal(title, environments.Content["article"].Title(0));
 
         var update = await ws.CheckAsync(new("entries.update", $"{{\"entry\":\"{article.Id(0)}\",\"set\":{{\"heading\":\"Hello\"}},\"changeset\":\"cs-1001\"}}"), Ct);
         Assert.Equal("Spring campaign", update.Destination?.Title);
 
-        var repeated = Assert.IsType<Outcome.Done>(await ws.RunAsync(await ws.CheckAsync(call, Ct), null, Ct));
-        Assert.True(repeated.Repeated);
-        Assert.Equal(created.Answer.Id, repeated.Answer.Id);
+        var second = Assert.IsType<Outcome.Done>(await ws.RunAsync(await ws.CheckAsync(call, Ct), null, Ct));
+        Assert.False(second.Repeated);
+        Assert.NotEqual(Fact(first.Answer, "id").Value.Text, Fact(second.Answer, "id").Value.Text);
     }
 
     [Fact]
@@ -411,13 +518,21 @@ public class DemoOperationChecks
 
     private sealed class WaitingPace : Pace
     {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Stop { get; set; }
-        public override Task Wait(string what, string about, CancellationToken ct) =>
-            what == "run" && !Stop ? Task.Delay(Timeout.Infinite, ct) : Task.CompletedTask;
+        public override Task Wait(string what, string about, CancellationToken ct)
+        {
+            if (what != "run" || Stop)
+            {
+                return Task.CompletedTask;
+            }
+            Entered.TrySetResult();
+            return Task.Delay(Timeout.Infinite, ct);
+        }
     }
 
     [Fact]
-    public async Task Cancelling_a_run_gives_Unknown_and_the_review_can_try_again()
+    public async Task Cancelling_after_sending_gives_Unknown_and_the_same_review_goes_on()
     {
         var pace = new WaitingPace();
         var (_, workspace) = await OpenAsync(DemoEnvironments.Local, pace);
@@ -425,12 +540,13 @@ public class DemoOperationChecks
         var review = await ws.CheckAsync(new("changesets.create", """{"title":"Spring campaign"}"""), Ct);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var running = ws.RunAsync(review, null, cancel.Token);
+        await pace.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
         cancel.Cancel();
         var unknown = Assert.IsType<Outcome.Unknown>(await running);
         Assert.NotEmpty(unknown.Message);
         pace.Stop = true;
         var done = Assert.IsType<Outcome.Done>(await ws.RunAsync(review, null, Ct));
-        Assert.False(done.Repeated);
+        Assert.True(done.Repeated);
     }
 
     [Fact]
