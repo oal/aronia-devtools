@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Probe</AssemblyName>
+    <RootNamespace>Aronia.Explorer.Probe</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Explorer.Host/Explorer.Host.csproj" />
+  </ItemGroup>
+</Project>
