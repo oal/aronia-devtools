@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Copies the smallest set of the Aronia CLI's files DevTools needs to share its
-# credentials, token refresh, keychain, project config and browser sign-in.
+# credentials, token refresh, keychain, project config and browser sign-in, and to
+# write a set of files whole or not at all.
 # Usage: scripts/copy-cli.sh <aronia checkout>
 set -euo pipefail
 
@@ -24,6 +25,7 @@ files=(
   Host/SecretVault.cs
   Host/VersionComparison.cs
   Output/TerminalText.cs
+  Plans/FileBatch.cs
 )
 
 rm -rf "$dest"

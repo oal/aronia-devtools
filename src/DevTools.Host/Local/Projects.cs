@@ -3,17 +3,22 @@ using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools.Host;
 
-/// <summary>The project on this machine. It only joins the parts: reading, finding the CLI, and running it.</summary>
+/// <summary>The project on this machine. It only joins the parts: reading, finding the CLI, running it, and its plans.</summary>
 public sealed class LocalProjects : IProjects
 {
     private readonly CliContext _context;
     private readonly CliRunner _runner;
+    private readonly PlanWork _plans;
 
-    public LocalProjects() : this(CliContext.FromConsole())
+    public LocalProjects() : this(CliContext.FromConsole()) =>
+        // What a crash left. It isn't waited for.
+        Task.Run(() => PlanCopy.DeleteLeftOvers(new PlanCopy.Rules().Root, DateTime.UtcNow));
+
+    internal LocalProjects(CliContext context)
     {
+        (_context, _runner) = (context, new CliRunner(context));
+        _plans = new PlanWork(_runner, new PlanCopy.Rules());
     }
-
-    internal LocalProjects(CliContext context) => (_context, _runner) = (context, new CliRunner(context));
 
     public Task<Project> OpenAsync(string folder, CancellationToken ct) => Task.Run(() =>
     {
@@ -32,4 +37,12 @@ public sealed class LocalProjects : IProjects
         using var answer = await _runner.DoctorAsync(project, environment.Url, ct).ConfigureAwait(false);
         return SetupCheck.Read(answer);
     }
+
+    public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) => PlanWork.WhyNot(project, workspace, work);
+
+    public Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct) => _plans.CheckAsync(project, workspace, work, plan, ct);
+
+    public Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null) => _plans.RunAsync(review, ct, progress);
+
+    public void Leave(Review review) => _plans.Leave(review);
 }

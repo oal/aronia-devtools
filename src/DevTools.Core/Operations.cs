@@ -99,9 +99,10 @@ public static class Consents
 {
     /// <param name="kind">What the host says it is. A kind that isn't known counts as production.</param>
     /// <param name="address">The host's address, which decides whether it is this machine. A name decides nothing.</param>
-    public static Consent For(string kind, Uri address, Operation operation) => kind switch
+    /// <param name="deletes">The check showed that this call deletes something, or couldn't show whether it does.</param>
+    public static Consent For(string kind, Uri address, Operation operation, bool deletes = false) => kind switch
     {
-        "development" or "test" when address.IsLoopback => operation.Destructive || operation.Effect is Effect.Destructive or Effect.Unknown || SyncPull.Is(operation) ? Consent.Click : Consent.Enter,
+        "development" or "test" when address.IsLoopback => deletes || operation.Destructive || operation.Effect is Effect.Destructive or Effect.Unknown || SyncPull.Is(operation) ? Consent.Click : Consent.Enter,
         "development" or "test" or "staging" => Consent.Click,
         _ => Consent.Name,
     };
@@ -133,12 +134,44 @@ public abstract class Review
 
     /// <summary>What the dry run can't show, as sentences: what a job will do, a plan too large to try.</summary>
     public IReadOnlyList<string> NotShown { get; init; } = [];
+
+    /// <summary>
+    /// What a review of <see cref="IProjects.CheckAsync"/> is of, and null for any other. <see cref="Operation"/> is then <c>plans.apply</c> or
+    /// <c>system.reset</c>, or for <see cref="ProjectWork.WriteSeed"/> one named <c>export</c> that the host doesn't have. <see cref="Call"/> isn't what is
+    /// sent, so it isn't shown.
+    /// </summary>
+    public ProjectWork? Work { get; init; }
+
+    /// <summary>The project's file or folder that is written, when it isn't the host. Shown under "Where it writes".</summary>
+    public string? WritesTo { get; init; }
+
+    /// <summary>How many files are written under <see cref="WritesTo"/>.</summary>
+    public int Files { get; init; }
+
+    /// <summary>That there is nothing to do, as a sentence ("This plan changes nothing"). Such a review can't be run, only left. Null when there is.</summary>
+    public string? NothingToDo { get; init; }
 }
+
+/// <summary>
+/// The lines of a text file that would go and come, in the file's order. The lines between them are left out, which the numbers show.
+/// <see cref="Section.Note"/> says when there are more than are kept.
+/// </summary>
+public sealed record LinesSection(string Key, string Title, IReadOnlyList<ChangedLine> Lines) : Section(Key, Title);
+
+/// <param name="Added">Whether the line is new. Otherwise it is removed.</param>
+/// <param name="Number">Its number from 1, in the new file when it is added and in the old one when it is removed.</param>
+public readonly record struct ChangedLine(bool Added, int Number, string Text);
 
 /// <summary>What became of a call that a person agreed to.</summary>
 public abstract record Outcome
 {
     private Outcome() { }
+
+    /// <summary>
+    /// A reset deleted the content, and the seed wasn't applied after it: it was stopped (<see cref="Done"/>) or refused (<see cref="Refused"/>). The text says
+    /// so too. False when it isn't known, which <see cref="Unknown"/> says in words.
+    /// </summary>
+    public bool SeedNotApplied { get; init; }
 
     /// <summary>
     /// It was carried out. <see cref="Repeated"/> is true when the host answered an earlier sending of the same call, which leaves out a secret that is
@@ -147,7 +180,7 @@ public abstract record Outcome
     /// </summary>
     public sealed record Done(RecordDetail Answer, bool Repeated = false, Guid? Run = null) : Outcome;
 
-    /// <summary>The host refused, and nothing was changed.</summary>
+    /// <summary>The host refused, and nothing was changed, unless <see cref="SeedNotApplied"/>.</summary>
     public sealed record Refused(DevToolsException Problem) : Outcome;
 
     /// <summary>The review no longer holds: it is too old, or what it showed has changed. Nothing was changed. Check again and ask again.</summary>

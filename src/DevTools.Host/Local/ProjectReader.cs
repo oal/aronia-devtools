@@ -43,6 +43,7 @@ internal static class ProjectReader
         {
             Dev = dev,
             DevProblem = devProblem,
+            Seed = File.Exists(config.SeedPlan) ? RealPath(config.SeedPlan) : null,
         };
     }
 
