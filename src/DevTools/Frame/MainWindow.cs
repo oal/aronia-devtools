@@ -130,7 +130,7 @@ public sealed class MainWindow : Window, IProjectFrame
         KeyDown += (_, e) => { if (e is { Handled: false, KeySymbol: "?", Source: not TextBox }) { e.Handled = true; ShowShortcuts(); } };
         SizeChanged += (_, _) => { if (IsVisible) { Settings.Pixels = Bounds.Width * Bounds.Height * RenderScaling * RenderScaling; } if (WindowState == WindowState.Normal && IsVisible) { (Settings.Width, Settings.Height) = (Bounds.Width, Bounds.Height); Settings.Touch(); } };
         PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty && WindowState != WindowState.Minimized) { Settings.Maximized = WindowState == WindowState.Maximized; Settings.Touch(); } };
-        Closed += (_, _) => { _opening.Cancel(); LeavePlaces(); _workspace?.Dispose(); Settings.Flush(); };
+        Closed += (_, _) => { _opening.Cancel(); _project.Plans.Quit(); LeavePlaces(); _workspace?.Dispose(); Settings.Flush(); };
         Opened += async (_, _) => { await FindProjectAsync(); await StartAsync(); };
         DragDrop.SetAllowDrop(this, true);
         DragDrop.AddDragOverHandler(this, (_, e) => { e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; });
@@ -524,6 +524,20 @@ public sealed class MainWindow : Window, IProjectFrame
         catch (Exception e) { Say($"No folder can be chosen: {e.Message}"); }
     }
 
+    /// <summary>How a person chooses a plan, from the folder it starts in. Checks answer it themselves.</summary>
+    public Func<string, Task<string?>>? PickPlan { get; set; }
+
+    public async Task<string?> ChoosePlanAsync(string folder)
+    {
+        if (PickPlan is { } pick) { return await pick(folder); }
+        var files = await StorageProvider.OpenFilePickerAsync(new()
+        {
+            Title = "Choose a plan in the project's folder", AllowMultiple = false, SuggestedStartLocation = await StorageProvider.TryGetFolderFromPathAsync(folder),
+            FileTypeFilter = [new("Plans") { Patterns = ["*.yaml", "*.yml", "*.json"] }, FilePickerFileTypes.All],
+        });
+        return files.FirstOrDefault()?.TryGetLocalPath();
+    }
+
     public async void OpenProject(string folder)
     {
         var problem = await _project.OpenAsync(folder);
@@ -560,21 +574,61 @@ public sealed class MainWindow : Window, IProjectFrame
 
     // Closing. What was started here is stopped first, or the person is told what goes on.
 
-    private enum Leaving { No, Stopping, Ending, Now }
+    private enum Leaving { No, Waiting, GivingUp, Stopping, Ending, Now }
     private Leaving _leaving;
 
     protected override void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
         // The system stops every program itself, and the project stops when this one ends.
-        if (e.Cancel || _leaving == Leaving.Now || !_project.Busy || e.CloseReason == WindowCloseReason.OSShutdown) { return; }
+        if (e.Cancel || _leaving == Leaving.Now || !(_project.Busy || _project.Plans.Running) || e.CloseReason == WindowCloseReason.OSShutdown) { return; }
         e.Cancel = true;
-        if (_leaving == Leaving.No) { _leaving = Leaving.Stopping; _ = LeaveAsync(_project.StopAsync); }
+        if (_leaving == Leaving.No && _project.Plans.Running) { _leaving = Leaving.Waiting; _ = WaitAsync(); }
+        else if (_leaving == Leaving.Waiting) { _leaving = Leaving.GivingUp; _ = GiveUpAsync(); }
+        else if (_leaving == Leaving.No) { _leaving = Leaving.Stopping; _ = LeaveAsync(_project.StopAsync); }
         else if (_leaving == Leaving.Stopping) { _leaving = Leaving.Ending; _ = _project.AbandonAsync(); }
+    }
+
+    /// <summary>Waits for what is changed in the project's content or files, and then goes on closing.</summary>
+    private async Task WaitAsync()
+    {
+        Overlays.Close(false);
+        _project.Closing = true;
+        Go(_project);
+        _project.ShowContent();
+        _project.Focus();
+        var whole = await _project.Plans.Ended;
+        // The window was closed again, which goes on by itself.
+        if (_leaving != Leaving.Waiting) { return; }
+        if (whole) { await CloseAsync(); return; }
+        // Nobody would learn of it otherwise.
+        _leaving = Leaving.No;
+        _project.Closing = false;
+        Say("Not everything was done. Close the window again when you have read what came of it.");
+    }
+
+    /// <summary>How long a run that was told to stop has to say what it did, before the window closes without it.</summary>
+    private static readonly TimeSpan LastWord = TimeSpan.FromSeconds(2);
+
+    private async Task GiveUpAsync()
+    {
+        var ended = _project.Plans.Ended;
+        _project.Plans.StopWaiting();
+        await Task.WhenAny(ended, Task.Delay(LastWord));
+        await CloseAsync();
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_project.Busy) { _leaving = Leaving.Stopping; await LeaveAsync(_project.StopAsync); return; }
+        _leaving = Leaving.Now;
+        Close();
     }
 
     private async Task LeaveAsync(Func<Task> stop)
     {
+        // A review can't be agreed to while the host goes down.
+        _project.Plans.Quit();
         Overlays.Close(false);
         _project.Closing = true;
         Go(_project);

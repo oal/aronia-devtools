@@ -97,7 +97,19 @@ Opening it only reads it. "Start" runs the project's own `aronia dev`, and the a
 The log keeps the latest lines, up to a fixed amount of memory. Ctrl+F finds in it, and F8 goes to the first error. When a build fails, the error stays at the top until
 the file is fixed and saved. "Check the setup" runs `aronia doctor` and shows what it found, with the commands that fix it to copy.
 
-Closing the window stops the project first. With an older CLI, a project goes on running if the app crashes, and the page says so. On Windows, `aronia dev` needs a CLI
+"Content" (Ctrl+3) works with what is in the project's own environment, when that is open and is a development or test host on this machine:
+
+| | |
+|---|---|
+| Apply the seed, or another plan in the project's folder | tries the plan first and shows what each step would do |
+| Write into the seed | shows the lines that go and come in the seed's files, and then writes them |
+| Reset the content | deletes all content and applies the seed. Users, sign-ins and uploaded files stay. It needs admin rights |
+
+Each has a review first. What deletes or overwrites something takes a click, and so does a plan that is too large to try. The seed of a reset is checked and not tried,
+because the old content is in its way until the reset. While it runs, the page says what stopping would mean. When the content was deleted and the seed wasn't applied, it says
+so and offers to apply the seed.
+
+Closing the window first waits for a plan, a reset or a seed that is being written, and then stops the project. Closing it again ends the waiting. With an older CLI, a project goes on running if the app crashes, and the page says so. On Windows, `aronia dev` needs a CLI
 with `--stop-on-stdin-end`.
 
 "Pull content from another environment" (Ctrl+P) copies published content from a source that the open host knows, after a review. It takes several steps, and says how far it is.

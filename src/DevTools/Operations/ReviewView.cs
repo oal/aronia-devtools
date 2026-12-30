@@ -55,19 +55,22 @@ public sealed class ReviewView : UserPanel
     /// <param name="edit">Goes back to the input, which ends the review.</param>
     /// <param name="again">Checks the same input again.</param>
     /// <param name="doubt">An earlier call of the operation had no answer, and this one would come on top of it.</param>
-    public ReviewView(Review review, IWorkHelp help, bool doubt, Action<string?> agree, Action edit, Action again)
+    /// <param name="title">What a project's work is called, when it has a better name than that of its kind.</param>
+    /// <param name="plan">The plan that would be applied, as a path to show.</param>
+    public ReviewView(Review review, IWorkHelp help, bool doubt, Action<string?> agree, Action edit, Action again, string? title = null, string? plan = null)
     {
+        var name = title ?? NameOf(review);
         (Review, _help) = (review, help);
         _guard = new(() => help.KeyRepeats);
         var place = Danger.Of(review.EnvironmentKind, review.Environment);
-        Pane = new(help, help.Follow, tab => Pane!.Lay(tab), headed: false) { Weighed = true, Lead = [.. Lead(review)] };
+        Pane = new(help, help.Follow, tab => Pane!.Lay(tab), headed: false) { Weighed = true, Lead = [.. Lead(review, name, plan)] };
         Pane.Show(new("", null, review.Operation.Name, With(review)), null, TimeSpan.Zero);
 
-        _agree = new(place.Production ? $"Run it in {review.Environment.Name}" : "Run it", _guard, review.Consent == Consent.Enter, place.Production, () => agree(_name?.Text), why => { Refused(why); if (!RanOut) { _name?.Focus(); } })
+        _agree = new(place.Production ? $"{Does(review)} in {review.Environment.Name}" : Does(review), _guard, review.Consent == Consent.Enter, place.Production, () => agree(_name?.Text), why => { Refused(why); if (!RanOut) { _name?.Focus(); } })
         {
-            Missing = () => RanOut ? "The review ran out. Check again." : review.Consent == Consent.Name && !string.Equals(_name?.Text, review.Environment.Name, StringComparison.Ordinal) ? $"Type {review.Environment.Name} first, exactly as it is written." : null,
+            Missing = () => review.NothingToDo is { } nothing ? nothing : RanOut ? "The review ran out. Check again." : review.Consent == Consent.Name && !string.Equals(_name?.Text, review.Environment.Name, StringComparison.Ordinal) ? $"Type {review.Environment.Name} first, exactly as it is written." : null,
         };
-        var back = Ui.Button("Change the input", edit);
+        var back = Ui.Button(review.Work is null ? "Change the input" : "Back", edit, review.NothingToDo is not null);
         _again = Ui.Button("Check again", again, true);
         _again.IsVisible = false;
         AutomationProperties.SetLiveSetting(_why, AutomationLiveSetting.Assertive);
@@ -86,13 +89,13 @@ public sealed class ReviewView : UserPanel
         if (doubt)
         {
             foot.Children.Add(Ui.Cells("Auto,*", "Auto", Up(Ui.Icon(Ui.Warning, Ui.Warn, 14)).Margin(0, 2, 6).At(),
-                Ui.Selectable($"An earlier {review.Operation.Name} from here had no answer, and may have been carried out. This is a new call, so it could do the same work twice. Look at the content first.", 13, Ui.Warn).At(1)));
+                Ui.Selectable($"An earlier {(review.Work is null ? review.Operation.Name : $"\"{name}\"")} from here had no answer, and may have been carried out. This is a new call, so it could do the same work twice. Look at the content first.", 13, Ui.Warn).At(1)));
         }
         if (Loud(review.Preview) is > 0 and var loud)
         {
-            foot.Children.Add(Ui.Across(6, Ui.Icon(Ui.Warning, Ui.Warn, 14), Ui.Text($"The host warns of {loud:N0} {(loud == 1 ? "thing" : "things")}. {(loud == 1 ? "It stands" : "They stand")} first in what changes.", 13, Ui.Warn, FontWeight.Medium, wrap: true)));
+            foot.Children.Add(Ui.Across(6, Ui.Icon(Ui.Warning, Ui.Warn, 14), Ui.Text($"{(review.Work is null ? "The host warns" : "The check warns")} of {loud:N0} {(loud == 1 ? "thing" : "things")}. {(loud == 1 ? "It stands" : "They stand")} first in what changes.", 13, Ui.Warn, FontWeight.Medium, wrap: true)));
         }
-        if (review.Consent == Consent.Name)
+        if (review.Consent == Consent.Name && review.NothingToDo is null)
         {
             _name = Ui.Input($"Type {review.Environment.Name} to agree", "", mono: true, 14);
             _name.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) { Refused(null); _agree.Tell(); } };
@@ -103,15 +106,21 @@ public sealed class ReviewView : UserPanel
             foreach (var part in ask.Children) { part.VerticalAlignment = VerticalAlignment.Center; }
             foot.Children.Add(ask);
         }
+        var runs = review.Work is null ? "runs" : "does";
         _way = Ui.Text(review.Consent switch
         {
-            Consent.Enter => "Enter or a click runs it.", Consent.Click => "Only a click runs it.", _ => "Then click. No key runs it.",
+            Consent.Enter => $"Enter or a click {runs} it.", Consent.Click => $"Only a click {runs} it.", _ => $"Then click. No key {runs} it.",
         }, 12.5, Ui.Ink3);
+        if (review.NothingToDo is { } none)
+        {
+            foot.Children.Add(Ui.Cells("Auto,*", "Auto", Up(Ui.Icon(Ui.Info, Ui.Ink2, 16)).Margin(0, 2, 8).At(), Ui.Selectable(none, 14.5, Ui.Ink).At(1)));
+            (_agree.IsVisible, _way.IsVisible, _left.IsVisible) = (false, false, false);
+        }
         foot.Children.Add(new WrapPanel { ItemSpacing = 10, LineSpacing = 6, Children = { _agree, _again, back, Up(_way, VerticalAlignment.Center), Up(_left, VerticalAlignment.Center) } });
         foot.Children.Add(_why);
-        Content = Ui.Cells("*", "Auto,*,Auto", place.Band(help.Actor, "Nothing is changed yet. This is what would happen.").At(),
+        Content = Ui.Cells("*", "Auto,*,Auto", place.Band(help.Actor, review.NothingToDo is null ? "Nothing is changed yet. This is what would happen." : "Nothing was changed.").At(),
             Pane.At(0, 1), Ui.Box(foot, Ui.Raised, new(16, 10), new(0, 1, 0, 0)).At(0, 2));
-        this.Named($"Review of {review.Operation.Name} in {review.Environment.Name}, {review.EnvironmentKind}");
+        this.Named($"Review of {(review.Work is null ? review.Operation.Name : $"\"{name}\"")} in {review.Environment.Name}, {review.EnvironmentKind}");
 
         _second = new(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Tell());
         _second.Stop();
@@ -133,7 +142,7 @@ public sealed class ReviewView : UserPanel
         base.OnKeyDown(e);
         if (e.Handled || e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.None) { return; }
         e.Handled = true;
-        if (!_guard.Fresh) { return; }
+        if (!_guard.Fresh || Review.NothingToDo is not null) { return; }
         if (Review.Consent != Consent.Enter) { Refused(Review.Consent == Consent.Name ? "No key agrees to this. Type the name and click the button." : "No key agrees to this. Click the button."); return; }
         if (_agree.Missing() is { } missing) { Refused(missing); return; }
         _agree.Agreed();
@@ -151,7 +160,8 @@ public sealed class ReviewView : UserPanel
             _left.Foreground = left.TotalMinutes >= 2 ? Ui.Ink3 : Ui.Warn;
             return;
         }
-        if (RanOut) { return; }
+        // What does nothing can't grow too old for it.
+        if (RanOut || Review.NothingToDo is not null) { return; }
         RanOut = true;
         _second.Stop();
         (_left.Text, _left.Foreground) = ("This review ran out, and nothing was sent. Check again to see how it is now.", Ui.Warn);
@@ -165,7 +175,7 @@ public sealed class ReviewView : UserPanel
     private static T Up<T>(T c, VerticalAlignment to = VerticalAlignment.Top) where T : Control { c.VerticalAlignment = to; return c; }
 
     private static int Loud(RecordDetail d) =>
-        d.Facts.Count(f => f.Value.Tone is Tone.Attention or Tone.Bad) + d.Sections.Sum(s => !RecordPane.Loud(s) ? 0 : s switch
+        d.Facts.Count(f => f.Value.Tone is Tone.Attention or Tone.Bad) + d.Sections.Sum(s => s is LinesSection || !RecordPane.Loud(s) ? 0 : s switch
         {
             RecordsSection r => Math.Max(1, r.Records.Count(x => x.Cells.Any(v => v.Tone is Tone.Attention or Tone.Bad))),
             ChangesSection c => Math.Max(1, c.Changes.Count(x => x.Notes.Any(n => n.Tone is Tone.Attention or Tone.Bad))),
@@ -173,11 +183,12 @@ public sealed class ReviewView : UserPanel
         });
 
     /// <summary>What the operation does and where, which stand before what changes.</summary>
-    private static IEnumerable<Block> Lead(Review review)
+    private static IEnumerable<Block> Lead(Review review, string name, string? plan)
     {
         yield return new(90, (_, _) => Ui.Down(4,
-            Ui.Across(10, Ui.Text(review.Operation.Name, 16, weight: FontWeight.SemiBold, mono: true), Effects(review.Operation)),
+            Ui.Across(10, Ui.Text(name, 16, weight: FontWeight.SemiBold, mono: review.Work is null), Effects(review.Operation)),
             Ui.Selectable(review.Operation.Summary, 13.5, Ui.Ink)).Margin(16, 8, 16, 6));
+        if (plan is not null) { yield return new(44, (_, _) => Ui.Down(2, Ui.Text("The plan", 12.5, Ui.Ink3), Ui.Selectable(plan, 13, Ui.Ink, mono: true)).Margin(16, 6, 16, 2)); }
         yield return new(44, (_, _) => Ui.Down(2, Ui.Text("Where it writes", 12.5, Ui.Ink3), Where(review)).Margin(16, 6, 16, 8));
         yield return new(30, (_, _) => Ui.Text("What changes", 14, weight: FontWeight.SemiBold).Margin(16, 10, 16, 4));
     }
@@ -188,8 +199,23 @@ public sealed class ReviewView : UserPanel
         return Ui.Text(Inputs.Word(operation), 13, Ui.Of(tone), tone is Tone.Bad or Tone.Attention ? FontWeight.SemiBold : FontWeight.Medium);
     }
 
+    /// <summary>What a review is of: an operation, or a project's work in words.</summary>
+    public static string NameOf(Review review) => review.Work switch
+    {
+        ProjectWork.ApplyPlan => "Apply a plan", ProjectWork.Reset => "Reset the content", ProjectWork.WriteSeed => "Write into the seed", _ => review.Operation.Name,
+    };
+
+    /// <summary>The words on the button.</summary>
+    private static string Does(Review review) => review.Work switch
+    {
+        ProjectWork.ApplyPlan => "Apply the plan", ProjectWork.Reset => "Delete the content and apply the seed", ProjectWork.WriteSeed => $"Write {review.Files:N0} {(review.Files == 1 ? "file" : "files")}", _ => "Run it",
+    };
+
     private static Control Where(Review review) => review.Destination switch
     {
+        _ when review.WritesTo is { } path => Ui.Down(1, Ui.Selectable(path, 13, Ui.Ink, mono: true), Ui.Text("On this machine. Nothing is changed on the host.", 12.5, Ui.Ink3)),
+        null when review.Work == ProjectWork.ApplyPlan => Ui.Selectable("In one changeset, which is published when the plan says so.", 13.5, Ui.Ink),
+        null when review.Work == ProjectWork.Reset => Ui.Selectable("In all content of this environment. It takes effect at once.", 13.5, Ui.Ink),
         null when SyncPull.Is(review.Operation) => Ui.Selectable("In a changeset of its own, which is published at the end, or waits there for approval.", 13.5, Ui.Ink),
         null => Ui.Selectable("In no draft and no changeset. It takes effect on the host.", 13.5, Ui.Ink),
         { Changeset: { } id } d => Ui.Down(1, Ui.Selectable($"In the changeset \"{d.Title}\"", 13.5, Ui.Ink), Ui.Selectable(id.ToString(), 12, Ui.Ink3, mono: true)),
@@ -198,7 +224,8 @@ public sealed class ReviewView : UserPanel
 
     /// <summary>The preview, and last the input exactly as it is sent.</summary>
     private static RecordDetail With(Review review) =>
-        review.Preview with { Sections = [.. review.Preview.Sections, new TextSection("input", "The input that is sent", JsonEdit.TryRead(review.Call.Json, out var json, out _) ? JsonEdit.Pretty(json) : review.Call.Json)] };
+        // What stands for the call of a project's work isn't what is sent.
+        review.Work is not null ? review.Preview : review.Preview with { Sections = [.. review.Preview.Sections, new TextSection("input", "The input that is sent", JsonEdit.TryRead(review.Call.Json, out var json, out _) ? JsonEdit.Pretty(json) : review.Call.Json)] };
 }
 
 /// <summary>How an environment looks where something is about to be changed in it. Everything that isn't known to be harmless looks like production, as <see cref="Consents"/> treats it.</summary>

@@ -20,10 +20,21 @@ namespace Aronia.DevTools.Demo;
 /// <item><c>slow-stop</c>: a stop that is slow (held on <c>Pace</c>'s <c>stop</c>).</item>
 /// <item><c>container-left</c>: a cleanup that leaves the Postgres container running.</item>
 /// <item><c>old-dev</c>: an older CLI (<c>SafeAfterCrash</c> false).</item>
+/// <item><c>plan-large</c>: a plan that is too large to try, so it is only checked, and that the host applies as a run.</item>
+/// <item><c>plan-same</c>: a plan that changes nothing.</item>
+/// <item><c>plan-deletes</c>: a plan that deletes and unpublishes.</item>
+/// <item><c>seed-broken</c>: a seed with 40 errors.</item>
+/// <item><c>seed-missing</c>: no seed.</item>
+/// <item><c>seed-differs</c>: a seed of a hundred thousand lines, of which writing it changes ten thousand.</item>
+/// <item><c>reset-half</c>: a reset whose seed is refused after the content was deleted.</item>
+/// <item><c>reset-lost</c>: a reset without an answer, which is done when it is asked for again.</item>
+/// <item><c>reset-admin</c>: a reset that needs admin rights.</item>
+/// <item><c>files-changed</c>: files that change between the check and the run.</item>
 /// </list>
 /// <see cref="Pace"/> is asked with <c>what</c>: <c>project</c> (about: folder), <c>setup</c> (about: environment),
 /// <c>dev</c> (about: <c>start</c>, <c>saved</c>, <c>running</c> or <c>crash</c>), <c>stop</c> (about: project name) and
-/// <c>abandon</c> (about: project name).
+/// <c>abandon</c> (about: project name). The work with its content asks with <c>check</c> (about: <c>seed</c>, <c>plan</c>, <c>reset</c> or <c>write</c>) and
+/// <c>run</c> (about: <c>files</c>, and then <c>plan</c>, <c>write</c>, or <c>reset</c> and <c>seed</c>).
 /// A folder outside <c>/projects</c> gives <c>example</c>, so that no real path is ever shown.
 /// </summary>
 public sealed class DemoProjects(Pace? pace = null) : IProjects
@@ -40,6 +51,16 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
     public const string SlowStopFolder = "slow-stop";
     public const string ContainerLeftFolder = "container-left";
     public const string OldDevFolder = "old-dev";
+    public const string PlanLargeFolder = "plan-large";
+    public const string PlanSameFolder = "plan-same";
+    public const string PlanDeletesFolder = "plan-deletes";
+    public const string SeedBrokenFolder = "seed-broken";
+    public const string SeedMissingFolder = "seed-missing";
+    public const string SeedDiffersFolder = "seed-differs";
+    public const string ResetHalfFolder = "reset-half";
+    public const string ResetLostFolder = "reset-lost";
+    public const string ResetAdminFolder = "reset-admin";
+    public const string FilesChangedFolder = "files-changed";
     public const string ToolVersion = "0.4.0";
 
     private readonly Pace _pace = pace ?? new();
@@ -120,6 +141,7 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
                     "The project's aronia CLI is too old for this window.",
                     "dotnet tool update --local aronia.cli"),
             },
+            SeedMissingFolder => project with { Seed = null },
             NoHostFolder => project with
             {
                 Dev = null,
@@ -136,19 +158,202 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
 
     public IDevRun Dev(Project project) => new DemoDevRun(project, _pace, UntilSaved);
 
-    private const string NotYet = "The demo can't do this yet.";
+    // Its content: plans, the reset and the seed.
 
-    public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) => NotYet;
+    private const string Seeded = "The content was deleted. The seed wasn't applied.";
+    private int _reviews;
 
-    public Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct) =>
-        Task.FromException<Review>(new DevToolsException(Failure.Refused, NotYet));
+    /// <summary>The reviews that were made and not left yet.</summary>
+    public int Open => _open;
+    private int _open;
 
-    public Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null) =>
-        Task.FromResult<Outcome>(new Outcome.Refused(new DevToolsException(Failure.Refused, NotYet)));
+    private static string KindOf(Project project) => Path.GetFileName(project.Folder.TrimEnd('/')).ToLowerInvariant();
+
+    public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) =>
+        project.Tool is null ? project.ToolProblem?.Message ?? "No aronia CLI was found for this project."
+        : workspace is null || workspace.Environment.Url != project.Dev?.Address ? "The project's local environment isn't open."
+        : !workspace.Environment.Url.IsLoopback || workspace.EnvironmentKind is not ("development" or "test") ? "This is only done in a development environment on this machine."
+        : work != ProjectWork.ApplyPlan && project.Seed is null ? "The project has no seed." : null;
+
+    public async Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct)
+    {
+        if (WhyNot(project, workspace, work) is { } why) { throw new DevToolsException(Failure.Refused, why); }
+        var kind = KindOf(project);
+        var seed = work != ProjectWork.ApplyPlan || plan == project.Seed;
+        await _pace.Wait("check", work switch { ProjectWork.Reset => "reset", ProjectWork.WriteSeed => "write", _ => seed ? "seed" : "plan" }, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (work == ProjectWork.Reset && kind == ResetAdminFolder)
+        {
+            throw new DevToolsException(Failure.Refused, "A reset needs admin rights, and you are signed in without them.", "Sign in with admin rights, then check the reset again.") { NeedsAdmin = true };
+        }
+        if (kind == SeedBrokenFolder && seed && work != ProjectWork.WriteSeed) { throw Broken(); }
+        var review = Made(project, workspace, work, kind);
+        Interlocked.Increment(ref _open);
+        return review;
+    }
+
+    private static DevToolsException Broken() => new(Failure.Refused, "The seed has 40 problems.", "Correct the plan, then check it again.")
+    {
+        Errors = [.. Enumerable.Range(0, 40).Select(i => i % 3 == 0 ? new InputError($"/steps/{i * 2}/fields/heading", "The type 'article' has no field 'heading'. Its fields are title, summary, body, author and topics.")
+            : new InputError($"/steps/{i * 2}/fields/author", $"No step makes 'author-{i}', and no entry has that id."))],
+    };
+
+    /// <summary>What <c>plans.apply</c> says of each step: what it did, to which entry, and nothing of what is in it.</summary>
+    private static string PlanJson(int number, bool dryRun, params (string Action, string Outcome, int Count)[] steps)
+    {
+        var lines = steps.SelectMany(s => Enumerable.Repeat(s, s.Count))
+            .Select((s, i) => $$"""{"index":{{i}},"action":"{{s.Action}}","entry":"{{Id(number, i + 1)}}","outcome":"{{s.Outcome}}"}""");
+        return $$"""{"changeset":"{{Id(number, 0)}}","steps":[{{string.Join(',', lines)}}],"published":true,"dryRun":{{(dryRun ? "true" : "false")}}}""";
+    }
+
+    private static Guid Id(int number, int index) => new(0x0195f3b0, (short)number, 0x7c3d, [0x8e, 0x4f, 0x5a, 0x6b, 0x7c, 0x8d, (byte)(index >> 8), (byte)index]);
+
+    private static RecordDetail Applied(string kind, int number, bool dryRun, bool emptied = false) => Answers.Read("plans.apply", kind switch
+    {
+        // After a reset nothing of the seed is there yet.
+        _ when emptied => PlanJson(number, dryRun, ("create", "created", 40)),
+        PlanSameFolder => PlanJson(number, dryRun, ("create", "unchanged", 14)),
+        PlanDeletesFolder => PlanJson(number, dryRun, ("delete", "deleted", 3), ("unpublish", "unpublished", 2), ("set", "updated", 4), ("create", "unchanged", 9)),
+        _ => PlanJson(number, dryRun, ("create", "created", 5), ("create", "updated", 3), ("move", "moved", 1), ("create", "unchanged", 31)),
+    });
+
+    private DemoWork Made(Project project, IWorkspace workspace, ProjectWork work, string kind)
+    {
+        var number = Interlocked.Increment(ref _reviews);
+        var address = workspace.Environment.Url;
+        var (operation, preview, deletes) = work switch
+        {
+            ProjectWork.Reset => (new Operation("system.reset",
+                "Delete all content and everything derived from it, and keep the schema, sites, users, tokens, webhooks, sync sources and files.", Effect.Destructive, []) { Destructive = true },
+                Answers.Read("system.reset", """{"entries":214,"dryRun":true,"seed":{"steps":40,"problems":0}}"""), true),
+            ProjectWork.WriteSeed => (new Operation("export", "Puts the content of this environment into the seed's files.", Effect.Write, []), Differences(kind), true),
+            _ when kind == PlanLargeFolder => (Apply(), Answers.Read("plans.apply", """
+                {"valid":true,"steps":2400,"problemCount":0,"warnings":[{"code":"localeIgnored","path":"/steps/3","message":"The step sets only fields that are the same in every language, so its locale says nothing."}],
+                "notChecked":[{"what":"Whether the entries that the plan refers to are there"},{"what":"Whether the routes are free"}]}
+                """), true),
+            _ => (Apply(), Applied(kind, number, dryRun: true), kind == PlanDeletesFolder),
+        };
+        return new DemoWork
+        {
+            Number = number, Kind = kind, Work = work, Environment = workspace.Environment, EnvironmentKind = workspace.EnvironmentKind,
+            Operation = operation, Call = new OperationCall(operation.Name, "{}"), Preview = preview, Consent = Consents.For(workspace.EnvironmentKind, address, operation, deletes),
+            Until = DateTimeOffset.UtcNow.AddMinutes(10),
+            WritesTo = work == ProjectWork.WriteSeed ? Path.GetDirectoryName(project.Seed) : null,
+            Files = work == ProjectWork.WriteSeed ? preview.Sections.OfType<LinesSection>().Count() : 0,
+            NothingToDo = kind != PlanSameFolder ? null : work switch { ProjectWork.ApplyPlan => "This plan changes nothing.", ProjectWork.WriteSeed => "The seed already says this.", _ => null },
+            NotShown = work switch
+            {
+                ProjectWork.Reset => ["The seed can't be tried before the content is gone. Its form was checked."],
+                ProjectWork.WriteSeed when kind == PlanSameFolder => [],
+                ProjectWork.WriteSeed => ["These files are overwritten. What isn't in git or in another copy can't be brought back.", "What is only in a changeset isn't included."],
+                _ when kind == PlanLargeFolder => ["The plan is too large to try. Its form was checked, and not what it does to the content."],
+                _ when kind == PlanSameFolder => [],
+                _ => ["The plan's files were uploaded to try it. They stay there."],
+            },
+        };
+        static Operation Apply() => new("plans.apply", "Apply a plan: write its steps into one changeset, and publish it when the plan says so.", Effect.Write, []);
+    }
+
+    /// <summary>What writing the seed would change in its files.</summary>
+    private static RecordDetail Differences(string kind)
+    {
+        List<Section> files = [];
+        if (kind == SeedDiffersFolder)
+        {
+            // One line in ten of a hundred thousand.
+            List<ChangedLine> lines = [];
+            for (var i = 0; i < 10_000; i++)
+            {
+                lines.Add(new(false, i * 10 + 4, $"      summary: What was new in week {i % 52 + 1}"));
+                lines.Add(new(true, i * 10 + 4, $"      summary: What is new in week {i % 52 + 1}, and where to read more of it"));
+            }
+            files.Add(new LinesSection("plan.yaml", "plan.yaml", lines));
+        }
+        else if (kind != PlanSameFolder)
+        {
+            files.Add(new LinesSection("plan.yaml", "plan.yaml",
+            [
+                new(false, 12, "      title: Hello"), new(true, 12, "      title: Hello and welcome"),
+                new(false, 40, "      summary: >-"), new(false, 41, "        A first article."),
+                new(true, 40, "      summary: >-"), new(true, 41, "        A first article, with a summary that goes on for so long that it needs more than one row in a narrow window, and so is an example of a line that nobody has wrapped."),
+                new(true, 88, "  - create: author"), new(true, 89, "    key: author-7"), new(true, 90, "    fields:"), new(true, 91, "      name: Ines Moe"), new(true, 92, "      greeting: \u3053\u3093\u306b\u3061\u306f"),
+            ]));
+            files.Add(new LinesSection("texts/about.md", "texts/about.md", [new(false, 3, "We write about gardens."), new(true, 3, "We write about gardens and parks.")]));
+            files.Add(new LinesSection("texts/history.md", "texts/history.md", [new(true, 1, "# History"), new(true, 2, ""), new(true, 3, "It began with one article.")]) { Note = "A new file, 38 bytes." });
+        }
+        return new RecordDetail("", "export", null, [new("entries", new("214", 214))], files, """{"entries":214}""");
+    }
+
+    public async Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null)
+    {
+        if (review is not DemoWork mine || mine.Left) { return new Outcome.Refused(new DevToolsException(Failure.Refused, "This review was left. Check again.")); }
+        if (mine.NothingToDo is { } nothing) { return new Outcome.Refused(new DevToolsException(Failure.Refused, nothing)); }
+        var name = mine.Environment.Name;
+        // Cancelling ends no waiting that is held, so each step looks for it afterwards.
+        async Task<bool> Step(string what, string doing, string ifStopped)
+        {
+            progress?.Report(new(doing, ifStopped));
+            try { await _pace.Wait("run", what, ct).ConfigureAwait(false); } catch (OperationCanceledException) { }
+            return !ct.IsCancellationRequested;
+        }
+        if (!mine.Started)
+        {
+            if (!await Step("files", "Looking whether the files are as they were.", "Nothing is changed yet, so stopping now changes nothing.").ConfigureAwait(false))
+            {
+                return new Outcome.Refused(new DevToolsException(Failure.Refused, "It was stopped before anything was done."));
+            }
+            if (mine.Kind == FilesChangedFolder) { return new Outcome.Stale("The plan's files have changed: seed/plan.yaml."); }
+            if (DateTimeOffset.UtcNow >= mine.Until) { return new Outcome.Stale("The review is too old. Nothing was sent."); }
+        }
+        mine.Started = true;
+        switch (mine.Work)
+        {
+            case ProjectWork.WriteSeed:
+                await Step("write", "Writing the files.", "The files are written all at once, so it can't be stopped halfway.").ConfigureAwait(false);
+                return new Outcome.Done(mine.Preview with { Sections = [] });
+            case ProjectWork.Reset when !mine.Emptied:
+                var went = await Step("reset", $"Deleting all content in {name}.", "The content is deleted all the same, and then the seed isn't applied.").ConfigureAwait(false);
+                if (mine.Kind == ResetLostFolder && !mine.Asked)
+                {
+                    mine.Asked = true;
+                    return new Outcome.Unknown("The connection closed before the host answered. The content may be deleted.", "Asking again sends the same call with the same key, so the host does nothing twice. Then the seed is applied.");
+                }
+                mine.Emptied = true;
+                if (!went) { return new Outcome.Done(Answers.Read("system.reset", """{"entries":214,"dryRun":false}""") with { State = new(Seeded, Tone: Tone.Attention) }) { SeedNotApplied = true }; }
+                break;
+        }
+        var seeds = mine.Work == ProjectWork.Reset;
+        if (!await Step(seeds ? "seed" : "plan", seeds ? $"Applying the seed to {name}. The content is deleted." : $"Applying the plan to {name}.",
+            seeds ? "The waiting ends, and the seed may be applied all the same." : "The waiting ends, and the plan may be applied all the same.").ConfigureAwait(false))
+        {
+            return new Outcome.Unknown(seeds ? "The waiting was stopped. The content was deleted, and the seed may be applied." : "The waiting was stopped, and not the plan.");
+        }
+        if (seeds && mine.Kind == ResetHalfFolder)
+        {
+            return new Outcome.Refused(new DevToolsException(Failure.Refused, $"{Seeded} The host refused it: a route is taken.", "Correct the seed, then apply it.")
+            {
+                Errors = [new InputError("/steps/7/fields/route", "The route '/about' is used by step 3 too.")],
+            }) { SeedNotApplied = true };
+        }
+        return mine.Kind == PlanLargeFolder ? new Outcome.Done(Answers.Read("plans.apply", """{"changeset":null,"steps":[],"published":false,"dryRun":false}"""), Run: Id(mine.Number, 999))
+            : new Outcome.Done(Applied(mine.Kind, mine.Number, dryRun: false, emptied: seeds), Repeated: mine.Asked && !seeds);
+    }
 
     public void Leave(Review review)
     {
-        // The demo makes no review of a project's work yet.
+        if (review is not DemoWork mine || mine.Left) { return; }
+        mine.Left = true;
+        Interlocked.Decrement(ref _open);
+    }
+
+    private sealed class DemoWork : Review
+    {
+        public required int Number { get; init; }
+        public required string Kind { get; init; }
+        public bool Started { get; set; }
+        public bool Emptied { get; set; }
+        public bool Asked { get; set; }
+        public bool Left { get; set; }
     }
 
     public async Task<SetupReport> CheckSetupAsync(Project project, EnvironmentRef environment, CancellationToken ct)
