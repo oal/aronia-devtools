@@ -2,6 +2,8 @@
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
+using Aronia.Cli;
+using Aronia.Cli.Host;
 using Aronia.DevTools.Core;
 using Aronia.DevTools.Host;
 using Xunit;
@@ -91,6 +93,73 @@ public class WriterAttackTests
         Reply.Json($$"""{"type":"urn:aronia:problem:{{code}}","status":{{status}},"code":"{{code}}","reason":"{{reason}}","detail":"No."}""", status, headers);
 
     private static HttpResponseMessage Broken() => throw new HttpRequestException("reset");
+
+    // ---- Another person's token
+
+    private static string Stored(string token, string? actor, string expires = "2099-01-01T00:00:00Z") =>
+        $$$"""{"version":1,"hosts":{"{{{Base}}}":{"user":{"token":"{{{token}}}","actor":{{{Sample.Json(actor)}}},"expiresAt":"{{{expires}}}","savedAt":"2026-01-01T00:00:00Z","refreshToken":"r-{{{token}}}","issuer":"{{{Base}}}","clientId":"c","resource":"{{{Base}}}","tokenEndpoint":"{{{Base}}}token"} } },"targets":{} }""";
+
+    [Theory(Timeout = 20000)]
+    [InlineData("ada", "ada-2", "ada", true)]
+    [InlineData("ada", "bob", "bob", false)]
+    // An old file without a name: another token may be anybody's.
+    [InlineData(null, "bob", null, false)]
+    [InlineData("ada", "bob", null, false)]
+    public async Task ARenewedTokenIsTheSamePersons(string? actor, string token, string? now, bool renewed)
+    {
+        using var temp = new TempDirectory();
+        var file = Path.Combine(temp.Path, "credentials.json");
+        await File.WriteAllTextAsync(file, Stored("ada", actor));
+        var source = new TokenSource(TestCli.Make(temp.Path, temp.Path), Base, false, "main");
+        Assert.Equal("ada", await source.AcquireAsync(default));
+        // The CLI signs in meanwhile.
+        await File.WriteAllTextAsync(file, Stored(token, now));
+        Assert.Equal(renewed ? token : null, await source.RefreshAsync("ada", default));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AnotherPersonsRefreshTokenIsNotSpent()
+    {
+        using var temp = new TempDirectory();
+        var file = Path.Combine(temp.Path, "credentials.json");
+        await File.WriteAllTextAsync(file, Stored("ada", "ada"));
+        var asked = 0;
+        var context = TestCli.Make(temp.Path, temp.Path, handler: () => new FakeHandler((_, _) =>
+        {
+            asked++;
+            return Reply.Json("""{"access_token":"bob-2","refresh_token":"r","expires_in":3600}""");
+        }));
+        var source = new TokenSource(context, Base, false, "main");
+        await source.AcquireAsync(default);
+        await File.WriteAllTextAsync(file, Stored("bob", "bob", "2020-01-01T00:00:00Z"));
+        Assert.Null(await source.RefreshAsync("ada", default));
+        Assert.Equal(0, asked);
+    }
+
+    [Theory(Timeout = 20000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AReviewIsNeverRunAsAnotherPerson(bool lost)
+    {
+        using var temp = new TempDirectory();
+        var file = Path.Combine(temp.Path, "credentials.json");
+        await File.WriteAllTextAsync(file, Stored("ada", "ada"));
+        var source = new TokenSource(TestCli.Make(temp.Path, temp.Path), Base, false, "main");
+        using var rig = new Rig(await source.AcquireAsync(default), source.RefreshAsync);
+        var review = await rig.CheckAsync();
+        if (lost)
+        {
+            rig.After = _ => Broken();
+            Assert.IsType<Outcome.Unknown>(await rig.RunAsync(review));
+            rig.After = _ => null;
+        }
+        await File.WriteAllTextAsync(file, Stored("bob", "bob"));
+        rig.Revoked.Add("ada");
+        var outcome = await rig.RunAsync(review);
+        Assert.IsType(lost ? typeof(Outcome.Unknown) : typeof(Outcome.Refused), outcome);
+        Assert.Equal(lost ? ["ada"] : [], rig.Done);
+        Assert.DoesNotContain(rig.Reals, r => r.Bearer == "bob");
+    }
 
     // ---- An old review
 
