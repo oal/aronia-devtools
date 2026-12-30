@@ -4,8 +4,8 @@ using Aronia.DevTools.Core;
 namespace Aronia.DevTools.Host;
 
 /// <summary>
-/// Draws the answer of any operation as a record: warnings first, then <c>changes</c> and <c>items</c>, with single values as facts under the names
-/// they have in the JSON. What isn't drawn is in <see cref="RecordDetail.Json"/>, which has the whole answer.
+/// Draws the answer of any operation as a record: warnings first, then <c>changes</c> and <c>items</c>, then every other list and object under its own
+/// name. Single values are facts under the names they have in the JSON. What isn't drawn is in <see cref="RecordDetail.Json"/>, which has the whole answer.
 /// </summary>
 internal static class Answers
 {
@@ -32,7 +32,7 @@ internal static class Answers
         {
             foreach (var property in answer.EnumerateObject())
             {
-                RecordReader.AddFact(facts, property.Name, Cell(property.Name, property.Value));
+                RecordReader.AddFact(facts, property.Name, property.Value.ValueKind == JsonValueKind.Array ? null : Cell(property.Name, property.Value));
             }
             if (List(answer, "warnings") is { } warnings && warnings.GetArrayLength() > 0)
             {
@@ -51,6 +51,17 @@ internal static class Answers
                     Note = more ? More : items.GetArrayLength() == 0 ? "No items." : null,
                 });
             }
+            foreach (var property in answer.EnumerateObject())
+            {
+                if (property.Value.ValueKind == JsonValueKind.Array && property.Name is not ("warnings" or "changes" or "items") && property.Value.GetArrayLength() > 0)
+                {
+                    sections.Add(Records(property.Name, property.Name, property.Value, Tone.Plain));
+                }
+                else if (property.Value.ValueKind == JsonValueKind.Object && Parts(property.Name, property.Value) is { Records.Count: > 0 } parts)
+                {
+                    sections.Add(parts);
+                }
+            }
         }
         return new RecordDetail("", title, null, facts, sections, JsonValues.Pretty(answer));
     }
@@ -58,15 +69,31 @@ internal static class Answers
     private static JsonElement? List(JsonElement answer, string name) =>
         answer.TryGetProperty(name, out var list) && list.ValueKind == JsonValueKind.Array ? list : null;
 
-    /// <summary>A single value, or null for an object, a list and null.</summary>
+    /// <summary>An object's values, one in each row. Those that are null or empty are left out.</summary>
+    private static RecordsSection Parts(string name, JsonElement part) =>
+        new(name, name, [new("name", ColumnKind.Text), new("value", ColumnKind.Text)],
+            [.. Cells(part).Select(c => (c.Name, Value: Cell(c.Name, c.Value))).Where(c => c.Value?.Text is { Length: > 0 }).Select(c => new Record(null, [new Value(c.Name), c.Value!]))]);
+
+    /// <summary>A single value, or a short list on one line. Null for an object, an empty list and null.</summary>
     private static Value? Cell(string name, JsonElement value, Tone tone = Tone.Plain) => value.ValueKind switch
     {
         JsonValueKind.True or JsonValueKind.False => RecordReader.YesNo(value.GetBoolean(), tone),
         JsonValueKind.Number => new Value(value.GetRawText(), JsonValues.Number(value) ?? double.NaN, tone),
         JsonValueKind.String when IsTime(name) && JsonValues.Ticks(value) is not 0 and var ticks => RecordReader.Time(ticks, tone),
         JsonValueKind.String => new Value(value.GetString(), double.NaN, tone),
+        JsonValueKind.Array when Line(value) is { Length: > 0 } line => new Value(line, double.NaN, tone),
         _ => null,
     };
+
+    /// <summary>What a list holds, by the name of each, such as <c>en, nb</c>. A long one ends with how many more there are.</summary>
+    private static string Line(JsonElement list)
+    {
+        const int Shown = 10;
+        var names = list.EnumerateArray().Take(Shown).Select(i => i.ValueKind == JsonValueKind.Object ? Named(i) : JsonValues.ValueText(i) ?? "null");
+        var more = list.GetArrayLength() - Shown;
+        return string.Join(", ", names) + (more > 0 ? $" and {more} more" : "");
+        static string Named(JsonElement item) => First(item, "path", "locale", "title", "name", "key", "type", "id") ?? JsonValues.Compact(item, 60);
+    }
 
     private static bool IsTime(string name) => name == "at" || name.EndsWith("At", StringComparison.Ordinal);
 
