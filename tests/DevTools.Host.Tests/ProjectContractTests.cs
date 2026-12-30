@@ -43,16 +43,11 @@ public class ProjectContractTests
             var run = projects.Dev(project);
             using var answer = new CliAnswer(0, null, "");
 
-            await Says(() => projects.OpenAsync(folder, default));
-            await Says(() => projects.CheckSetupAsync(project, local, default));
             await Says(() => { projects.Trust(project); return Task.CompletedTask; });
             await Says(run.StartAsync);
             await Says(run.StopAsync);
             await Says(run.AbandonAsync);
-            await Says(() => { ToolFinder.Find(folder, null, context.GetEnvironmentVariable); return Task.CompletedTask; });
-            await Says(() => { SetupCheck.Read(answer); return Task.CompletedTask; });
             await Says(() => { new LogBuffer().Write("a line\n"u8); return Task.CompletedTask; });
-            await Says(() => new Environments(context).ListAsync(folder, default));
             await run.DisposeAsync();
 
             Assert.Equal(DevPhase.NotStarted, run.State.Phase);

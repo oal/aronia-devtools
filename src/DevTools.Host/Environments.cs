@@ -45,10 +45,6 @@ public sealed class Environments : IEnvironments
     public Task<IReadOnlyList<EnvironmentRef>> ListAsync(string? projectFolder, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (projectFolder is not null)
-        {
-            throw new DevToolsException(Failure.Unexpected, "Listing the environments of a chosen folder isn't there yet.");
-        }
         var list = new List<EnvironmentRef>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var agent = Agent;
@@ -56,7 +52,9 @@ public sealed class Environments : IEnvironments
         var environmentToken = _context.GetEnvironmentVariable("ARONIA_TOKEN") is { Length: > 0 };
         try
         {
-            var config = ProjectConfig.Find(_context);
+            var config = projectFolder is null
+                ? ProjectConfig.Find(_context)
+                : ProjectReader.FindConfig(projectFolder, _context);
             if (config is not null)
             {
                 foreach (var (name, url) in config.Environments)
