@@ -486,7 +486,7 @@ public class WriterTests
     [InlineData(401, "unauthenticated", "invalidToken", typeof(Outcome.Unknown))]
     [InlineData(503, "unavailable", "schemaPending", typeof(Outcome.Unknown))]
     [InlineData(409, "conflict", "revisionMismatch", typeof(Outcome.Refused))]
-    [InlineData(400, "usage", "badConfirmToken", typeof(Outcome.Stale))]
+    [InlineData(400, "usage", "badConfirmToken", typeof(Outcome.Unknown))]
     public async Task ARefusalAfterALostAnswer(int status, string code, string reason, Type outcome)
     {
         using var rig = new Rig { Renew = (_, _) => Task.FromResult<string?>(null) };

@@ -161,7 +161,59 @@ public class WriterAttackTests
         Assert.DoesNotContain(rig.Reals, r => r.Bearer == "bob");
     }
 
+    // ---- Said not to be done although it may be
+
+    [Fact(Timeout = 20000)]
+    public async Task ATokenThatRanOutWhileTheFirstSendingStillRunsSaysNothing()
+    {
+        // The host looks for a result, finds none yet, and refuses the token. The first sending is carried out a moment later.
+        using var rig = new Rig { ConfirmToken = Token, Before = number => number == 1 ? Broken() : number == 2 ? Problem(400, "usage", "badConfirmToken") : null };
+        var review = await rig.CheckAsync();
+        Assert.IsType<Outcome.Unknown>(await rig.RunAsync(review));
+        // It can still be asked for.
+        Assert.IsType<Outcome.Done>(await rig.RunAsync(review));
+    }
+
     // ---- An old review
+
+    [Theory(Timeout = 20000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOldReviewIsOnlyAskedAboutAndNeverDoneForTheFirstTime(bool arrived)
+    {
+        using var rig = new Rig();
+        var review = await rig.CheckAsync();
+        rig.Before = _ => arrived ? null : Broken();
+        rig.After = _ => Broken();
+        Assert.IsType<Outcome.Unknown>(await rig.RunAsync(review));
+        (rig.Before, rig.After) = (_ => null, _ => null);
+        rig.Clock.Advance(TimeSpan.FromHours(22));
+        var outcome = await rig.RunAsync(review);
+        if (arrived)
+        {
+            Assert.True(Assert.IsType<Outcome.Done>(outcome).Repeated);
+        }
+        else
+        {
+            Assert.IsType<Outcome.Unknown>(outcome);
+        }
+        Assert.Equal(arrived ? 1 : 0, rig.Done.Count);
+        Assert.Single(rig.Reals.Select(r => r.Key).Distinct());
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AReviewThatGetsOldWhileItWaitsAfterALostAnswerIsOnlyAskedAbout()
+    {
+        Rig? made = null;
+        using var rig = made = new Rig(delay: (wait, _) =>
+        {
+            made!.Clock.Advance(wait);
+            return Task.CompletedTask;
+        });
+        rig.Before = number => number switch { 1 => Broken(), 2 => Problem(429, "rate_limited", "tooManyRequests", ("Retry-After", "900")), _ => null };
+        Assert.IsType<Outcome.Unknown>(await rig.RunAsync(await rig.CheckAsync()));
+        Assert.Empty(rig.Done);
+    }
 
     [Fact(Timeout = 20000)]
     public async Task AClockSetBackDoesNotKeepAReviewFresh()

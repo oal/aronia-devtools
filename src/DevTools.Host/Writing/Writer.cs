@@ -81,7 +81,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
             throw Refuse($"{call.Operation} writes with GET, which isn't supported. Nothing was sent.");
         }
 
-        var answer = await SendAsync(WriteCall.Try(request), null, ct).ConfigureAwait(false);
+        var answer = await SendAsync(() => WriteCall.Try(request), null, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (answer.Lost != Lost.None)
         {
@@ -161,7 +161,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         }
 
         var (operation, request) = (review.Operation, review.Request);
-        var answer = await SendAsync(WriteCall.Agreed(request, review.Key, review.ConfirmToken), review, ct).ConfigureAwait(false);
+        var answer = await SendAsync(() => Agreed(review), review, ct).ConfigureAwait(false);
         if (answer.Lost != Lost.None)
         {
             return Unknown(review, answer.Lost == Lost.Cancelled ? "The waiting was stopped, and not the call." : session.Unreachable(answer).Message);
@@ -181,6 +181,11 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         }
         // The host looks the key up before it compares the token, so these also tell that an earlier sending has no result.
         var said = (HostStatusException)problem.InnerException!;
+        if (review.MayHaveRun && said.Reason == "badConfirmToken")
+        {
+            // The token was good when it was first sent. That sending may still be running, and has no result until it ends.
+            return Unknown(review, "The host has no result of it so far.", "Ask again in a while, or look at what it changes before you check it again.");
+        }
         if (said.Code == "needs_confirmation" || said.Reason is "approvalStale" or "badConfirmToken")
         {
             return new Outcome.Stale(problem.Message);
@@ -196,6 +201,13 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
     /// <summary>Whether a review no longer holds. The host's time for its token counts too, but never makes a review hold longer than the rule says.</summary>
     private bool TooOld(Checked review) => session.Now >= review.Until || session.Elapsed - review.Made >= ReviewLifetime;
 
+    /// <summary>
+    /// The call that a person agreed to. When the review has become too old without a token of the host's, it goes with one that no host gave:
+    /// the host looks the key up first and answers with the result, and refuses the token if there is none. So an old review is asked
+    /// about, and never carried out for the first time.
+    /// </summary>
+    private WriteCall Agreed(Checked review) => WriteCall.Agreed(review.Request, review.Key, review.ConfirmToken ?? (TooOld(review) ? "arc_too-old" : null));
+
     private static Outcome.Unknown Unknown(Checked review, string why, string? hint = null)
     {
         review.MayHaveRun = true;
@@ -206,9 +218,10 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
     /// The one place that sends a dry run (no <paramref name="review"/>) or an agreed call, and sends the very same one again: once after a broken
     /// connection, once with a new token after a 401, and up to three times when the host asks it to wait. Throws only when nothing was sent.
     /// </summary>
-    private async Task<HostAnswer> SendAsync(WriteCall call, Checked? review, CancellationToken ct)
+    private async Task<HostAnswer> SendAsync(Func<WriteCall> make, Checked? review, CancellationToken ct)
     {
         var (resent, renewed, waits) = (false, false, 0);
+        var call = make();
         var answer = await session.SendAsync(call, ct).ConfigureAwait(false);
         while (true)
         {
@@ -243,6 +256,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
                     // Too old to send again. What the host refused wasn't carried out.
                     return answer;
                 }
+                call = make();
                 answer = await session.SendAsync(call, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
