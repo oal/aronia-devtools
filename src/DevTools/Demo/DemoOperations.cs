@@ -13,13 +13,15 @@ namespace Aronia.DevTools.Demo;
 //   changesets.create {"title":"Spring campaign","description":"Landing page and articles"}
 //   CheckAsync gives a review; RunAsync gives Outcome.Done with a new changeset.
 //
-// Done with a secret:
+// Done with a secret, and a new review makes a new token:
 //   tokens.create {"name":"Import script","scopes":["content:read","content:write"],"expiresAt":"2027-06-01T00:00:00Z"}
-//   RunAsync gives Outcome.Done whose answer has the secret.
+//   RunAsync gives Outcome.Done with a secret.
+//   A new review of the same input gives Outcome.Done with Repeated = false and another token's secret.
 //
-// Repeated without the secret:
-//   the same tokens.create input again, with a new review
-//   RunAsync gives Outcome.Done with Repeated = true, the same answer, and no secret.
+// Unknown and then done with Repeated = true, without the secret:
+//   tokens.create {"name":"Lost answer"}
+//   The first RunAsync gives Outcome.Unknown, which does not end the review.
+//   The second RunAsync of the same review gives Outcome.Done with Repeated = true and no secret.
 //
 // A run that goes on:
 //   jobs.run {"job":"search-index","input":{"limit":500,"minScore":0.75,"types":["article"]}}
@@ -37,24 +39,20 @@ namespace Aronia.DevTools.Demo;
 //   changesets.publish {"changeset":"0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01","contentHash":"sha256:stale"}
 //   CheckAsync gives a review; RunAsync gives Outcome.Stale.
 //
-// Unknown and then done on the second try:
-//   webhooks.test {"webhook":"webhook-0"}
-//   The first RunAsync gives Outcome.Unknown, which does not end the review; the second gives Outcome.Done.
-//
 // MayHaveRun from a check:
 //   schema.apply {"allowDestructive":true,"plan":"sha256:no-dry-run"}
 //   CheckAsync throws DevToolsException with MayHaveRun = true.
 
 /// <summary>
 /// The operations of the made-up hosts. Names, inputs and answers follow the Authoring API's own operations.
-/// A completed call changes only the memory of this object: it remembers the answer for a repeated call, and the
-/// titles of changesets it made.
+/// A completed call changes only the memory of this object: it remembers the titles of changesets it made.
 /// </summary>
 public sealed class DemoOperations
 {
     public static readonly string[] JobNames = ["publish-scheduled", "search-index", "image-renditions", "webhook-delivery", "prune-history", "link-check", "statistics-rollup"];
-    public const string SampleTokenSecret = "aru_demo_secret_shown_once";
-    private static readonly Guid SampleRunId = new("0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90");
+    public const string LostAnswerName = "Lost answer";
+    public const string DryRunSecret = "aru_demo_dry_run_never_works";
+    public const int PageSize = 20;
     private static readonly Guid SampleEntryId = new("0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e02");
     private static readonly Guid SampleChangesetId = new("0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01");
 
@@ -75,10 +73,9 @@ public sealed class DemoOperations
     private readonly Func<string, string, CancellationToken, Task> _ask;
     private readonly Func<DateTimeOffset> _now;
     private readonly IReadOnlyList<Operation> _operations;
-    private readonly Dictionary<string, (RecordDetail Full, RecordDetail Redacted)> _completed = [];
     private readonly Dictionary<string, string> _changesetTitles = [];
     private readonly Lock _lock = new();
-    private int _changesetCounter = 1000;
+    private int _reviewCounter;
 
     public DemoOperations(EnvironmentRef environment, string kind, DemoContent content,
         Func<string, string, CancellationToken, Task> ask, Func<DateTimeOffset>? now = null)
@@ -140,7 +137,10 @@ public sealed class DemoOperations
         }
         if (operation.Effect == Effect.Read)
         {
-            throw new DevToolsException(Failure.Refused, $"'{operation.Name}' only reads, so there is nothing to check.", "Use ReadAsync.") { Errors = [new InputError("", "This operation only reads.")] };
+            throw new DevToolsException(Failure.Refused, $"'{operation.Name}' only reads, so there is nothing to review.", "Use ReadAsync.")
+            {
+                Errors = [new InputError("", "This operation only reads.")],
+            };
         }
         using var doc = Parse(call);
         var errors = Validate(operation, doc.RootElement, checkLayer: true);
@@ -153,59 +153,73 @@ public sealed class DemoOperations
         {
             throw new DevToolsException(Failure.Unexpected,
                 "The dry run's answer didn't say that it was one, so the call may have been carried out.",
-                "Check the content before asking again.") { MayHaveRun = true };
+                "Look at what it changes before you try again.") { MayHaveRun = true };
         }
-        var destination = DestinationOf(operation, doc.RootElement);
-        var consent = Consents.For(_kind, _environment.Url, operation);
-        return new DemoReview(this, operation, call, Preview(operation, doc.RootElement, destination), consent, _now().AddMinutes(10))
+        var number = Interlocked.Increment(ref _reviewCounter);
+        var previewJson = BuildJson(operation, doc.RootElement, number, dryRun: true, secret: true);
+        using var previewDoc = JsonDocument.Parse(previewJson);
+        return new DemoReview(this, operation, call, Host.Answers.Read(operation.Name, previewDoc.RootElement),
+            Consents.For(_kind, _environment.Url, operation), _now().AddMinutes(10), number)
         {
-            Destination = destination,
-            NotShown = NotShownOf(operation.Name),
+            Destination = DestinationOf(operation, doc.RootElement),
+            NotShown = NotShownOf(operation, previewDoc.RootElement),
         };
     }
 
+    /// <summary>
+    /// A review is sent by one call at a time. A second call while it runs, or after it has ended, gives the same
+    /// outcome and sends nothing. Only a review whose last sending was Unknown goes on.
+    /// </summary>
     public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct)
     {
         if (review is not DemoReview mine || !ReferenceEquals(mine.Owner, this))
         {
-            throw new DevToolsException(Failure.Refused, "This review was not made by this environment.", "Check the operation again in this environment.");
+            throw new ArgumentException("The review wasn't made by this workspace. Nothing was sent.", nameof(review));
         }
-        if (mine.Ended)
+        if (mine.Consent == Consent.Name && !string.Equals(typedName, mine.Environment.Name, StringComparison.Ordinal))
         {
-            return new Outcome.Refused(new DevToolsException(Failure.Refused, "This review has already ended.", "Check the operation again to make a new review."));
+            return new Outcome.Refused(new DevToolsException(Failure.Refused, $"Type the environment's name, {mine.Environment.Name}, to run this. Nothing was sent."));
         }
-        if (_now() >= mine.Until)
+        Task<Outcome> run;
+        lock (mine.Lock)
         {
-            mine.Ended = true;
-            return new Outcome.Stale("This review is more than ten minutes old. Check the operation again and ask again.");
+            if (mine.Run is null || (mine.Run.IsCompleted && (!mine.Run.IsCompletedSuccessfully || mine.Run.Result is Outcome.Unknown)))
+            {
+                mine.Run = Task.Run(() => DeliverAsync(mine, ct), CancellationToken.None);
+            }
+            run = mine.Run;
         }
-        if (mine.Consent == Consent.Name && !string.Equals(typedName, _environment.Name, StringComparison.Ordinal))
-        {
-            return new Outcome.Refused(new DevToolsException(Failure.Refused, $"Type the environment's name, {_environment.Name}, to agree.", "Nothing was sent."));
-        }
+        return await run.ConfigureAwait(false);
+    }
 
-        var operation = For(mine.Call);
-        using var doc = Parse(mine.Call);
-        var errors = Validate(operation, doc.RootElement, checkLayer: true);
-        if (errors.Count > 0)
+    private async Task<Outcome> DeliverAsync(DemoReview review, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var now = _now();
+        if (!review.MayHaveRun && now >= review.Until)
         {
-            mine.Ended = true;
-            return new Outcome.Refused(InputRefused(operation.Name, errors));
+            return new Outcome.Stale("The review is too old. Nothing was sent.");
         }
+        if (review.MayHaveRun && now >= review.Until.AddHours(23))
+        {
+            return new Outcome.Unknown("It may have been carried out. It wasn't sent again, because the host no longer remembers the first sending and could do it twice.",
+                "Look at what it changes before you check it again.");
+        }
+        var operation = For(review.Call);
+        using var doc = Parse(review.Call);
         try
         {
             await _ask("run", operation.Name, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return new Outcome.Unknown("The call was sent and the waiting stopped. It may have been carried out.",
-                "Run the same review again: it asks with the same key.");
+            review.MayHaveRun = true;
+            return Unknown("The waiting was stopped, and not the call.");
         }
-
-        if (operation.Name == "entries.update" && doc.RootElement.TryGetProperty("baseRevision", out var baseRevision) && TryInteger(baseRevision, out var revision) && revision == 999)
+        if (operation.Name == "entries.update" && doc.RootElement.TryGetProperty("baseRevision", out var baseRevision)
+            && TryInteger(baseRevision, out var revision) && revision == 999)
         {
-            mine.Ended = true;
             var problem = new DevToolsException(Failure.Refused, $"The host refused the input for '{operation.Name}'.", "Read the entry again and use its current revision.")
             {
                 Errors = [new InputError("/baseRevision", $"The draft is at revision 8, not {revision}.")],
@@ -214,34 +228,31 @@ public sealed class DemoOperations
         }
         if (IsStale(operation.Name, doc.RootElement))
         {
-            mine.Ended = true;
             return new Outcome.Stale("The changeset has changed since it was checked. Check again and ask again.");
         }
-        if (IsUnknownOnce(operation.Name, doc.RootElement) && !mine.Retried)
+        if (IsLostAnswer(operation.Name, doc.RootElement) && !review.MayHaveRun)
         {
-            mine.Retried = true;
-            return new Outcome.Unknown("The connection closed before the host answered. It may have been carried out.",
-                "Run the same review again: it asks with the same key.");
+            review.MayHaveRun = true;
+            return Unknown("The connection closed before the host answered.");
         }
-
-        var key = KeyOf(mine.Call);
-        lock (_lock)
+        var repeated = review.MayHaveRun;
+        var json = BuildJson(operation, doc.RootElement, review.Number, dryRun: false, secret: !repeated);
+        if (operation.Name == "changesets.create" && Str(doc.RootElement, "title") is { } title)
         {
-            if (_completed.TryGetValue(key, out var earlier))
+            lock (_lock)
             {
-                mine.Ended = true;
-                return new Outcome.Done(earlier.Redacted, Repeated: true);
+                _changesetTitles[ChangesetIdOf(review.Number)] = title;
             }
         }
-
-        var answer = Answer(operation, doc.RootElement);
-        lock (_lock)
-        {
-            _completed[key] = answer;
-        }
-        mine.Ended = true;
-        return new Outcome.Done(answer.Full, Repeated: false, Run: operation.Name == "jobs.run" ? SampleRunId : null);
+        return new Outcome.Done(Host.Answers.Read(operation.Name, json), Repeated: repeated,
+            Run: operation.Name == "jobs.run" ? RunIdOf(review.Number) : null);
     }
+
+    private static Outcome.Unknown Unknown(string why) =>
+        new($"It may have been carried out. {why}", "Ask again: the call is sent with the same key, so that it isn't done twice.");
+
+    private static bool IsLostAnswer(string operation, JsonElement input) =>
+        operation == "tokens.create" && Str(input, "name") == LostAnswerName;
 
     public async Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct)
     {
@@ -342,8 +353,6 @@ public sealed class DemoOperations
         return new FoundEntries(page, next);
     }
 
-    public const int PageSize = 20;
-
     private static string? PathOf(string text)
     {
         if (text.StartsWith('/'))
@@ -411,13 +420,8 @@ public sealed class DemoOperations
     private static DevToolsException InputRefused(string name, IReadOnlyList<InputError> errors) =>
         new(Failure.Refused, $"The input for '{name}' is invalid.", "Correct the values and try again.") { Errors = errors };
 
-    private static string KeyOf(OperationCall call) => call.Operation + "\n" + call.Json.Trim();
-
     private static bool IsStale(string operation, JsonElement input) =>
         operation == "changesets.publish" && Str(input, "contentHash") == "sha256:stale";
-
-    private static bool IsUnknownOnce(string operation, JsonElement input) =>
-        operation == "webhooks.test" && Str(input, "webhook") == "webhook-0";
 
     private static bool IsMayHaveRun(string operation, JsonElement input) =>
         operation == "schema.apply" && Str(input, "plan") == "sha256:no-dry-run";
@@ -693,7 +697,7 @@ public sealed class DemoOperations
                 return new Destination(id, _changesetTitles.TryGetValue(changeset, out var title) ? title : "Changeset " + changeset);
             }
         }
-        return new Destination(null, "Shared draft");
+        return new Destination(null, "The shared draft");
     }
 
     private static Guid ToGuid(string text)
@@ -706,615 +710,68 @@ public sealed class DemoOperations
         return new Guid(hash.AsSpan(0, 16));
     }
 
-    private static IReadOnlyList<string> NotShownOf(string operation) => operation switch
+    private static IReadOnlyList<string> NotShownOf(Operation operation, JsonElement answer)
     {
-        "jobs.run" => ["What the job does when the worker runs it: the answer only says that it was queued."],
-        "schema.apply" => ["The rows each schema step would touch: the demo shows the step count only."],
-        "system.reset" => ["The reset counts entries; the demo keeps its content in memory."],
-        _ => [],
+        var sentences = new List<string>();
+        if (operation.Name == "jobs.run")
+        {
+            sentences.Add("The dry run only shows that the job can be queued, and not what the job will do.");
+        }
+        if (answer.ValueKind == JsonValueKind.Object && answer.TryGetProperty("warnings", out var warnings) && warnings.ValueKind == JsonValueKind.Array
+            && warnings.EnumerateArray().Any(w => w.ValueKind == JsonValueKind.Object && Str(w, "code") == "notDryRun"))
+        {
+            sentences.Add("The plan is too large for a dry run, so its steps weren't tried.");
+        }
+        if (answer.ValueKind == JsonValueKind.Object && (Str(answer, "secret") ?? Str(answer, "token") ?? Str(answer, "link")) is not null)
+        {
+            sentences.Add("The secret or link in this dry run never works. The real one is shown once, when the call is done.");
+        }
+        return sentences;
+    }
+
+    private string BuildJson(Operation operation, JsonElement input, int number, bool dryRun, bool secret) => operation.Name switch
+    {
+        "entries.find" => EntriesFindJson(input, out _),
+        "entries.get" => EntriesGetJson(input),
+        "statistics.pages" => StatisticsJson(input),
+        "entries.update" => EntryWriteJson(operation, input, number, dryRun, "update"),
+        "entries.create" => EntryWriteJson(operation, input, number, dryRun, "create"),
+        "entries.publish" => EntryWriteJson(operation, input, number, dryRun, "publish"),
+        "entries.delete" => EntryWriteJson(operation, input, number, dryRun, "delete"),
+        "entries.move" => EntryWriteJson(operation, input, number, dryRun, "move"),
+        "drafts.resolveConflicts" => EntryWriteJson(operation, input, number, dryRun, "conflicts"),
+        "changesets.create" => ChangesetJson(input, number, "open"),
+        "changesets.publish" => ChangesetPublishJson(input, number, dryRun),
+        "changesets.approve" => ChangesetJson(input, number, "approved"),
+        "jobs.run" => JobRunJson(input, number),
+        "tokens.create" => TokenJson(input, number, dryRun, secret),
+        "webhooks.test" => WebhookTestJson(input, number),
+        "schema.apply" => SchemaApplyJson(dryRun),
+        "system.reset" => SystemResetJson(dryRun),
+        "forms.list" => """{"items":[]}""",
+        _ => "{}",
     };
 
-    private RecordDetail Preview(Operation operation, JsonElement input, Destination? destination)
+    private static Guid IdOf(int number, byte tail) =>
+        new(0x0195f3a2, 0x5b1c, 0x7d2e, 0x8f, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, (byte)(number >> 8), tail);
+
+    private static Guid RunIdOf(int number) => IdOf(number, 0x30);
+
+    private static string ChangesetIdOf(int number) => "cs-" + (1000 + number).ToString(CultureInfo.InvariantCulture);
+
+    private static string SecretOf(int number, string kind)
     {
-        var consent = Consents.For(_kind, _environment.Url, operation);
-        List<Fact> facts =
-        [
-            F("Operation", operation.Name),
-            F("Effect", operation.Effect.ToString().ToLowerInvariant()),
-            F("Environment", $"{_environment.Name} ({_environment.Url.Host})"),
-            F("Writes", destination?.Title ?? (operation.Effect == Effect.Read ? "nothing" : "the host's published content"), destination is null ? Tone.Quiet : Tone.Plain),
-            F("Consent", consent.ToString().ToLowerInvariant()),
-        ];
-        List<Section> sections = [];
-        var changes = changesOf(input);
-        if (changes.Count > 0)
-        {
-            sections.Add(new ChangesSection("changes", "Changes", [.. changes.Select(c => new Change(c.Key, new Value("update"), null, [c]))]));
-        }
-        if (operation.Name == "jobs.run" && Str(input, "job") is { } job)
-        {
-            facts.Add(F("Job", job));
-        }
-        if (operation.Name == "system.reset")
-        {
-            facts.Add(F("Warning", "This deletes all content of the demo host.", Tone.Bad));
-        }
-        if (operation.Name == "schema.apply" && input.TryGetProperty("allowDestructive", out var allow) && allow.ValueKind == JsonValueKind.True)
-        {
-            facts.Add(F("Warning", "This also runs destructive steps, such as prunes.", Tone.Attention));
-        }
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteBoolean("dryRun", true);
-            w.WritePropertyName("input");
-            input.WriteTo(w);
-            w.WriteEndObject();
-        });
-        return new RecordDetail("dry-run:" + operation.Name, "Dry run of " + operation.Name, new Value("dry run", Tone: Tone.Attention), facts, sections, json);
+        var prefix = kind switch { "service" => "ars_", "read" => "arr_", _ => "aru_" };
+        return prefix + "demo_" + number.ToString("x8", CultureInfo.InvariantCulture);
     }
 
-    private static List<FieldChange> changesOf(JsonElement input)
-    {
-        var list = new List<FieldChange>();
-        if (input.TryGetProperty("set", out var set) && set.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var property in set.EnumerateObject())
-            {
-                list.Add(new FieldChange(property.Name, null, TextOf(property.Value)));
-            }
-        }
-        else if (input.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var property in fields.EnumerateObject())
-            {
-                list.Add(new FieldChange(property.Name, null, TextOf(property.Value)));
-            }
-        }
-        return list;
-    }
-
-    private (RecordDetail Full, RecordDetail Redacted) Answer(Operation operation, JsonElement input)
-    {
-        // The answer is built against the input while its document is open, so the same call can be made twice.
-        return operation.Name switch
-        {
-            "entries.create" => One(EntriesCreate(operation, input)),
-            "entries.update" => One(EntriesUpdate(operation, input)),
-            "entries.publish" => One(EntriesPublish(operation, input)),
-            "entries.delete" => One(EntriesDelete(operation, input)),
-            "entries.move" => One(EntriesMove(operation, input)),
-            "drafts.resolveConflicts" => One(ResolveConflicts(operation, input)),
-            "changesets.create" => One(ChangesetCreate(operation, input)),
-            "changesets.publish" => One(ChangesetPublish(operation, input)),
-            "changesets.approve" => One(ChangesetApprove(operation, input)),
-            "jobs.run" => One(JobsRun(operation, input)),
-            "tokens.create" => (TokensCreate(operation, input, secret: true), TokensCreate(operation, input, secret: false)),
-            "webhooks.test" => One(WebhooksTest(operation, input)),
-            "schema.apply" => One(SchemaApply(operation, input)),
-            "system.reset" => One(SystemReset(operation, input)),
-            _ => throw new DevToolsException(Failure.NotFound, $"There is no runner for '{operation.Name}' in the demo."),
-        };
-
-        static (RecordDetail Full, RecordDetail Redacted) One(RecordDetail detail) => (detail, detail);
-    }
-
-    private (DemoType Type, int Row, Guid Id, string Title, string Status, string? Url, string Locale) Resolve(JsonElement input)
-    {
-        var text = Str(input, "entry");
-        var locale = Str(input, "locale") ?? "en";
-        var fallback = _content["article"];
-        if (text is not null && Guid.TryParse(text, out var id))
-        {
-            foreach (var t in _content.Types)
-            {
-                if (t.RowOf(id) is { } row)
-                {
-                    return (t, row, id, t.Title(row), t.Status(row), UrlOf(t, row), locale);
-                }
-            }
-            return (fallback, 0, id, fallback.Title(0), fallback.Status(0), UrlOf(fallback, 0), locale);
-        }
-        return (fallback, 0, fallback.Id(0), fallback.Title(0), fallback.Status(0), UrlOf(fallback, 0), locale);
-    }
-
-    private RecordDetail EntriesCreate(Operation operation, JsonElement input)
-    {
-        var typeKey = Str(input, "type") ?? "article";
-        var type = _content.Types.FirstOrDefault(t => t.Key == typeKey) ?? _content["article"];
-        var locale = Str(input, "locale") ?? "en";
-        var destination = DestinationOf(operation, input);
-        var id = Str(input, "id") is { } given && Guid.TryParse(given, out var givenId) ? givenId : SampleEntryId;
-        var fields = input.TryGetProperty("fields", out var f) && f.ValueKind == JsonValueKind.Object ? f : default;
-        var title = fields.ValueKind == JsonValueKind.Object && (Str(fields, "heading") ?? Str(fields, "name") ?? Str(fields, "title")) is { Length: > 0 } name
-            ? name : $"New {typeKey}";
-        List<FieldChange> changes = [];
-        if (fields.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var p in fields.EnumerateObject())
-            {
-                changes.Add(new FieldChange(p.Name, null, TextOf(p.Value)));
-            }
-        }
-        var at = _now();
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteStartObject("entry");
-            w.WriteString("id", id);
-            w.WriteString("type", typeKey);
-            w.WriteString("locale", locale);
-            w.WriteStartObject("sys");
-            w.WriteString("status", "draft");
-            w.WriteString("title", title);
-            w.WriteString("url", UrlFor(title, typeKey));
-            w.WriteNumber("revision", 1);
-            w.WriteEndObject();
-            w.WriteEndObject();
-            WriteTarget(w, destination);
-            w.WriteStartObject("draft");
-            w.WriteNumber("revision", 1);
-            WriteStrings(w, "changedFields", changes.Select(c => c.Key));
-            w.WriteStartArray("conflicts");
-            w.WriteEndArray();
-            w.WriteEndObject();
-            w.WriteStartArray("otherLocales");
-            w.WriteEndArray();
-            WriteChanges(w, changes);
-            w.WriteStartArray("warnings");
-            w.WriteEndArray();
-            w.WriteBoolean("unchanged", false);
-            w.WriteBoolean("dryRun", false);
-            w.WriteEndObject();
-        });
-        return new RecordDetail(id.ToString(), title, new Value("draft", Tone: Tone.Attention),
-            [F("Entry", id.ToString()), F("Type", typeKey), F("Locale", locale), F("Writes", destination?.Title ?? "the host"), FAt("Created", at)],
-            changes.Count == 0 ? [] : [new ChangesSection("changes", "Changes", [.. changes.Select(c => new Change(c.Key, new Value("create"), null, [c]))])],
-            json);
-    }
-
-    private RecordDetail EntriesUpdate(Operation operation, JsonElement input)
-    {
-        var entry = Resolve(input);
-        var destination = DestinationOf(operation, input);
-        var changes = changesOf(input);
-        var revision = input.TryGetProperty("baseRevision", out var b) && TryInteger(b, out var baseRevision) ? baseRevision + 1 : 8;
-        var at = _now();
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteStartObject("entry");
-            w.WriteString("id", entry.Id);
-            w.WriteString("type", entry.Type.Key);
-            w.WriteString("locale", entry.Locale);
-            w.WriteStartObject("sys");
-            w.WriteString("status", "changed");
-            w.WriteString("title", entry.Title);
-            WriteNullable(w, "url", entry.Url);
-            w.WriteNumber("revision", revision);
-            w.WriteEndObject();
-            w.WriteEndObject();
-            WriteTarget(w, destination);
-            w.WriteStartObject("draft");
-            w.WriteNumber("revision", revision);
-            WriteStrings(w, "changedFields", changes.Select(c => c.Key));
-            w.WriteStartArray("conflicts");
-            w.WriteEndArray();
-            w.WriteEndObject();
-            w.WriteStartArray("otherLocales");
-            w.WriteEndArray();
-            WriteChanges(w, changes);
-            w.WriteStartArray("warnings");
-            w.WriteEndArray();
-            w.WriteBoolean("unchanged", changes.Count == 0);
-            w.WriteBoolean("dryRun", false);
-            w.WriteEndObject();
-        });
-        return new RecordDetail(entry.Id.ToString(), entry.Title, new Value("changed", Tone: Tone.Attention),
-            [F("Entry", entry.Title), F("Type", entry.Type.Key), F("Locale", entry.Locale), F("Revision", revision.ToString(CultureInfo.InvariantCulture)), F("Writes", destination?.Title ?? "the host"), FAt("Updated", at)],
-            changes.Count == 0 ? [] : [new ChangesSection("changes", "Changes", [.. changes.Select(c => new Change(c.Key, new Value("update"), null, [c]))])],
-            json);
-    }
-
-    private RecordDetail EntriesPublish(Operation operation, JsonElement input)
-    {
-        var entry = Resolve(input);
-        var locales = StringsOf(input, "locales");
-        if (locales.Count == 0)
-        {
-            locales = ["en"];
-        }
-        var at = _now();
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteStartObject("entry");
-            w.WriteString("id", entry.Id);
-            w.WriteString("type", entry.Type.Key);
-            w.WriteString("locale", entry.Locale);
-            w.WriteEndObject();
-            w.WriteStartObject("published");
-            w.WriteString("version", "v8");
-            w.WriteNumber("number", 8);
-            WriteStrings(w, "locales", locales);
-            w.WriteStartArray("routes");
-            foreach (var locale in locales)
-            {
-                w.WriteStringValue(entry.Url is null ? UrlFor(entry.Title, entry.Type.Key, locale) : entry.Url);
-            }
-            w.WriteEndArray();
-            w.WriteEndObject();
-            w.WriteStartArray("changes");
-            w.WriteEndArray();
-            w.WriteStartArray("warnings");
-            w.WriteEndArray();
-            w.WriteBoolean("unchanged", false);
-            w.WriteBoolean("dryRun", false);
-            w.WriteEndObject();
-        });
-        return new RecordDetail(entry.Id.ToString(), entry.Title, new Value("published", Tone: Tone.Good),
-            [F("Entry", entry.Title), F("Type", entry.Type.Key), F("Version", "v8"), F("Locales", string.Join(", ", locales)), F("Route", entry.Url ?? UrlFor(entry.Title, entry.Type.Key)), FAt("Published", at)],
-            [], json);
-    }
-
-    private RecordDetail EntriesDelete(Operation operation, JsonElement input)
-    {
-        var entry = Resolve(input);
-        var destination = DestinationOf(operation, input);
-        var at = _now();
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteStartObject("entry");
-            w.WriteString("id", entry.Id);
-            w.WriteString("type", entry.Type.Key);
-            w.WriteString("locale", entry.Locale);
-            w.WriteEndObject();
-            WriteTarget(w, destination);
-            w.WriteStartArray("changes");
-            w.WriteEndArray();
-            w.WriteStartArray("warnings");
-            w.WriteEndArray();
-            w.WriteBoolean("unchanged", false);
-            w.WriteBoolean("dryRun", false);
-            w.WriteEndObject();
-        });
-        return new RecordDetail(entry.Id.ToString(), entry.Title, new Value("deleted", Tone: Tone.Bad),
-            [F("Entry", entry.Title), F("Type", entry.Type.Key), F("Writes", destination?.Title ?? "the host"), FAt("Deleted", at)], [], json);
-    }
-
-    private RecordDetail EntriesMove(Operation operation, JsonElement input)
-    {
-        var entry = Resolve(input);
-        var parent = Str(input, "parent");
-        var to = "/" + entry.Title.ToLowerInvariant().Replace(",", "", StringComparison.Ordinal).Replace(' ', '-');
-        var from = entry.Url is null ? to : new Uri(entry.Url).AbsolutePath;
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteStartObject("entry");
-            w.WriteString("id", entry.Id);
-            w.WriteString("type", entry.Type.Key);
-            w.WriteString("locale", entry.Locale);
-            w.WriteEndObject();
-            w.WriteStartArray("moved");
-            w.WriteStartObject();
-            w.WriteString("from", from);
-            w.WriteString("to", to);
-            w.WriteEndObject();
-            w.WriteEndArray();
-            w.WriteStartArray("warnings");
-            w.WriteEndArray();
-            w.WriteBoolean("unchanged", false);
-            w.WriteBoolean("dryRun", false);
-            w.WriteEndObject();
-        });
-        return new RecordDetail(entry.Id.ToString(), entry.Title, new Value("moved", Tone: Tone.Plain),
-            [F("Entry", entry.Title), F("Parent", parent ?? "the site root"), F("Moved", from + " -> " + to)], [], json);
-    }
-
-    private RecordDetail ResolveConflicts(Operation operation, JsonElement input)
-    {
-        var entry = Resolve(input);
-        var destination = DestinationOf(operation, input);
-        var fields = input.TryGetProperty("resolutions", out var resolutions) && resolutions.ValueKind == JsonValueKind.Array
-            ? resolutions.EnumerateArray().Where(r => r.ValueKind == JsonValueKind.Object && Str(r, "field") is not null).Select(r => Str(r, "field")!).ToList()
-            : new List<string>();
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteStartObject("entry");
-            w.WriteString("id", entry.Id);
-            w.WriteString("type", entry.Type.Key);
-            w.WriteString("locale", entry.Locale);
-            w.WriteEndObject();
-            WriteTarget(w, destination);
-            w.WriteStartObject("draft");
-            w.WriteNumber("revision", 9);
-            WriteStrings(w, "changedFields", fields);
-            w.WriteStartArray("conflicts");
-            w.WriteEndArray();
-            w.WriteEndObject();
-            WriteStrings(w, "resolved", fields);
-            w.WriteEndObject();
-        });
-        return new RecordDetail(entry.Id.ToString(), entry.Title, new Value("resolved", Tone: Tone.Good),
-            [F("Entry", entry.Title), F("Resolved", string.Join(", ", fields)), F("Writes", destination?.Title ?? "the host")], [], json);
-    }
-
-    private RecordDetail ChangesetCreate(Operation operation, JsonElement input)
-    {
-        var title = Str(input, "title") ?? "Untitled";
-        var description = Str(input, "description");
-        var kind = Str(input, "kind") ?? "named";
-        var id = Str(input, "id") is { Length: > 0 } given ? given : NextChangesetId();
-        lock (_lock)
-        {
-            _changesetTitles[id] = title;
-        }
-        var at = _now();
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteString("id", id);
-            w.WriteString("title", title);
-            WriteNullable(w, "description", description);
-            w.WriteString("kind", kind);
-            w.WriteString("state", "open");
-            w.WriteNumber("version", 1);
-            w.WriteString("createdAt", at.ToString("O", CultureInfo.InvariantCulture));
-            w.WriteStartArray("entries");
-            w.WriteEndArray();
-            w.WriteEndObject();
-        });
-        return new RecordDetail(id, title, new Value("open", Tone: Tone.Plain),
-            [F("Changeset", id), F("Title", title), F("Kind", kind), F("State", "open"), F("Version", "1"), FAt("Created", at)], [], json);
-    }
-
-    private RecordDetail ChangesetPublish(Operation operation, JsonElement input)
-    {
-        var id = Str(input, "changeset") ?? SampleChangesetId.ToString();
-        var title = TitleOf(id);
-        var version = input.TryGetProperty("version", out var v) && TryInteger(v, out var number) ? number : 3;
-        var at = _now();
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteStartObject("changeset");
-            w.WriteString("id", id);
-            w.WriteString("title", title);
-            w.WriteString("state", "published");
-            w.WriteNumber("version", version + 1);
-            w.WriteEndObject();
-            w.WriteStartArray("published");
-            for (var i = 0; i < 3; i++)
-            {
-                var t = _content["article"];
-                w.WriteStartObject();
-                w.WriteString("entry", t.Id(i).ToString());
-                w.WriteString("title", t.Title(i));
-                w.WriteString("version", "v" + (8 + i).ToString(CultureInfo.InvariantCulture));
-                w.WriteEndObject();
-            }
-            w.WriteEndArray();
-            w.WriteNumber("count", 3);
-            w.WriteBoolean("dryRun", false);
-            w.WriteEndObject();
-        });
-        return new RecordDetail(id, title, new Value("published", Tone: Tone.Good),
-            [F("Changeset", id), F("Title", title), F("Published", "3 entries"), FAt("Published", at)], [], json);
-    }
-
-    private RecordDetail ChangesetApprove(Operation operation, JsonElement input)
-    {
-        var id = Str(input, "changeset") ?? SampleChangesetId.ToString();
-        var title = TitleOf(id);
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteString("id", id);
-            w.WriteString("title", title);
-            w.WriteString("state", "approved");
-            w.WriteNumber("version", 5);
-            w.WriteEndObject();
-        });
-        return new RecordDetail(id, title, new Value("approved", Tone: Tone.Good),
-            [F("Changeset", id), F("Title", title), F("Approved", "yes")], [], json);
-    }
-
-    private RecordDetail JobsRun(Operation operation, JsonElement input)
-    {
-        var job = Str(input, "job") ?? JobNames[0];
-        var at = _now();
-        var hasInput = input.TryGetProperty("input", out var jobInput) && jobInput.ValueKind != JsonValueKind.Null;
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteString("id", SampleRunId);
-            w.WriteString("job", job);
-            w.WriteString("trigger", "manual");
-            w.WriteString("state", "queued");
-            w.WriteNumber("attempts", 0);
-            w.WriteStartObject("actor");
-            w.WriteString("kind", "user");
-            w.WriteString("name", "Ines Moe");
-            w.WriteString("client", "aronia-devtools");
-            w.WriteBoolean("agent", false);
-            w.WriteEndObject();
-            w.WriteString("createdAt", at.ToString("O", CultureInfo.InvariantCulture));
-            w.WriteNull("startedAt");
-            w.WriteNull("finishedAt");
-            w.WriteNull("result");
-            w.WriteNull("error");
-            if (hasInput)
-            {
-                w.WritePropertyName("input");
-                jobInput.WriteTo(w);
-            }
-            else
-            {
-                w.WriteNull("input");
-            }
-            w.WriteNull("key");
-            w.WriteString("concurrencyKey", job);
-            w.WriteString("notBefore", at.ToString("O", CultureInfo.InvariantCulture));
-            w.WriteEndObject();
-        });
-        return new RecordDetail(SampleRunId.ToString(), job, new Value("queued", Tone: Tone.Attention),
-            [F("Run", SampleRunId.ToString()), F("Job", job), F("State", "queued"), F("Trigger", "manual"), FAt("Created", at)], [], json);
-    }
-
-    private RecordDetail TokensCreate(Operation operation, JsonElement input, bool secret)
-    {
-        var name = Str(input, "name") ?? "Token";
-        var kind = Str(input, "kind") ?? "personal";
-        var scopes = StringsOf(input, "scopes");
-        if (scopes.Count == 0)
-        {
-            scopes = ["content:read"];
-        }
-        var site = Str(input, "site");
-        var expires = Str(input, "expiresAt");
-        var at = _now();
-        var id = new Guid("0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f92");
-        var secretValue = secret ? SampleTokenSecret : null;
-        List<Fact> facts =
-        [
-            F("Token", name), F("Kind", kind), F("Scopes", string.Join(", ", scopes)), FAt("Created", at),
-        ];
-        if (site is not null)
-        {
-            facts.Add(F("Site", site));
-        }
-        if (expires is not null)
-        {
-            facts.Add(F("Expires", expires));
-        }
-        if (secretValue is not null)
-        {
-            facts.Add(F("Secret", secretValue, Tone.Attention));
-            facts.Add(F("Note", "The secret is shown once and is not repeated."));
-        }
-        else
-        {
-            facts.Add(F("Secret", "not shown again", Tone.Quiet));
-        }
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteStartObject("token");
-            w.WriteString("id", id);
-            w.WriteString("kind", kind);
-            w.WriteString("name", name);
-            w.WriteString("display", name);
-            w.WriteString("user", "Ines Moe");
-            w.WriteNull("client");
-            w.WriteBoolean("agent", input.TryGetProperty("agent", out var agent) && agent.ValueKind == JsonValueKind.True);
-            WriteStrings(w, "scopes", scopes);
-            w.WriteStartArray("roles");
-            w.WriteEndArray();
-            WriteNullable(w, "site", site);
-            w.WriteString("createdAt", at.ToString("O", CultureInfo.InvariantCulture));
-            WriteNullable(w, "expiresAt", expires);
-            w.WriteEndObject();
-            WriteNullable(w, "secret", secretValue);
-            w.WriteEndObject();
-        });
-        return new RecordDetail(id.ToString(), name, new Value("created", Tone: Tone.Good), facts, [], json);
-    }
-
-    private RecordDetail WebhooksTest(Operation operation, JsonElement input)
-    {
-        var webhook = Str(input, "webhook") ?? "webhook-0";
-        var at = _now();
-        var id = new Guid("0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f93");
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteString("id", id);
-            w.WriteString("webhook", webhook);
-            w.WriteString("messageId", "msg_demo_0001");
-            w.WriteNull("eventId");
-            w.WriteString("type", "webhook.test");
-            w.WriteString("state", "succeeded");
-            w.WriteNumber("attempts", 1);
-            w.WriteNumber("lastStatus", 200);
-            w.WriteString("lastResponse", "ok");
-            w.WriteNull("lastError");
-            w.WriteString("createdAt", at.ToString("O", CultureInfo.InvariantCulture));
-            w.WriteString("nextAttemptAt", at.ToString("O", CultureInfo.InvariantCulture));
-            w.WriteString("deliveredAt", at.ToString("O", CultureInfo.InvariantCulture));
-            w.WriteNull("payload");
-            w.WriteEndObject();
-        });
-        return new RecordDetail(id.ToString(), "Test delivery to " + webhook, new Value("delivered", Tone: Tone.Good),
-            [F("Webhook", webhook), F("Event", "webhook.test"), F("Status", "200 ok", Tone.Good), FAt("Delivered", at)], [], json);
-    }
-
-    private RecordDetail SchemaApply(Operation operation, JsonElement input)
-    {
-        var at = _now();
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteBoolean("applied", true);
-            w.WriteNumber("revision", 12);
-            w.WriteString("hash", "sha256:4be1");
-            w.WriteStartObject("plan");
-            w.WriteNumber("version", 1);
-            w.WriteStartArray("steps");
-            w.WriteEndArray();
-            w.WriteEndObject();
-            w.WriteBoolean("dryRun", false);
-            w.WriteEndObject();
-        });
-        return new RecordDetail("schema", "Schema plan", new Value("applied", Tone: Tone.Good),
-            [F("Applied", "yes"), F("Revision", "12"), F("Hash", "sha256:4be1"), FAt("Applied", at)], [], json);
-    }
-
-    private RecordDetail SystemReset(Operation operation, JsonElement input)
-    {
-        var at = _now();
-        var count = _content.Types.Sum(t => t.Count);
-        var json = Json(w =>
-        {
-            w.WriteStartObject();
-            w.WriteNumber("entries", count);
-            w.WriteBoolean("dryRun", false);
-            w.WriteEndObject();
-        });
-        return new RecordDetail("reset", "Content reset", new Value("reset", Tone: Tone.Bad),
-            [F("Entries", count.ToString("N0", CultureInfo.InvariantCulture)), FAt("Reset", at)], [], json);
-    }
-
-    private string NextChangesetId()
-    {
-        lock (_lock)
-        {
-            _changesetCounter++;
-            return "cs-" + _changesetCounter.ToString(CultureInfo.InvariantCulture);
-        }
-    }
-
-    private string TitleOf(string id)
-    {
-        lock (_lock)
-        {
-            return _changesetTitles.TryGetValue(id, out var title) ? title : id;
-        }
-    }
-
-    private RecordDetail ReadEntries(JsonElement input)
+    private string EntriesFindJson(JsonElement input, out Guid? first)
     {
         var typeKeys = StringsOf(input, "type");
         var q = Str(input, "q");
         var site = Str(input, "site");
         var limit = input.TryGetProperty("limit", out var l) && TryInteger(l, out var n) ? (int)Math.Clamp(n, 1, 100) : 20;
-        var offset = 0;
-        if (Str(input, "cursor") is { } cursor && int.TryParse(cursor, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
-        {
-            offset = Math.Max(0, parsed);
-        }
+        var offset = Str(input, "cursor") is { } cursor && int.TryParse(cursor, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? Math.Max(0, parsed) : 0;
         var all = new List<(DemoType Type, int Row)>();
         foreach (var t in _content.Types)
         {
@@ -1324,7 +781,7 @@ public sealed class DemoOperations
             }
             for (var row = 0; row < t.Count; row++)
             {
-                if (site is not null && t.Key != "article" && t.Key != "docPage" && t.Key != "landingPage")
+                if (site is not null && t.Key is not ("article" or "docPage" or "landingPage"))
                 {
                     continue;
                 }
@@ -1344,8 +801,9 @@ public sealed class DemoOperations
             }
         }
         var page = all.Skip(offset).Take(limit).ToList();
+        first = page.Count > 0 ? page[0].Type.Id(page[0].Row) : null;
         var next = all.Count > offset + limit ? (offset + limit).ToString(CultureInfo.InvariantCulture) : null;
-        var json = Json(w =>
+        return Json(w =>
         {
             w.WriteStartObject();
             w.WriteStartArray("items");
@@ -1357,62 +815,72 @@ public sealed class DemoOperations
             WriteNullable(w, "next", next);
             w.WriteEndObject();
         });
-        var records = page.Select(x => new Record(null,
-        [
-            TextValue(x.Type.Title(x.Row)),
-            TextValue(x.Type.Key),
-            TextValue(x.Type.Status(x.Row)),
-            TextValue(UrlOf(x.Type, x.Row)),
-            TextValue(x.Type.Id(x.Row).ToString()),
-        ])).ToList();
-        IReadOnlyList<DetailAction> actions = page.Count > 0
-            ? [new OperationAction("Read the first entry", new OperationCall("entries.get", Json(w => { w.WriteStartObject(); w.WriteString("entry", page[0].Type.Id(page[0].Row)); w.WriteEndObject(); })))]
-            : [];
-        return new RecordDetail("entries.find", "Entries", new Value($"{page.Count} shown", Tone: Tone.Plain),
-            [F("Type", typeKeys.Count == 0 ? "all" : string.Join(", ", typeKeys)), F("Site", site ?? "all"), F("Returned", page.Count.ToString(CultureInfo.InvariantCulture)), F("Next", next ?? "none")],
-            [new RecordsSection("items", "Entries", [new("title", ColumnKind.Text), new("type", ColumnKind.Text), new("status", ColumnKind.Status), new("url", ColumnKind.Text), new("id", ColumnKind.Id)], records)],
-            json) { Actions = actions };
     }
 
-    private RecordDetail ReadEntry(JsonElement input)
+    private RecordDetail ReadEntries(JsonElement input)
+    {
+        var json = EntriesFindJson(input, out var first);
+        var detail = Host.Answers.Read("entries.find", json);
+        return first is { } id
+            ? detail with { Actions = [new OperationAction("Read the first entry", new OperationCall("entries.get", $"{{\"entry\":\"{id}\"}}"))] }
+            : detail;
+    }
+
+    private string EntriesGetJson(JsonElement input)
     {
         var text = Str(input, "entry") ?? "";
         if (!Guid.TryParse(text, out var id))
         {
             throw new DevToolsException(Failure.NotFound, $"There is no entry '{text}'.", "Use an entry's id.");
         }
-        var found = false;
-        DemoType? type = null;
-        var row = 0;
-        foreach (var t in _content.Types)
-        {
-            if (t.RowOf(id) is { } r)
-            {
-                (found, type, row) = (true, t, r);
-                break;
-            }
-        }
-        if (!found)
-        {
-            throw new DevToolsException(Failure.NotFound, $"There is no entry {id}.", "Refresh to see what is there now.");
-        }
         var detail = _content.Detail(id, Str(input, "locale"));
-        var json = detail.Json;
-        List<Fact> facts =
-        [
-            F("Type", detail.Type), F("Locale", detail.Locale ?? "en"), F("Status", detail.Status),
-            F("URL", detail.Url ?? "none"), F("Locales", string.Join(", ", detail.Locales)),
-        ];
-        var fields = detail.Fields.Select(f => new Record(null,
-        [
-            TextValue(f.Key), TextValue(f.Kind.ToString().ToLowerInvariant()), TextValue(f.Text ?? "null"),
-        ])).ToList();
-        return new RecordDetail(id.ToString(), detail.Title, new Value(detail.Status, Tone: Tone.Plain), facts,
-            [new RecordsSection("fields", "Fields", [new("field", ColumnKind.Text), new("kind", ColumnKind.Enum), new("value", ColumnKind.Text)], fields)],
-            json) { Actions = detail.Actions };
+        using var fields = JsonDocument.Parse(detail.Json);
+        var at = _now();
+        return Json(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("id", id);
+            w.WriteString("type", detail.Type);
+            WriteNullable(w, "locale", detail.Locale);
+            w.WriteStartObject("sys");
+            w.WriteString("site", "main");
+            w.WriteStartArray("visibility"); w.WriteStringValue("public"); w.WriteEndArray();
+            w.WriteStartArray("effectiveVisibility"); w.WriteStartArray(); w.WriteStringValue("public"); w.WriteEndArray(); w.WriteEndArray();
+            w.WriteNull("version");
+            w.WriteNumber("revision", 8);
+            w.WriteString("status", detail.Status);
+            w.WriteString("title", detail.Title);
+            WriteNullable(w, "url", detail.Url);
+            w.WriteStartObject("alternates"); w.WriteEndObject();
+            WriteStrings(w, "locales", detail.Locales);
+            w.WriteString("createdAt", at.ToString("O", CultureInfo.InvariantCulture));
+            w.WriteString("updatedAt", at.ToString("O", CultureInfo.InvariantCulture));
+            w.WriteNull("publishedAt");
+            w.WriteNull("firstPublishedAt");
+            w.WriteNull("parent");
+            w.WriteEndObject();
+            w.WritePropertyName("fields");
+            if (fields.RootElement.TryGetProperty("fields", out var value))
+            {
+                value.WriteTo(w);
+            }
+            else
+            {
+                w.WriteStartObject();
+                w.WriteEndObject();
+            }
+            w.WriteEndObject();
+        });
     }
 
-    private RecordDetail ReadStatistics(JsonElement input)
+    private RecordDetail ReadEntry(JsonElement input)
+    {
+        var json = EntriesGetJson(input);
+        var detail = _content.Detail(Guid.Parse(Str(input, "entry")!), Str(input, "locale"));
+        return Host.Answers.Read("entries.get", json) with { Actions = detail.Actions };
+    }
+
+    private string StatisticsJson(JsonElement input)
     {
         var site = Str(input, "site") ?? "main";
         var days = input.TryGetProperty("days", out var d) && TryInteger(d, out var n) ? (int)n : 28;
@@ -1420,58 +888,509 @@ public sealed class DemoOperations
         var to = now.UtcDateTime.Date;
         var from = to.AddDays(-(days - 1));
         var article = _content["article"];
-        var rows = Enumerable.Range(0, 5).Select(i => (Row: i * 17, Views: 1200 - i * 173, Change: 0.24 - i * 0.07)).ToList();
-        var json = Json(w =>
+        return Json(w =>
         {
             w.WriteStartObject();
             w.WriteString("site", site);
             w.WriteString("from", from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             w.WriteString("to", to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            w.WriteNumber("days", days);
             w.WriteStartArray("items");
-            foreach (var item in rows)
+            for (var i = 0; i < 5; i++)
             {
+                var row = i * 17;
+                var views = 1200 - i * 173;
                 w.WriteStartObject();
                 w.WriteStartObject("entry");
-                WriteSummaryFields(w, article, item.Row);
+                w.WriteString("id", article.Id(row));
+                w.WriteString("type", article.Key);
+                w.WriteString("locale", "en");
+                w.WriteString("title", article.Title(row));
+                WriteNullable(w, "url", UrlOf(article, row));
                 w.WriteEndObject();
-                w.WriteNumber("views", item.Views);
-                w.WriteNumber("change", Math.Round(item.Change, 2));
+                w.WriteNumber("views", views);
+                w.WriteNumber("change", Math.Round(0.24 - i * 0.07, 2));
                 w.WriteStartArray("viewSeries");
-                for (var i = 0; i < days; i++)
+                for (var day = 0; day < days; day++)
                 {
-                    w.WriteNumberValue(20 + (item.Row + i * 3) % 40);
+                    w.WriteNumberValue(20 + (row + day * 3) % 40);
                 }
                 w.WriteEndArray();
-                w.WriteNumber("fetches", item.Views / 9);
-                w.WriteString("published", "2026-11-02");
+                w.WriteNumber("fetches", views / 9);
+                w.WriteString("published", "2026-11-02T08:00:00Z");
                 w.WriteNull("lastAiSearchFetch");
                 w.WriteEndObject();
             }
             w.WriteEndArray();
+            w.WriteStartObject("counts");
+            w.WriteNumber("all", 5);
+            w.WriteNumber("rising", 3);
+            w.WriteNumber("falling", 2);
+            w.WriteEndObject();
+            w.WriteNull("cursor");
             w.WriteEndObject();
         });
-        var records = rows.Select(item => new Record(null,
-        [
-            TextValue(article.Title(item.Row)),
-            new Value(item.Views.ToString("N0", CultureInfo.InvariantCulture), item.Views),
-            new Value((item.Change >= 0 ? "+" : "") + item.Change.ToString("P0", CultureInfo.InvariantCulture), item.Change, item.Change >= 0 ? Tone.Good : Tone.Bad),
-        ])).ToList();
-        return new RecordDetail("statistics.pages", "Pages", new Value($"{rows.Count} shown", Tone: Tone.Plain),
-            [F("Site", site), F("Days", days.ToString(CultureInfo.InvariantCulture)), F("From", from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)), F("To", to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))],
-            [new RecordsSection("items", "Pages", [new("page", ColumnKind.Text), new("views", ColumnKind.Number), new("change", ColumnKind.Text)], records)],
-            json);
+    }
+
+    private RecordDetail ReadStatistics(JsonElement input) => Host.Answers.Read("statistics.pages", StatisticsJson(input));
+
+    private (DemoType Type, int Row, Guid Id, string Title, string Status, string? Url, string Locale) Resolve(JsonElement input, string kind)
+    {
+        var locale = Str(input, "locale") ?? "en";
+        if (kind == "create")
+        {
+            var typeKey = Str(input, "type") ?? "article";
+            var type = _content.Types.FirstOrDefault(t => t.Key == typeKey) ?? _content["article"];
+            var id = Str(input, "id") is { } given && Guid.TryParse(given, out var givenId) ? givenId : SampleEntryId;
+            var fields = input.TryGetProperty("fields", out var f) && f.ValueKind == JsonValueKind.Object ? f : default;
+            var title = fields.ValueKind == JsonValueKind.Object && (Str(fields, "heading") ?? Str(fields, "name") ?? Str(fields, "title")) is { Length: > 0 } name
+                ? name : "New " + typeKey;
+            return (type, 0, id, title, "draft", UrlOf(type, 0), locale);
+        }
+        var text = Str(input, "entry");
+        var fallback = _content["article"];
+        if (text is not null && Guid.TryParse(text, out var entryId))
+        {
+            foreach (var t in _content.Types)
+            {
+                if (t.RowOf(entryId) is { } row)
+                {
+                    return (t, row, entryId, t.Title(row), t.Status(row), UrlOf(t, row), locale);
+                }
+            }
+            return (fallback, 0, entryId, fallback.Title(0), fallback.Status(0), UrlOf(fallback, 0), locale);
+        }
+        return (fallback, 0, fallback.Id(0), fallback.Title(0), fallback.Status(0), UrlOf(fallback, 0), locale);
+    }
+
+    private static string PathFor(string title, string type, string locale)
+    {
+        var url = UrlFor(title, type, locale);
+        return url.Length == 0 ? "/" : new Uri(url).AbsolutePath;
+    }
+
+    private string EntryWriteJson(Operation operation, JsonElement input, int number, bool dryRun, string kind)
+    {
+        var entry = Resolve(input, kind);
+        var destination = DestinationOf(operation, input);
+        var changes = kind == "conflicts" ? Resolutions(input) : ChangesOf(input);
+        var at = _now();
+        var revision = input.TryGetProperty("baseRevision", out var b) && TryInteger(b, out var baseRevision) ? baseRevision + 1 : 8;
+        var status = kind switch { "publish" => "published", "delete" => "unpublished", _ => "changed" };
+        return Json(w =>
+        {
+            w.WriteStartObject();
+            w.WriteStartObject("entry");
+            w.WriteString("id", entry.Id);
+            w.WriteString("type", entry.Type.Key);
+            w.WriteString("locale", entry.Locale);
+            w.WriteStartObject("sys");
+            w.WriteString("site", "main");
+            w.WriteStartArray("visibility"); w.WriteStringValue("public"); w.WriteEndArray();
+            w.WriteStartArray("effectiveVisibility"); w.WriteStartArray(); w.WriteStringValue("public"); w.WriteEndArray(); w.WriteEndArray();
+            w.WriteNull("version");
+            w.WriteNumber("revision", revision);
+            w.WriteString("status", status);
+            w.WriteString("title", entry.Title);
+            WriteNullable(w, "url", entry.Url);
+            w.WriteStartObject("alternates"); w.WriteEndObject();
+            w.WriteStartArray("locales"); w.WriteStringValue("en"); w.WriteStringValue("nb"); w.WriteEndArray();
+            var stamp = at.ToString("O", CultureInfo.InvariantCulture);
+            w.WriteString("createdAt", stamp);
+            w.WriteString("updatedAt", stamp);
+            w.WriteNull("publishedAt");
+            w.WriteNull("firstPublishedAt");
+            w.WriteNull("parent");
+            w.WriteEndObject();
+            w.WriteStartObject("fields");
+            foreach (var change in changes)
+            {
+                if (change.Draft is null) { w.WriteNull(change.Key); } else { w.WriteString(change.Key, change.Draft); }
+            }
+            w.WriteEndObject();
+            w.WriteEndObject();
+            WriteTarget(w, destination);
+            if (kind is "publish" or "delete")
+            {
+                w.WriteNull("draft");
+            }
+            else
+            {
+                w.WriteStartObject("draft");
+                w.WriteNumber("revision", revision);
+                WriteStrings(w, "changedFields", changes.Select(c => c.Key));
+                w.WriteStartArray("conflicts"); w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            w.WriteStartArray("otherLocales"); w.WriteEndArray();
+            WriteChanges(w, changes);
+            w.WriteStartArray("sideEffects"); w.WriteEndArray();
+            w.WriteStartArray("warnings"); w.WriteEndArray();
+            w.WriteStartObject("links");
+            WriteNullable(w, "preview", $"https://www.example.com/admin/preview/{entry.Id}");
+            w.WriteString("admin", $"https://admin.example.com/admin/entries/{entry.Id}");
+            WriteNullable(w, "live", entry.Url);
+            w.WriteEndObject();
+            if (kind == "delete") { WriteUndo(w, "entries.restore", entry.Id); }
+            else if (kind is "update" or "create" or "conflicts") { WriteUndo(w, "entries.update", entry.Id); }
+            else { w.WriteNull("undo"); }
+            if (kind == "publish")
+            {
+                w.WriteStartObject("published");
+                w.WriteString("version", IdOf(number, 0x50).ToString());
+                w.WriteNumber("number", revision);
+                w.WriteStartArray("routes");
+                w.WriteStartObject();
+                w.WriteString("site", "main");
+                w.WriteString("locale", entry.Locale);
+                w.WriteString("path", PathFor(entry.Title, entry.Type.Key, entry.Locale));
+                w.WriteEndObject();
+                w.WriteEndArray();
+                w.WriteStartArray("parts");
+                w.WriteStartObject();
+                w.WriteString("locale", entry.Locale);
+                w.WriteString("version", IdOf(number, 0x50).ToString());
+                w.WriteNumber("number", revision);
+                w.WriteEndObject();
+                w.WriteEndArray();
+                w.WriteStartArray("locales"); w.WriteStringValue(entry.Locale); w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            else
+            {
+                w.WriteNull("published");
+            }
+            if (kind == "move")
+            {
+                w.WriteStartObject("moved");
+                w.WriteStartArray("routes");
+                w.WriteStartObject();
+                w.WriteString("entry", entry.Id);
+                w.WriteString("site", "main");
+                w.WriteString("locale", entry.Locale);
+                w.WriteString("from", entry.Url is null ? "/" : new Uri(entry.Url).AbsolutePath);
+                w.WriteString("to", PathFor(entry.Title, entry.Type.Key, entry.Locale));
+                w.WriteEndObject();
+                w.WriteEndArray();
+                w.WriteNumber("total", 1);
+                w.WriteEndObject();
+            }
+            else
+            {
+                w.WriteNull("moved");
+            }
+            w.WriteNull("visibility");
+            w.WriteBoolean("unchanged", false);
+            w.WriteBoolean("dryRun", dryRun);
+            w.WriteEndObject();
+        });
+    }
+
+    private string ChangesetJson(JsonElement input, int number, string state)
+    {
+        var id = Str(input, "id") is { Length: > 0 } given ? given : Str(input, "changeset") ?? ChangesetIdOf(number);
+        var title = Str(input, "title") ?? TitleFor(id);
+        var kind = Str(input, "kind") ?? "named";
+        var at = _now().ToString("O", CultureInfo.InvariantCulture);
+        return Json(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("id", id);
+            w.WriteString("title", title);
+            WriteNullable(w, "description", Str(input, "description"));
+            w.WriteNull("mayRename");
+            w.WriteString("kind", kind);
+            w.WriteString("state", state);
+            WriteOwner(w);
+            w.WriteNull("publishAt");
+            w.WriteNull("wantedPublishAt");
+            w.WriteNumber("version", state == "open" ? 1 : 5);
+            w.WriteString("contentHash", "sha256:0f1e2d");
+            w.WriteString("createdAt", at);
+            w.WriteString("updatedAt", at);
+            WriteNullable(w, "publishedAt", state == "published" ? at : null);
+            w.WriteNull("failure");
+            w.WriteStartArray("entries"); w.WriteEndArray();
+            w.WriteNumber("conflicts", 0);
+            w.WriteStartObject("review");
+            w.WriteNull("requested");
+            w.WriteStartArray("approvals"); w.WriteEndArray();
+            w.WriteNull("rejected");
+            w.WriteBoolean("approved", state == "approved");
+            w.WriteBoolean("approvalStale", false);
+            w.WriteString("approvalPath", "/admin/changesets/" + id);
+            w.WriteEndObject();
+            w.WriteStartArray("sites"); w.WriteStringValue("main"); w.WriteEndArray();
+            w.WriteStartArray("warnings"); w.WriteEndArray();
+            w.WriteEndObject();
+        });
+    }
+
+    private string ChangesetPublishJson(JsonElement input, int number, bool dryRun)
+    {
+        var id = Str(input, "changeset") ?? SampleChangesetId.ToString();
+        var title = TitleFor(id);
+        var version = input.TryGetProperty("version", out var v) && TryInteger(v, out var n) ? n + 1 : 5;
+        var at = _now().ToString("O", CultureInfo.InvariantCulture);
+        var article = _content["article"];
+        return Json(w =>
+        {
+            w.WriteStartObject();
+            w.WriteStartObject("changeset");
+            w.WriteString("id", id);
+            w.WriteString("title", title);
+            w.WriteString("description", "Landing page and articles");
+            w.WriteNull("mayRename");
+            w.WriteString("kind", "named");
+            w.WriteString("state", "published");
+            WriteOwner(w);
+            w.WriteNull("publishAt");
+            w.WriteNull("wantedPublishAt");
+            w.WriteNumber("version", version);
+            w.WriteString("contentHash", "sha256:0f1e2d");
+            w.WriteString("createdAt", at);
+            w.WriteString("updatedAt", at);
+            w.WriteString("publishedAt", at);
+            w.WriteNull("failure");
+            w.WriteStartArray("entries"); w.WriteEndArray();
+            w.WriteNumber("conflicts", 0);
+            w.WriteStartObject("review");
+            w.WriteNull("requested");
+            w.WriteStartArray("approvals"); w.WriteEndArray();
+            w.WriteNull("rejected");
+            w.WriteBoolean("approved", false);
+            w.WriteBoolean("approvalStale", false);
+            w.WriteString("approvalPath", "/admin/changesets/" + id);
+            w.WriteEndObject();
+            w.WriteStartArray("sites"); w.WriteStringValue("main"); w.WriteEndArray();
+            w.WriteStartArray("warnings"); w.WriteEndArray();
+            w.WriteEndObject();
+            w.WriteStartArray("entries");
+            for (var i = 0; i < 2; i++)
+            {
+                var row = i * 17;
+                w.WriteStartObject();
+                w.WriteString("entry", article.Id(row));
+                w.WriteString("type", article.Key);
+                w.WriteStartArray("published");
+                w.WriteStartObject();
+                w.WriteString("locale", "en");
+                w.WriteString("version", IdOf(number + i + 1, 0x60).ToString());
+                w.WriteNumber("number", 8 + i);
+                w.WriteEndObject();
+                w.WriteEndArray();
+                w.WriteStartArray("unpublished"); w.WriteEndArray();
+                w.WriteString("lifecycle", "published");
+                w.WriteStartArray("routes");
+                w.WriteStartObject();
+                w.WriteString("site", "main");
+                w.WriteString("locale", "en");
+                w.WriteString("path", PathFor(article.Title(row), article.Key, "en"));
+                w.WriteEndObject();
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteBoolean("dryRun", dryRun);
+            w.WriteStartArray("warnings"); w.WriteEndArray();
+            w.WriteEndObject();
+        });
+    }
+
+    private string JobRunJson(JsonElement input, int number)
+    {
+        var job = Str(input, "job") ?? JobNames[0];
+        var at = _now().ToString("O", CultureInfo.InvariantCulture);
+        return Json(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("id", RunIdOf(number));
+            w.WriteString("job", job);
+            w.WriteString("trigger", "manual");
+            w.WriteString("state", "queued");
+            w.WriteNumber("attempts", 0);
+            w.WriteStartObject("actor");
+            w.WriteString("kind", "user");
+            w.WriteString("id", "user-ines");
+            w.WriteString("client", "aronia-devtools");
+            w.WriteString("name", "Ines Moe");
+            w.WriteNull("origin");
+            w.WriteEndObject();
+            w.WriteString("createdAt", at);
+            w.WriteNull("startedAt");
+            w.WriteNull("finishedAt");
+            w.WriteNull("result");
+            w.WriteNull("error");
+            if (input.TryGetProperty("input", out var jobInput) && jobInput.ValueKind != JsonValueKind.Null)
+            {
+                w.WritePropertyName("input");
+                jobInput.WriteTo(w);
+            }
+            else
+            {
+                w.WriteNull("input");
+            }
+            w.WriteNull("key");
+            w.WriteString("concurrencyKey", job);
+            w.WriteString("notBefore", at);
+            w.WriteEndObject();
+        });
+    }
+
+    private string TokenJson(JsonElement input, int number, bool dryRun, bool secret)
+    {
+        var name = Str(input, "name") ?? "Token";
+        var kind = Str(input, "kind") ?? "personal";
+        var scopes = StringsOf(input, "scopes");
+        if (scopes.Count == 0)
+        {
+            scopes = ["content:read"];
+        }
+        var site = Str(input, "site");
+        var at = _now();
+        var expires = Str(input, "expiresAt") ?? at.AddDays(90).ToString("O", CultureInfo.InvariantCulture);
+        var value = dryRun ? DryRunSecret : secret ? SecretOf(number, kind) : null;
+        return Json(w =>
+        {
+            w.WriteStartObject();
+            w.WriteStartObject("token");
+            w.WriteString("id", IdOf(number, 0x10));
+            w.WriteString("kind", kind);
+            w.WriteString("name", name);
+            w.WriteString("display", name);
+            w.WriteString("user", "user-ines");
+            w.WriteNull("client");
+            w.WriteBoolean("agent", input.TryGetProperty("agent", out var agent) && agent.ValueKind == JsonValueKind.True);
+            WriteStrings(w, "scopes", scopes);
+            w.WriteStartArray("roles"); w.WriteEndArray();
+            WriteNullable(w, "site", site);
+            w.WriteString("createdAt", at.ToString("O", CultureInfo.InvariantCulture));
+            WriteNullable(w, "expiresAt", expires);
+            w.WriteNull("lastUsedAt");
+            w.WriteNull("revokedAt");
+            w.WriteEndObject();
+            WriteNullable(w, "secret", value);
+            w.WriteNull("url");
+            w.WriteEndObject();
+        });
+    }
+
+    private string WebhookTestJson(JsonElement input, int number)
+    {
+        var webhook = Str(input, "webhook") ?? "webhook-0";
+        var at = _now().ToString("O", CultureInfo.InvariantCulture);
+        return Json(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("id", IdOf(number, 0x40));
+            w.WriteString("webhook", webhook);
+            w.WriteString("messageId", "msg_demo_" + number.ToString("x4", CultureInfo.InvariantCulture));
+            w.WriteNull("eventId");
+            w.WriteString("type", "webhook.test");
+            w.WriteString("state", "succeeded");
+            w.WriteNumber("attempts", 1);
+            w.WriteNumber("lastStatus", 200);
+            w.WriteString("lastResponse", "ok");
+            w.WriteNull("lastError");
+            w.WriteString("createdAt", at);
+            w.WriteString("nextAttemptAt", at);
+            w.WriteString("deliveredAt", at);
+            w.WriteNull("payload");
+            w.WriteEndObject();
+        });
+    }
+
+    private string SchemaApplyJson(bool dryRun) => Json(w =>
+    {
+        w.WriteStartObject();
+        w.WriteBoolean("applied", true);
+        w.WriteNumber("revision", 12);
+        w.WriteString("hash", "sha256:4be1");
+        w.WriteStartObject("plan");
+        w.WriteNumber("version", 1);
+        w.WriteStartArray("steps"); w.WriteEndArray();
+        w.WriteEndObject();
+        w.WriteBoolean("dryRun", dryRun);
+        w.WriteEndObject();
+    });
+
+    private string SystemResetJson(bool dryRun)
+    {
+        var count = _content.Types.Sum(t => t.Count);
+        return Json(w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("entries", count);
+            w.WriteBoolean("dryRun", dryRun);
+            w.WriteEndObject();
+        });
+    }
+
+    private static List<FieldChange> ChangesOf(JsonElement input)
+    {
+        var list = new List<FieldChange>();
+        if (input.TryGetProperty("set", out var set) && set.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in set.EnumerateObject())
+            {
+                list.Add(new FieldChange(property.Name, null, TextOf(property.Value)));
+            }
+        }
+        else if (input.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in fields.EnumerateObject())
+            {
+                list.Add(new FieldChange(property.Name, null, TextOf(property.Value)));
+            }
+        }
+        return list;
+    }
+
+    private static List<FieldChange> Resolutions(JsonElement input)
+    {
+        var list = new List<FieldChange>();
+        if (input.TryGetProperty("resolutions", out var resolutions) && resolutions.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in resolutions.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object && Str(item, "field") is { } field)
+                {
+                    list.Add(new FieldChange(field, null, Str(item, "take")));
+                }
+            }
+        }
+        return list;
+    }
+
+    private static string TextOf(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString() ?? "",
+        JsonValueKind.Null => "null",
+        _ => value.GetRawText(),
+    };
+
+    private static void WriteOwner(Utf8JsonWriter w)
+    {
+        w.WriteStartObject("owner");
+        w.WriteString("kind", "user");
+        w.WriteString("id", "user-ines");
+        w.WriteString("client", "aronia-devtools");
+        w.WriteString("name", "Ines Moe");
+        w.WriteEndObject();
+    }
+
+    private static void WriteUndo(Utf8JsonWriter w, string operation, Guid id)
+    {
+        w.WriteStartObject("undo");
+        w.WriteString("operation", operation);
+        w.WriteStartObject("input");
+        w.WriteString("entry", id);
+        w.WriteEndObject();
+        w.WriteEndObject();
     }
 
     private void WriteSummary(Utf8JsonWriter w, DemoType t, int row)
     {
         w.WriteStartObject();
-        WriteSummaryFields(w, t, row);
-        w.WriteEndObject();
-    }
-
-    private static void WriteSummaryFields(Utf8JsonWriter w, DemoType t, int row)
-    {
         var id = t.Id(row);
         var url = UrlOf(t, row);
         w.WriteString("id", id);
@@ -1487,6 +1406,15 @@ public sealed class DemoOperations
         w.WriteEndArray();
         w.WriteNull("parent");
         w.WriteString("updatedAt", "2026-12-29T14:20:00Z");
+        w.WriteEndObject();
+    }
+
+    private string TitleFor(string id)
+    {
+        lock (_lock)
+        {
+            return _changesetTitles.TryGetValue(id, out var title) ? title : id;
+        }
     }
 
     private static void WriteTarget(Utf8JsonWriter w, Destination? destination)
@@ -1519,8 +1447,8 @@ public sealed class DemoOperations
         {
             w.WriteStartObject();
             w.WriteString("path", change.Key);
-            if (change.Published is null) { w.WriteNull("before"); } else { w.WriteString("before", change.Published); }
-            if (change.Draft is null) { w.WriteNull("after"); } else { w.WriteString("after", change.Draft); }
+            WriteNullable(w, "before", change.Published);
+            WriteNullable(w, "after", change.Draft);
             w.WriteNull("component");
             w.WriteEndObject();
         }
@@ -1541,18 +1469,6 @@ public sealed class DemoOperations
     {
         if (value is null) { w.WriteNull(name); } else { w.WriteString(name, value); }
     }
-
-    private static Value TextValue(string? text) => new(text);
-
-    private static Fact F(string label, string? text, Tone tone = Tone.Plain) => new(label, new Value(text, Tone: tone));
-    private static Fact FAt(string label, DateTimeOffset at) => new(label, new Value(at.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), at.Ticks));
-
-    private static string TextOf(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.String => value.GetString() ?? "",
-        JsonValueKind.Null => "null",
-        _ => value.GetRawText(),
-    };
 
     private static string Json(Action<Utf8JsonWriter> write)
     {
@@ -1897,7 +1813,7 @@ public sealed class DemoOperations
     private sealed class DemoReview : Review
     {
         [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
-        public DemoReview(DemoOperations owner, Operation operation, OperationCall call, RecordDetail preview, Consent consent, DateTimeOffset until)
+        public DemoReview(DemoOperations owner, Operation operation, OperationCall call, RecordDetail preview, Consent consent, DateTimeOffset until, int number)
         {
             Owner = owner;
             Operation = operation;
@@ -1905,13 +1821,16 @@ public sealed class DemoOperations
             Preview = preview;
             Consent = consent;
             Until = until;
+            Number = number;
             Environment = owner._environment;
             EnvironmentKind = owner._kind;
         }
 
         public DemoOperations Owner { get; }
-        public bool Ended { get; set; }
-        public bool Retried { get; set; }
+        public int Number { get; }
+        public Lock Lock { get; } = new();
+        public Task<Outcome>? Run { get; set; }
+        public bool MayHaveRun { get; set; }
     }
 }
 
