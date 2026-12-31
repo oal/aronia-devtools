@@ -575,6 +575,68 @@ public class FieldTests
         Assert.False(host.Items[FieldHost.Id(2)].Parts.ContainsKey("nb"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_entry_without_a_title_in_the_language_is_called_what_it_is_called_in_another(bool changeset)
+    {
+        var host = new FieldHost();
+        host.Article(1, "Hei", "nb");
+        host.Article(2, "Uten navn", "nb").Parts["en"] = new() { Live = new() { ["heading"] = null } };
+        using var b = await Open(host, "article", changeset: changeset);
+        var words = await b.Check(Words(9), 1, 2);
+        Assert.Equal(["Hei", "Uten navn"], Listed(words).Select(c => c.Title));
+        var heading = await b.Check(new("heading", "\"X\""), 1, 2);
+        Assert.Equal(["Hei"], Listed(heading, "takeOut").Select(c => c.Title));
+    }
+
+    [Fact]
+    public async Task An_entry_without_a_title_anywhere_is_told_from_others_by_its_id()
+    {
+        var host = Notes(1, 1);
+        foreach (var item in host.Items.Values) { item.Parts[""].Live!["heading"] = null; }
+        using var b = await Open(host);
+        Assert.Equal(Ids(1, 2).Select(id => $"(untitled) {id}"), Listed(await b.Check(Words(9), 1, 2)).Select(c => c.Title));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_entry_of_a_site_without_the_language_is_named_and_doesnt_end_the_check(bool published)
+    {
+        var host = new FieldHost();
+        host.Article(1, "One", "en", "nb");
+        var other = host.Article(2, "Two", "en");
+        if (!published) { FieldHost.Unpublish(other); }
+        host.Lacking[FieldHost.Id(2)] = "nb";
+        using var b = await Open(host, "article", "nb");
+        var review = await b.Check(new("heading", "\"X\""), 1, 2);
+        Assert.Equal(Ids(2), review.TakeOut);
+        var named = Assert.Single(Listed(review, "takeOut"));
+        Assert.Equal("Two", named.Title);
+        Assert.Contains("site locales", named.Notes[0].Text);
+    }
+
+    [Fact]
+    public async Task Without_a_changeset_a_field_that_all_languages_share_needs_only_one_that_is_published()
+    {
+        var host = new FieldHost();
+        host.Article(1, "One", "nb").Parts["en"] = new() { Shared = new() { ["heading"] = "Draft" } };
+        FieldHost.Unpublish(host.Article(2, "Two", "en", "nb"));
+        // Live in one, with a shared draft that has another value.
+        var third = host.Article(3, "Three", "nb");
+        third.Parts["en"] = new() { Shared = new() { ["heading"] = "Draft" } };
+        third.Parts[""].Shared = new() { ["words"] = 4 };
+        using var b = await Open(host, "article", changeset: false);
+        Assert.Equal(Ids(2, 3), (await b.Check(Words(9), 1, 2, 3)).TakeOut);
+        var review = await b.Check(Words(9), 1);
+        Assert.Empty(review.TakeOut);
+        Assert.Equal("1", Listed(review)[0].Fields[0].Published);
+        Assert.IsType<Outcome.Done>(await b.Run(review));
+        Assert.Equal("9", host.Value(1, "words", b.Target.Changeset!.Id));
+        Assert.Empty(host.Items[FieldHost.Id(1)].Parts["en"].Own);
+    }
+
     // Without a changeset, on this machine.
 
     [Fact]

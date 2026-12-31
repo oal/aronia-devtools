@@ -380,6 +380,7 @@ internal sealed partial class Writer
             }
             var language = many.Languages ? JsonValues.String(root, "locale") : null;
             var locales = LocalesOf(root);
+            await NameAsync(locales, many.Changeset).ConfigureAwait(false);
             if (many.Changeset is { } changeset)
             {
                 var hasFields = parts.ContainsKey("") || Live(root) || locales.Any(l => !parts.ContainsKey(l));
@@ -402,17 +403,29 @@ internal sealed partial class Writer
                 {
                     return Lacks(language);
                 }
-                if (locales.Count > 0)
+            }
+            if (language is not null && !field.Localized && !(locales.Contains(language) && Live(root)))
+            {
+                // A field that all languages share is the same in each, and published when one of them is.
+                foreach (var locale in locales.Where(l => l != language))
                 {
-                    // A field that all languages share is the same in one that the entry has, which also says whether it is published.
-                    using var other = await EntryAsync(id, locales[0], null, ct).ConfigureAwait(false);
-                    return await NewAsync(other.RootElement, locales[0]).ConfigureAwait(false);
+                    using var other = await EntryAsync(id, locale, null, ct).ConfigureAwait(false);
+                    if (Live(other.RootElement))
+                    {
+                        return await NewAsync(other.RootElement, locale).ConfigureAwait(false);
+                    }
                 }
             }
             return await NewAsync(root, language).ConfigureAwait(false);
         }
-        catch (DevToolsException e) when (!e.ChangesetGone && (e.Failure == Failure.NotFound || e.InnerException is HostStatusException { Status: 403 }))
+        catch (DevToolsException e) when (!e.ChangesetGone && (e.Failure == Failure.NotFound || e.InnerException is HostStatusException { Status: 400 or 403 }))
         {
+            if (e.InnerException is HostStatusException { Status: 400 })
+            {
+                // Its site lacks the language. In its own default language it has a name.
+                await NameAsync([null], many.Changeset).ConfigureAwait(false);
+                await NameAsync([null], null).ConfigureAwait(false);
+            }
             return No(e.Failure == Failure.NotFound ? "It isn't here any more, or it is only in another changeset." : e.Message);
         }
 
@@ -423,11 +436,30 @@ internal sealed partial class Writer
             {
                 var shared = await EntryAsync(id, many.Table.Locale, null, ct).ConfigureAwait(false);
                 title ??= TitleOf(shared.RootElement);
+                await NameAsync(LocalesOf(shared.RootElement), null).ConfigureAwait(false);
                 return shared;
             }
             catch (DevToolsException e) when (e.Failure == Failure.NotFound)
             {
                 return null;
+            }
+        }
+
+        // The title in another language, for an entry that has none in the list's.
+        async Task NameAsync(IEnumerable<string?> locales, Guid? changeset)
+        {
+            // One more reading at most, since a host allows only so many a minute.
+            foreach (var other in locales.Where(l => title is null && l != many.Table.Locale).Take(1))
+            {
+                try
+                {
+                    using var view = await EntryAsync(id, other, changeset, ct).ConfigureAwait(false);
+                    title = TitleOf(view.RootElement);
+                }
+                catch (DevToolsException e) when (!e.ChangesetGone && (e.Failure == Failure.NotFound || e.InnerException is HostStatusException { Status: 400 or 403 }))
+                {
+                    // It is called by its id then.
+                }
             }
         }
 
@@ -450,8 +482,8 @@ internal sealed partial class Writer
         }
 
         FieldEntry Lacks(string language) => No($"It has no {language} yet. Add the language first.");
-        FieldEntry No(string why) => new(id, title ?? Listed(), null, "null", 0, false, why, []);
-        string Listed() => many.Table.RowOf(id) is { } row ? many.Table.Title(row) : id.ToString();
+        FieldEntry No(string why) => new(id, Name(), null, "null", 0, false, why, []);
+        string Name() => title ?? (many.Table.RowOf(id) is { } row && many.Table.Title(row) is { Length: > 0 } listed ? listed : $"(untitled) {id}");
         static string? TitleOf(JsonElement root) => root.TryGetProperty("sys", out var sys) && JsonValues.String(sys, "title") is { Length: > 0 } text ? text : null;
         FieldEntry Of(JsonElement root, bool enters, Guid? changeset)
         {
@@ -466,7 +498,7 @@ internal sealed partial class Writer
                 return No("The host's answer about it can't be read.");
             }
             var value = fields.TryGetProperty(field.Key, out var given) ? given.GetRawText() : "null";
-            return new(id, title ?? "(untitled)", locale, value, revision, enters, null, changeset is { } layer ? Leases(sys, layer, field.Localized ? locale : null) : []);
+            return new(id, Name(), locale, value, revision, enters, null, changeset is { } layer ? Leases(sys, layer, field.Localized ? locale : null) : []);
         }
     }
 

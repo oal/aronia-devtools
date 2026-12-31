@@ -90,10 +90,11 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 | Only the other part of an unpublished entry | The same, for the missing part |
 | Nothing of an unpublished entry with languages | Taken out: a step would bring in only one part of it. Add it first |
 | A shared draft for which the new value is what an empty field has | Taken out: the host would leave it out without a word |
-| No such language | Taken out. A step would make the language |
+| No such language, or a site without it | Taken out. A step would make the language |
 | No changeset yet, and the shared draft has another value than what is published | Taken out: the host would start from what is published |
 
-A field that all languages share is written once, and the review says "All languages".
+A field that all languages share is written once, and the review says "All languages". Without a changeset it is enough that one language is published.
+An entry without a title in the list's language is called by its title in another one, or else by its id.
 
 ### 7. Saving without a question
 
