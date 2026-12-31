@@ -927,7 +927,8 @@ public sealed class ContentPlace : IPlace, IEntries
         {
             _arriving = null;
             // The drawer follows the list again, when that shows the same language.
-            if (made.Language is null || _locale == made.Language || (_locale is null && _drawer.Pane?.Detail?.Locales is [var only] && only == made.Language))
+            // A new entry has no other language, which is known also when the drawer has yet to read it.
+            if (made.Language is null || _locale == made.Language || (_locale is null && (made.Fresh || (_drawer.Pane?.Detail?.Locales is [var only] && only == made.Language))))
             {
                 Leave();
                 ShowSelected();

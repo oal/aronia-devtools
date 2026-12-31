@@ -49,8 +49,9 @@ public class NewChecks
         Assert.Equal("Lanterns along the quay", bed.Drawer.Pane!.Detail!.Title);
         // What was left out has what the model says, and wasn't sent as null.
         Assert.Contains("Overview", Field(bed, "body"));
+        // The drawer follows the list again as soon as that has the entry, which may be a moment later.
+        await bed.Until(() => bed.Drawer.Heading == "Entry", "the entry in the list");
         Assert.Equal("Lanterns along the quay", bed.Place.Table!.Title(bed.Grid.SelectedEntry));
-        Assert.Equal("Entry", bed.Drawer.Heading);
         Assert.StartsWith("Changeset: DevTools edits", bed.Find("Changeset: ") is { } tap ? Avalonia.Automation.AutomationProperties.GetName(tap) : "");
         // And it can be edited as any other.
         Assert.True(bed.Drawer.Pane.IsKeyboardFocusWithin);
