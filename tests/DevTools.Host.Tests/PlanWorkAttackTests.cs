@@ -127,4 +127,40 @@ public sealed partial class PlanWorkTests
         Assert.Contains(says, done.Answer.State?.Text, StringComparison.Ordinal);
         Assert.Equal(Tone.Bad, done.Answer.State!.Tone);
     }
+
+    [Fact]
+    public async Task After_a_sending_that_broke_off_nothing_says_that_nothing_was_sent()
+    {
+        GoLive();
+        var files = await CheckAsync(ProjectWork.ApplyPlan);
+        Fails("try", "unavailable", "hostUnreachable", meta: "\"environment\":{\"name\":\"x\",\"kind\":\"production\"}");
+        await RefusedAsync(() => SendAsync(files));
+        _host.Files.Add(Hash("A"));
+        var wrong = await RefusedAsync(() => SendAsync(files, "Live"));
+        Assert.DoesNotContain("Nothing was sent", wrong.Message, StringComparison.Ordinal);
+        Tries();
+        // One went the first time, and the other now.
+        var plan = await SendAsync(files);
+        Assert.Contains(plan.NotShown, s => s.StartsWith("2 files were sent", StringComparison.Ordinal));
+
+        files = await CheckAsync(ProjectWork.ApplyPlan);
+        Fails("try", "unavailable", "hostUnreachable", meta: "\"environment\":{\"name\":\"x\",\"kind\":\"production\"}");
+        await RefusedAsync(() => SendAsync(files));
+        Put("files/a.png", "Another");
+        Assert.DoesNotContain("Nothing was sent", (await RefusedAsync(() => SendAsync(files))).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task After_a_lost_answer_a_wrong_name_or_a_review_that_was_left_does_not_say_that_nothing_was_done()
+    {
+        GoLive();
+        Has("A", "B");
+        var plan = await CheckAsync(ProjectWork.ApplyPlan);
+        Says("apply", "");
+        Assert.IsType<Outcome.Unknown>(await RunAsAsync(plan, "live"));
+        Assert.StartsWith("It may have been carried out.", Assert.IsType<Outcome.Unknown>(await RunAsAsync(plan, "Live")).Message, StringComparison.Ordinal);
+        _work.Leave(plan);
+        Assert.StartsWith("It may have been carried out.", Assert.IsType<Outcome.Unknown>(await RunAsAsync(plan, "live")).Message, StringComparison.Ordinal);
+        Assert.Equal("who try who apply", Order());
+    }
 }

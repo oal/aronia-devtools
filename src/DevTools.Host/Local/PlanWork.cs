@@ -68,6 +68,10 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         public required Moment Made;
         public readonly Lock Lock = new();
         public bool Busy, Over, Left;
+
+        /// <summary>The hashes of the files that were sent, or that may have been before it broke off.</summary>
+        public readonly HashSet<string> Sent = [];
+        public string Nothing => Sent.Count == 0 ? "Nothing was sent." : "Nothing more was sent.";
     }
 
     /// <summary>The only kind of review that can be run.</summary>
@@ -188,7 +192,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         }
         if (WrongName(mine, typedName) is { } wrong)
         {
-            throw Refuse(wrong);
+            throw Refuse($"{wrong} {mine.Nothing}");
         }
         lock (mine.Lock)
         {
@@ -228,7 +232,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     /// <summary>What is wrong with the name that a person typed for this review, or null.</summary>
     private static string? WrongName(Review review, string? typedName) =>
         review.Consent == Consent.Name && !string.Equals(typedName, review.Environment.Name, StringComparison.Ordinal)
-            ? $"Type the environment's name, {OneLine(review.Environment.Name)}, to agree to this. Nothing was sent." : null;
+            ? $"Type the environment's name, {OneLine(review.Environment.Name)}, to agree to this." : null;
 
     public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<WorkStep>? progress)
     {
@@ -244,18 +248,19 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         {
             return new Outcome.Refused(Refuse(nothing));
         }
-        if (WrongName(mine, typedName) is { } wrong)
-        {
-            return new Outcome.Refused(Refuse(wrong));
-        }
         Task<Outcome> run;
         lock (mine.Lock)
         {
+            if (WrongName(mine, typedName) is { } wrong)
+            {
+                return mine.Run is null ? new Outcome.Refused(Refuse($"{wrong} Nothing was sent.")) : new Outcome.Unknown($"It may have been carried out. It wasn't sent again. {wrong}");
+            }
             if (mine.Run is null || (mine.Run.IsCompleted && mine.Run.Result is Outcome.Unknown))
             {
                 if (mine.Left)
                 {
-                    return new Outcome.Stale("The review was left. Nothing was done.");
+                    return mine.Run is null ? new Outcome.Stale("The review was left. Nothing was done.")
+                        : new Outcome.Unknown("It may have been carried out. The review was left, so it can't be asked about again.", "Look at the content before you check it again.");
                 }
                 mine.Run = Task.Run(() => CarryOutAsync(mine, progress, ct), CancellationToken.None);
             }
@@ -452,17 +457,19 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         var (project, workspace, copy) = (review.Project, review.Workspace, review.Copy);
         if (await Task.Run(() => copy.Changed(ct), CancellationToken.None).ConfigureAwait(false) is { } changed)
         {
-            throw Refuse($"{FilesChanged}: {ProjectReader.Safe(changed)}. Nothing was sent. Check again.");
+            throw Refuse($"{FilesChanged}: {ProjectReader.Safe(changed)}. {review.Nothing} Check again.");
         }
         if (Age(review.Made) >= ReviewLifetime || Now() >= review.Until)
         {
-            throw Refuse("The review is too old. Nothing was sent. Check again.");
+            throw Refuse($"The review is too old. {review.Nothing} Check again.");
         }
         await WholeAsync(copy, ct).ConfigureAwait(false);
         await SameHostAsync(workspace, ct).ConfigureAwait(false);
         var who = await SamePersonAsync(project, workspace, ct).ConfigureAwait(false);
         var missing = await AgreedAsync(workspace, review.Named, review.Agreed, ct).ConfigureAwait(false);
-        var plan = await CheckApplyAsync(project, workspace, copy, review.Publish, who, missing.Count, ct).ConfigureAwait(false);
+        // Also those of an earlier try that broke off, which the host may have by now.
+        review.Sent.UnionWith(missing.Select(f => f.Hash));
+        var plan = await CheckApplyAsync(project, workspace, copy, review.Publish, who, review.Sent.Count, ct).ConfigureAwait(false);
         (plan.Named, plan.Agreed) = (review.Named, review.Agreed);
         return plan;
     }
@@ -484,7 +491,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     {
         var missing = await MissingAsync(workspace, named, ct).ConfigureAwait(false);
         return missing.FirstOrDefault(f => !agreed.Contains(f.Hash)) is { } other
-            ? throw Refuse($"The host no longer has {ProjectReader.Safe(other.Name)}, and nobody has agreed to send it. Nothing was sent. Check again.") : missing;
+            ? throw Refuse($"The host no longer has {ProjectReader.Safe(other.Name)}, and nobody has agreed to send it. Check again.") : missing;
     }
 
     /// <param name="who">As the CLI's answers name the person in the window. Null on this machine, where another person is only said.</param>
