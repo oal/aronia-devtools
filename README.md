@@ -218,4 +218,7 @@ artifacts/aot/aronia-devtools --demo --bench
 dotnet run -c Release --project tests/DevTools.Ui.Tests       # the checks, and the pictures in artifacts/shots
 ```
 
-Figtree and JetBrains Mono are under the SIL Open Font License, beside the fonts in `src/DevTools/Assets`.
+## Licence
+
+Aronia DevTools is licensed under [MPL-2.0](LICENSE), like [Aronia](https://github.com/oal/aronia). `src/DevTools.Host/Cli` and `src/DevTools.Core/Content` are copied from Aronia,
+and the `SOURCE` file in each names the commit. Figtree and JetBrains Mono are under the SIL Open Font License, beside the fonts in `src/DevTools/Assets`.
