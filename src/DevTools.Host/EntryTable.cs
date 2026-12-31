@@ -1308,6 +1308,57 @@ internal sealed class EntryTable : ITable, IDisposable
         return first;
     }
 
+    internal bool IsOf(Workspace workspace) => ReferenceEquals(_workspace, workspace);
+
+    /// <summary>
+    /// The entries whose value of the field isn't what the list has, with the text it has there. The values are read into rows like the list's own, so that a long
+    /// text is cut and a reference is named in the same way. An entry whose fields the list hasn't read is left out.
+    /// </summary>
+    /// <param name="read">The entries as they are now, with their titles and the field's JSON.</param>
+    internal IReadOnlyDictionary<Guid, string?> SinceListed(string key, IEnumerable<(Guid Id, string Title, string Json)> read)
+    {
+        var found = new Dictionary<Guid, string?>();
+        var field = _schema.Fields.ToList().FindIndex(f => f.Key == key);
+        if (field < 0 || _schema.Fields[field].Computed)
+        {
+            return found;
+        }
+        var (listed, fresh, index, next) = (Current, CreateState(), _fieldColumns[field], 0);
+        foreach (var (id, title, json) in read)
+        {
+            if (!listed.Rows.TryGetValue(id, out var row))
+            {
+                continue;
+            }
+            if (index < 0)
+            {
+                // The field is the title, which the list has from the start.
+                if (listed.Columns[0].Text(row) is var old && !string.Equals(old ?? "", json == "null" ? "" : title, StringComparison.Ordinal) && !string.IsNullOrEmpty(old))
+                {
+                    found[id] = old;
+                }
+                continue;
+            }
+            if (listed.Detailed.Get(row) == 0)
+            {
+                continue;
+            }
+            using var fields = JsonDocument.Parse($"{{{JsonEdit.Text(key).GetRawText()}:{json}}}", new JsonDocumentOptions { MaxDepth = 1001 });
+            ApplyFields(fresh, next, fields.RootElement);
+            fresh.Detailed.Set(next, 1);
+            var (before, now) = (listed.Columns[index], fresh.Columns[index]);
+            var same = before.CellAt(row) == now.CellAt(next) && (before is RefData or RefsData
+                ? before.Refs(row).Select(r => r.Id).SequenceEqual(now.Refs(next).Select(r => r.Id))
+                : string.Equals(before.Text(row), now.Text(next), StringComparison.Ordinal));
+            if (!same)
+            {
+                found[id] = before.Text(row);
+            }
+            next++;
+        }
+        return found;
+    }
+
     private EntryRef InternRef(EntryRef reference) =>
         reference.Title is null ? reference : reference with { Title = _titles.GetOrAdd(reference.Title, static t => t) };
 

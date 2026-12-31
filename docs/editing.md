@@ -75,11 +75,27 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 ### 6. One field in many entries
 
 - **Selection** is what the grid has, plus Ctrl+Space for one row. Ctrl+click still follows a reference. A new query clears it. Above 500 the button says why it is off.
-- **Kinds:** plain values, references and null. No Markdown or JSON.
-- **The check** reads the rows again and builds one `plans.apply` with `publish: false`, the changeset and a `set` step per entry. Entries that have the value already are left out. Then comes the dry run.
+- **Kinds:** plain values, lists of them, references and null. No Markdown or JSON (`ManyEntries.WhyNot`).
+- **The check** reads the entries again and builds one `plans.apply` with `publish: false`, the changeset and a `set` step per entry. Entries that have the value already are left out. Then comes the dry run.
 - Up to 500 steps are one transaction (`src/Aronia.Core/Plans/PlanRuns.cs`). A host with a lower limit refuses the dry run, and the window never splits the plan.
-- **The review** counts entries by old value and lists each with both values. It names entries changed since the list was read, open leases, and errors by title.
-- **Changes after the review:** a `set` step has no base revision. So the window reads the newest edits right before the call, and sends nothing if a chosen field changed. A short gap remains, which change A closes.
+- **On this machine without a changeset** the plan makes "DevTools edits" itself, in the same transaction. So nothing is written before the review, and the review says that the call makes it.
+- **The review** counts entries by old value and lists each with both values. It names entries changed since the list was read, open leases, and the host's warnings and refusals by title.
+- **Changes after the review:** a `set` step has no base revision. So all chosen entries are read again before every sending, also after a wait, a broken connection or Ask again. If the field changed in one,
+  nothing is sent, and a call that may have arrived is only asked about. A short gap remains, which change A closes.
+- **An entry that can't be part** is named with the reason, and nothing can be run until the person takes it out. The host names one refused entry at a time.
+
+| The changeset has | What happens |
+|---|---|
+| The part with the field, or the entry is published | The value there is shown and written over |
+| Nothing of an unpublished entry without languages | The shared draft comes along whole. The review says so, and any change to that draft ends the review |
+| Only the other part of an unpublished entry | The same, for the missing part |
+| Nothing of an unpublished entry with languages | Taken out: a step would bring in only one part of it. Add it first |
+| A shared draft for which the new value is what an empty field has | Taken out: the host would leave it out without a word |
+| No such language, or a site without it | Taken out. A step would make the language |
+| No changeset yet, and the shared draft has another value than what is published | Taken out: the host would start from what is published |
+
+A field that all languages share is written once, and the review says "All languages". Without a changeset it is enough that one language is published.
+An entry without a title in the list's language is called by its title in another one, or else by its id.
 
 ### 7. Saving without a question
 
@@ -119,7 +135,8 @@ abstract record SaveOutcome; // Saved(Entry?, Undo?, Notes), Conflict(Keys, Now)
 Task<EditTarget> EditAsync(Guid? changeset, string? typedName);     // null only on this machine
 Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save);
 Task<SaveOutcome> AskAgainAsync(PendingSave save);
-Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit);
+Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit); // Built. Run by RunAsync
+// Review: + TakeOut (entries).  Destination: + Makes.  ManyEntries: Most, WhyNot(field), WhyNot(count)
 Task<Review> CheckUploadAsync(string file);
 ```
 
@@ -135,7 +152,7 @@ Raw values are kept only for the entry in the drawer, so the table's memory does
 | 4 | **Editing in the drawer.** *Built* | `EntryPane`, `Drawer`, new `Editing/` | UI checks, pictures, `--bench` | 2, 3 | Opus |
 | 5 | **New entry and language** | `Form`, `FormView` | Errors at `/fields/x` | 3 | Savant |
 | 6 | **Files** | `Writer`, `HostSession`, `OperationCatalog` | A changed file, 100 MB unbuffered | 2, 5 | Opus |
-| 7 | **One field in many entries** | `GridView`, `Writer`, new `BulkPane` | 0, 500 and 501 entries | 2, 3 | Opus |
+| 7 | **One field in many entries.** *Host side built* | `GridView`, new `BulkPane`, `Fields`, `FieldPage`, `DemoFields` | 0, 500 and 501 entries | 2, 3 | Opus |
 
 Order: 1, then 2 and 3, then 4, 5 and 7, then 6. Each package updates the demo and `docs/plan.md`. Someone else reviews 2, 6 and 7.
 
@@ -165,6 +182,17 @@ What package 4 leaves for 5 and 7:
 - A click on a field counts from press to release, because a `Tap` acts on the press.
 - `Add language` in the drawer opens the operation's form. Package 5 can put its own there.
 - A key takes about 0.2 s in a text of 100,000 characters. Avalonia's text box lays out the whole text for each key.
+
+What package 7's host side leaves for its window:
+
+- Call `EditAsync` first, as for a save. `ManyEntries.WhyNot` says why the button is off.
+- `NothingToDo` turns the run off. Offer to take out the entries in `TakeOut`, and check again. The section `takeOut` has the reasons, `from` the old values and `entries` each entry.
+- `ReviewView` must draw `Destination.Makes`. Today it says "In the shared draft" for it.
+- After `Done`, look at `EditTarget.Changeset`, as after a save, and refresh the list. After `Stale`, check again.
+- Saves wait while the plan is sent. After an answer that was lost while the plan makes the changeset, they are refused for up to ten minutes, so offer Ask again.
+- 500 entries can be 1,000 reads for each check and run, and a host allows 1,200 a minute. So it can take a minute, and needs a Stop.
+- In the demo the articles in rows 9, 109 and so on are refused, those in rows 14, 114 and so on change before the first run, and the answer about those in rows 27, 127 and so on is lost once.
+  `DemoSaves.Surprises` turns that off. `RefuseEntry`, `Colleague` and `LoseNext` do it on purpose.
 
 ## What the review must try
 

@@ -94,6 +94,7 @@ Elsewhere the person agrees once for each changeset, as in the table below, and 
 - Only Enter, Ctrl+S and the button save. Leaving a field, an entry or a list keeps the text in memory, and the status line counts what isn't saved.
   Leaving the changeset, the host or the window asks.
 - In a conflict the person chooses. Publishing always has a review.
+- One field in many entries is one plan with a review everywhere. The entries are read again before every sending, and nothing is sent when the field has changed in one of them.
 
 **A lost answer.** Every real call to a host has an idempotency key, made with the review, and so has a CLI command that writes there.
 After a broken connection the same call is sent once more. If that fails too, the window says "It may have been carried out" and can ask again with the same key.

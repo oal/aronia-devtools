@@ -146,6 +146,7 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public DemoSaves Saves => LazyInitializer.EnsureInitialized(ref _saves, () => new DemoSaves(this, content, Ask, now));
     public Task<EditTarget> EditAsync(Guid? changeset, string? typedName, CancellationToken ct) => Saves.EditAsync(changeset, typedName, ct);
     public Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save, CancellationToken ct) => Saves.SaveAsync(target, save, ct);
+    public Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit, CancellationToken ct) => Saves.CheckFieldAsync(target, table, entries, edit, ct);
     public Task<SaveOutcome> AskAgainAsync(PendingSave save, CancellationToken ct) => Saves.AskAgainAsync(save, ct);
 
     public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null) { await Ask("references", id.ToString(), ct); return content.IncomingTo(id); }
@@ -162,7 +163,8 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => Operations.OperationAsync(call, ct);
     public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => Operations.ReadAsync(call, ct);
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => Operations.CheckAsync(call, ct);
-    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => Operations.RunAsync(review, typedName, ct, progress);
+    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) =>
+        Saves.RunAsync(review, typedName, ct) ?? Operations.RunAsync(review, typedName, ct, progress);
 
     public void Dispose() => _closed.Cancel();
 }
