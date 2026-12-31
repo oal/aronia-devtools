@@ -40,6 +40,22 @@ click on one filters by it. Columns can be sorted, resized, fitted, moved and hi
 
 Space opens the selected entry below the grid or beside it. Following a reference adds a step to the trail, and Alt+Left goes back.
 
+### Content as a changeset has it
+
+Ctrl+E, or "No changeset" in the top bar, lists the changesets that are under way, also those in review, approved or scheduled. After choosing one, the grid, the drawer,
+the query and the references show content as that changeset has it. The top bar names it with its state. Ctrl+Shift+E or the cross beside the name leaves it. The query, the
+selected entry and the place in the list stay.
+
+| Mark | The entry |
+|---|---|
+| `new here`, `changed here` | was made in the changeset, or has a draft there |
+| `unpublished here`, `deleted here` | is taken off the site, or deleted, when the changeset is published |
+| `shared draft` | was never published, and the changeset has no draft of it. The values are those of the shared draft |
+
+This only reads. When the changeset is published, closed or deleted meanwhile, a message says so and the window shows content without a changeset again. The state is read on a
+refresh, and when the window gets the focus. A new window starts without a changeset, and suggests the last one and the one that `aronia cs use` chose.
+An entry's history and Ctrl+F are the same in and outside a changeset.
+
 F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd takes the place of Ctrl.
 
 ## The other places
@@ -54,7 +70,7 @@ The top bar leads to them, and all work alike. The line over the list finds word
 | Handlers | what the handler waits on, the latest error and its failures |
 | Webhooks | the address, the filters and the deliveries |
 
-A redirect opens the entry it leads to. An entry opened from a changeset is shown as it is outside the changeset. Jobs, handlers and webhooks need a sign-in
+A redirect opens the entry it leads to. An entry opened from a changeset is shown as that changeset has it, when the host can. Jobs, handlers and webhooks need a sign-in
 with admin rights. When a listing says they are missing, choose "Sign in with admin rights" and continue in the question. The token can manage users,
 tokens, webhooks and jobs, and the `aronia` CLI on this machine gets the same rights.
 
@@ -64,7 +80,7 @@ tokens, webhooks and jobs, and the `aronia` CLI on this machine gets the same ri
 can't be run from here is listed with the reason. A button on an entry or a record, or Ctrl+Shift+A, opens an operation with its form filled in.
 
 The form shows what is required first. An optional input is a name to press, and is left out of the call until you do. Left out, `null` and an empty text are
-three different things, and the menu beside an input chooses between them. Ctrl+E fills in one of the host's examples, and Ctrl+J shows the whole input as JSON.
+three different things, and the menu beside an input chooses between them. Ctrl+T fills in one of the host's examples, and Ctrl+J shows the whole input as JSON.
 What you typed is kept while the app is open, until you change environment.
 
 Ctrl+Enter goes on. An operation that only reads gives its answer at once. Any other is tried by the host without changing anything, and a review shows the

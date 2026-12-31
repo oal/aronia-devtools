@@ -39,6 +39,20 @@ public sealed class ContentPlace : IPlace, IEntries
     // An entry that another place sent the person to. It stays in the drawer until they choose one here.
     private EntryTarget? _visit;
     private bool _showing;
+    private ChangesetChoice? _through;
+    private string? _as;
+    // Where the person was in the list before it was read through another changeset, until the same rows are there again.
+    private Left? _left;
+    private sealed record Left(Guid Selected, Guid Top, double Past, double X, int Lane);
+
+    /// <summary>The host said that the changeset with this id isn't there.</summary>
+    public event Action<Guid>? ChangesetGone;
+    /// <summary>Content is read again, so what is known of the changeset may be no older than this.</summary>
+    public event Action<TimeSpan>? Reads;
+    /// <summary>Whether an entry can be read through the changeset that a link names.</summary>
+    public Func<bool>? CanReadThrough { get; set; }
+    /// <summary>Whether it couldn't be read which entries the changeset has something of.</summary>
+    public Func<bool>? Unmarked { get; set; }
 
     public string Title => "Content";
     public string Icon => Ui.Entry;
@@ -75,7 +89,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _line.Changed += OnLine;
         _line.Left += () => { Remember(); Grid.Focus(); };
         Grid.GotFocus += (_, _) => Remember();
-        Grid.SelectionChanged += () => { if (_showing && _visit is not null) { return; } if (DrawerOpen) { ShowSelected(); } };
+        Grid.SelectionChanged += () => { if (_showing && (_visit is not null || _left is not null)) { return; } if (DrawerOpen) { ShowSelected(); } };
         Grid.Opened += key =>
         {
             if (!DrawerOpen) { OpenDrawer(); } else if (key == Key.Space) { CloseDrawer(); } else { _drawer.Pane?.Enter(); }
@@ -217,6 +231,7 @@ public sealed class ContentPlace : IPlace, IEntries
     {
         if (_workspace is null) { return; }
         Leave();
+        _left = null;
         var type = TypeOf(_line.Text);
         if (type is null)
         {
@@ -240,9 +255,11 @@ public sealed class ContentPlace : IPlace, IEntries
 
     // The table.
 
-    private async Task ReadAsync(TypeInfo type, TimeSpan wait)
+    /// <param name="again">The same list in another view: the drawer keeps its trail, and the person comes back to where they were.</param>
+    private async Task ReadAsync(TypeInfo type, TimeSpan wait, bool again = false)
     {
-        LeaveTable();
+        LeaveTable(again);
+        if (_through is not null) { Reads?.Invoke(Changesets.Fresh); }
         var ct = _open.Token;
         (_type, _reading) = (type, true);
         _types.Mark(type.Key);
@@ -251,14 +268,14 @@ public sealed class ContentPlace : IPlace, IEntries
         try
         {
             if (wait > TimeSpan.Zero) { await Task.Delay(wait, ct); }
-            var (workspace, locale) = (_workspace!, _locale);
-            var table = await Task.Run(() => workspace.OpenAsync(type.Key, locale, ct), ct);
+            var (workspace, locale, changeset) = (_workspace!, _locale, _through?.Id);
+            var table = await Task.Run(() => workspace.OpenAsync(type.Key, locale, ct, changeset), ct);
             if (ct.IsCancellationRequested) { return; }
             _reading = false;
             Table = table;
             // The host side gives a table that was read before as it was then.
-            var old = _outdated.Remove((type.Key, locale));
-            _read.Add((type.Key, locale));
+            var old = _outdated.Remove((type.Key, locale, changeset));
+            _read.Add((type.Key, locale, changeset));
             _changed = () => { if (Interlocked.Exchange(ref _told, 1) == 0) { Dispatcher.UIThread.Post(() => OnTable(table), DispatcherPriority.Background); } };
             table.Changed += _changed;
             _line.Help();
@@ -275,17 +292,62 @@ public sealed class ContentPlace : IPlace, IEntries
     }
 
     // The tables that are read, and those that were before something was written.
-    private readonly HashSet<(string Type, string? Locale)> _read = [], _outdated = [];
+    private readonly HashSet<(string Type, string? Locale, Guid? Changeset)> _read = [], _outdated = [];
 
     public void Renew()
     {
         _outdated.UnionWith(_read);
         if (_type is null || Table is null) { return; }
-        _outdated.Remove((_type.Key, _locale));
+        _outdated.Remove((_type.Key, _locale, _through?.Id));
         Refresh();
     }
 
-    private void LeaveTable()
+    /// <summary>Shows content as a changeset has it, or as it is without one. The query, the entry in the drawer and the place in the list stay.</summary>
+    /// <param name="ended">The changeset before it has ended, so what was read without one is old.</param>
+    public void Through(ChangesetChoice? changeset, string? name, bool ended = false)
+    {
+        var (before, same) = (_through, changeset?.Id == _through?.Id);
+        (_through, _as) = (changeset, name);
+        Grid.Mark = changeset is null ? null : MarkOf;
+        if (same)
+        {
+            if (!ReferenceEquals(before, changeset)) { Grid.Marked(); _drawer.Marked(); }
+            Say();
+            return;
+        }
+        // The host side keeps the tables of one changeset only.
+        _read.RemoveWhere(t => t.Changeset is not null);
+        _outdated.RemoveWhere(t => t.Changeset is not null);
+        if (ended) { _outdated.UnionWith(_read); }
+        _known.Clear();
+        _oldest.Clear();
+        if (_workspace is null || _type is not { } type) { return; }
+        if (Table is { } table && Grid is { Table: not null, SelectedEntry: >= 0 and var row } && _left is null)
+        {
+            var (top, past) = Grid.TopRow;
+            _left = new(table.Id(row), table.Id(top), past, Grid.ScrollX, Grid.SelectedLane);
+        }
+        _ = ReadAsync(type, TimeSpan.Zero, again: true);
+        _drawer.Reread();
+    }
+
+    private RowMark MarkOf(int row) => Table is { } table ? EntryPane.Words(Part(table.Id(row)), table.FromSharedDraft(row)) : default;
+    public ChangesetPart? Part(Guid id) => ChangesetOf(id) == _through?.Id && _through?.Entries?.TryGetValue(id, out var part) == true ? part : null;
+
+    /// <summary>What an entry is read through: the changeset whose list led to it, or the one that is chosen.</summary>
+    private Guid? ChangesetOf(Guid id) => _visit is { Changeset: { } named } v && v.Entry.Id == id && Guid.TryParse(named, out var changeset) && CanReadThrough?.Invoke() == true ? changeset : _through?.Id;
+
+    private void Return(bool complete)
+    {
+        if (_left is not { } left || Table is not { } table) { return; }
+        var found = Grid.Return(table.RowOf(left.Selected) ?? -1, table.RowOf(left.Top) ?? -1, left.Past, left.X, left.Lane, complete);
+        if (!found && !complete) { return; }
+        _left = null;
+        // The entry isn't in this view, so the drawer follows the grid again.
+        if (!found && DrawerOpen && _visit is null) { ShowSelected(); }
+    }
+
+    private void LeaveTable(bool again = false)
     {
         _open.Cancel();
         _open = new();
@@ -297,7 +359,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _preferred = [];
         Grid.Clear();
         _over.IsVisible = false;
-        if (_type is not null) { Leave(); _drawer.Clear(); }
+        if (_type is not null && !again) { _left = null; Leave(); _drawer.Clear(); }
     }
 
     private void OnTable(ITable table)
@@ -337,16 +399,19 @@ public sealed class ContentPlace : IPlace, IEntries
         }
         var first = Grid.Table != q.Table;
         // With the drawer open, the entry in it is what the person is reading.
-        if (DrawerOpen && q.Keep) { Grid.Touched = true; }
+        if (_left is not null && !first && Grid.Touched) { _left = null; }
+        if (DrawerOpen && q.Keep && _left is null) { Grid.Touched = true; }
         _showing = true;
         Grid.Show(q.Table, _type is not null ? _host.Columns.GetValueOrDefault(_type.Key) : null, answer, q.Keep);
+        if (_left is not null) { Return(q.Table.Loading is { Complete: true } or { Error: not null }); }
         _showing = false;
         if (first) { Columns(); }
         var loading = q.Table.Loading;
         if (loading is { Complete: true, Truncated: false } || q.Table.Type.Count is null) { _types.Count(q.Table.Type.Key, q.Table.Count, !loading.Complete || loading.Truncated); }
         Empty();
         Say();
-        if (DrawerOpen && Grid.SelectedEntry < 0 && _visit is null) { _drawer.Clear(); }
+        if (_through is { } through && loading.Error is { ChangesetGone: true }) { ChangesetGone?.Invoke(through.Id); return; }
+        if (DrawerOpen && Grid.SelectedEntry < 0 && _visit is null && _left is null) { _drawer.Clear(); }
     }
 
     private void Empty()
@@ -368,6 +433,7 @@ public sealed class ContentPlace : IPlace, IEntries
     {
         var known = e as DevToolsException;
         if (known?.Failure == Failure.NotSignedIn) { _frame.SignedOut(known); return; }
+        if (known is { ChangesetGone: true } && _through is { } through) { ChangesetGone?.Invoke(through.Id); return; }
         _over.Margin = default;
         var text = known?.Hint is { } hint ? $"{e.Message}\n{hint}" : e.Message;
         _over.Child = known is { NeedsAdmin: true }
@@ -383,6 +449,7 @@ public sealed class ContentPlace : IPlace, IEntries
         if (Table is not { } table) { await ReadAsync(_type, TimeSpan.Zero); return; }
         var (ct, workspace) = (_open.Token, _workspace);
         _refreshing = true;
+        Reads?.Invoke(TimeSpan.Zero);
         Say();
         try
         {
@@ -401,6 +468,7 @@ public sealed class ContentPlace : IPlace, IEntries
             if (ct.IsCancellationRequested) { return; }
             _refreshing = false;
             if (e is DevToolsException { Failure: Failure.NotSignedIn } known) { _frame.SignedOut(known); return; }
+            if (e is DevToolsException { ChangesetGone: true } && _through is { } through) { ChangesetGone?.Invoke(through.Id); return; }
             // The rows that are read stay, with a word that they are the old ones.
             _frame.Say($"Not refreshed: {e.Message}");
             Say();
@@ -431,11 +499,12 @@ public sealed class ContentPlace : IPlace, IEntries
 
     private (string, string) Counting(string? error)
     {
-        if (_reading) { return ($"Reading {_type?.Key}", ""); }
+        var through = _through is null ? "" : $" as {_as} has them";
+        if (_reading) { return ($"Reading {_type?.Key}", through); }
         if (error is not null) { return ("", error + (_answer?.Query.Error is not null && _line.HasFocus && _problem is null ? ". The rows are from before" : "")); }
         if (Table is not { } table || _answer is not { } a) { return ("", ""); }
         var loading = table.Loading;
-        return (Counted(a, table) + (!loading.ListingDone && loading.Error is null && _type?.Count is null ? " so far" : ""), Remarks(a, loading, _type?.Count, _refreshing));
+        return (Counted(a, table) + (!loading.ListingDone && loading.Error is null && _type?.Count is null ? " so far" : ""), through + (Unmarked?.Invoke() == true ? ", its own entries aren't marked" : "") + Remarks(a, loading, _type?.Count, _refreshing));
     }
 
     private static string Counted(Answer a, ITable t) => a.Query.Rows.Length == t.Count ? $"{t.Count:N0} {(t.Count == 1 ? "entry" : "entries")}" : $"{a.Query.Rows.Length:N0} of {t.Count:N0}";
@@ -519,7 +588,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _known.Remove(target.Entry.Id);
         SetDrawer(true);
         _drawer.Clear();
-        _drawer.Heading = $"Entry, opened from {from}";
+        _drawer.Heading = target.Changeset is not null && ChangesetOf(target.Entry.Id) != _through?.Id ? $"Entry, opened from {from} as the changeset has it" : $"Entry, opened from {from}";
         _drawer.Show(new(target.Entry.Id, target.Entry.Type, target.Entry.Title), null, -1, now: true);
         Dispatcher.UIThread.Post(() => { if (_visit == target) { _drawer.Pane?.Enter(); } }, DispatcherPriority.Background);
     }
@@ -570,17 +639,19 @@ public sealed class ContentPlace : IPlace, IEntries
 
     public async Task<EntryDetail> GetAsync(Guid id, CancellationToken ct)
     {
-        var (workspace, locale) = (_workspace, LocaleOf(id));
-        var detail = await Call(w => w.GetAsync(id, locale, ct), ct);
+        var (workspace, locale, changeset) = (_workspace, LocaleOf(id), ChangesetOf(id));
+        EntryDetail detail;
+        try { detail = await Call(w => w.GetAsync(id, locale, ct, changeset), ct); }
+        catch (DevToolsException e) when (e.ChangesetGone && !ct.IsCancellationRequested && changeset is { } gone && gone == _through?.Id) { ChangesetGone?.Invoke(gone); throw; }
         _frame.Update();
-        if (workspace != _workspace || locale != LocaleOf(id) || ct.IsCancellationRequested) { ct.ThrowIfCancellationRequested(); return detail; }
+        if (workspace != _workspace || locale != LocaleOf(id) || changeset != ChangesetOf(id) || ct.IsCancellationRequested) { ct.ThrowIfCancellationRequested(); return detail; }
         // A few answers are kept, so that going back is instant.
         if (_known.TryAdd(id, detail)) { _oldest.Enqueue(id); if (_oldest.Count > 24) { _known.Remove(_oldest.Dequeue()); } }
         Dispatcher.UIThread.Post(_drawer.Update);
         return detail;
     }
 
-    public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct) { var found = await Call(w => w.ReferencesAsync(id, ct), ct); _frame.Update(); return found; }
+    public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct) { var found = await Call(w => w.ReferencesAsync(id, ct, ChangesetOf(id)), ct); _frame.Update(); return found; }
     public async Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) { var found = await Call(w => w.HistoryAsync(id, ct), ct); _frame.Update(); return found; }
 
     public void List(Incoming from, Step to)

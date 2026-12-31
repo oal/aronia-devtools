@@ -74,7 +74,8 @@ public sealed record Choice(string Text, string? Detail, string? Note, Action Ru
 /// <summary>A text box that filters a list. The focus stays in the box, and the arrow keys choose.</summary>
 public sealed class Chooser : UserPanel
 {
-    private const int Most = 60;
+    /// <summary>How many are shown at once.</summary>
+    public const int Most = 60;
     private readonly Func<string, IEnumerable<Choice>> _find;
     private readonly StackPanel _list = new() { Margin = new(6, 0, 6, 6) };
     private readonly ScrollViewer _scroll;

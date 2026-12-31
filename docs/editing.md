@@ -15,7 +15,7 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 
 ### 1. The changeset
 
-- **The header names it everywhere**, beside the environment. It says "Not editing" before there is one. Save buttons and reviews repeat the name.
+- **The header names it everywhere**, beside the environment. It says "No changeset" before there is one, and nothing about editing until package 2. Save buttons and reviews repeat the name.
 - **What is shown is what is written to.** The grid and the drawer read through the changeset. A revision belongs to the view it was read in, and the host refuses one from another view (`E/UpdateEntryHandler.cs:801-807`).
 - **On this machine (development or test, loopback) nothing is asked.** A person starts typing. The first save uses their last changeset on this host while it is open, and
   otherwise makes one titled "DevTools edits" in the same action, without a review. After it is published or closed the next save does the same. A lost answer never makes two.
@@ -89,10 +89,10 @@ The catalog decides, never a version number. Editing needs `changeset` and `base
 ## Contract in Core
 
 ```csharp
-// OpenAsync and GetAsync: + Guid? changeset
+// Built in package 1: `changeset` on OpenAsync, GetAsync and ReferencesAsync, NoChangesetsAsync, ChangesetsAsync, ChangesetAsync,
+// ChangesetChoice, ITable.FromSharedDraft, EntryDetail.FromSharedDraft and DevToolsException.ChangesetGone.
 // EntryDetail: + Revision, Changeset, Leases, ReadOnly (why)
 // DetailField: + Raw (JSON), Markdown.  FieldInfo: + Editor, Targets, ReadOnly.  InputKind: + File
-record ChangesetChoice(Guid Id, string Title, string State, string Owner, bool Mine, DateTimeOffset Updated);
 abstract class EditTarget { ChangesetChoice Changeset; }            // made only by Writer
 record FieldEdit(string Key, string Json);
 record DraftSave(EntryDetail Read, IReadOnlyList<FieldEdit> Edits); // Read has language and revision
@@ -100,7 +100,6 @@ abstract class PendingSave;                                         // keeps its
 abstract record SaveOutcome; // Saved(Entry, Undo, Notes), Conflict(Keys, Now), Closed, Refused, Unknown(PendingSave)
 
 // IWorkspace, each with a CancellationToken
-Task<IReadOnlyList<ChangesetChoice>> ChangesetsAsync();
 Task<EditTarget> EditAsync(Guid changeset, string? typedName);
 Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save);
 Task<SaveOutcome> AskAgainAsync(PendingSave save);
@@ -114,7 +113,7 @@ Raw values are kept only for the entry in the drawer, so the table's memory does
 
 | # | What | Files | Tests | Needs | Who |
 |---|---|---|---|---|---|
-| 1 | **Read content as a changeset has it.** Useful alone | `Workspace`, `EntryTable`, `MainWindow`, new `ChangesetCard` | `layer: "shared"`, a late answer after a switch | | Opus |
+| 1 | **Read content as a changeset has it.** *Built* | `Workspace`, `EntryTable`, `MainWindow`, new `ChangesetReading`, `Changesets` | `layer: "shared"`, a late answer after a switch | | Opus |
 | 2 | **Saving**, conflicts, lost answers | new `Editing`, `Writer`, `HostSession` | Attacks 1 to 6 | 1 | Opus |
 | 3 | **Field values:** schema, raw JSON, Markdown | `Workspace`, new `FieldValues`, `copy-cli.sh` | Each kind there and back | 1 | Savant |
 | 4 | **Editing in the drawer** | `EntryPane`, `Drawer`, new `FieldEditor`, `Unsaved` | UI checks, pictures, `--bench` | 2, 3 | Opus |
@@ -124,7 +123,11 @@ Raw values are kept only for the entry in the drawer, so the table's memory does
 
 Order: 1, then 2 and 3, then 4, 5 and 7, then 6. Each package updates the demo and `docs/plan.md`. Someone else reviews 2, 6 and 7.
 
-Package 1 must compare `lastEdit.at` on a refresh. `updatedAt` is the part's own time (`E/FindEntries.cs:930`) and may not move with a changeset's draft.
+What package 1 leaves for the others:
+
+- `Changesets.Check` reads the state again. A save calls it first when the state is over 30 seconds old.
+- An entry with `FromSharedDraft` has the shared draft's revision. It is never a base revision in the changeset, so the entry is added first.
+- `EntryDetail` in a changeset offers no Publish. Its other buttons name the changeset, and a shared draft has no Update.
 
 ## What the review must try
 

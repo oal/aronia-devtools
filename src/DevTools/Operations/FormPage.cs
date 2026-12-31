@@ -35,7 +35,7 @@ public sealed class FormPage : UserPanel
         Fields = new(work.Draft, help);
         _list = new(Ui.Across(4, Ui.Icon(Ui.Left, Ui.Ink2, 13), Ui.Text("Operations", 12.5, Ui.Ink2)), list, "Back to the operations", new(6, 2));
         _examples = o.Examples.Count == 0 ? null : new Tap(Ui.Across(4, Ui.Text("Examples", 12.5, Ui.Accent), Ui.Icon("M4,6 L8,10.5 L12,6", Ui.Accent, 11)), ShowExamples, "Examples", new(7, 2));
-        if (_examples is not null) { ToolTip.SetTip(_examples, Ui.Keys("Fill in an example (Ctrl+E)")); }
+        if (_examples is not null) { ToolTip.SetTip(_examples, Ui.Keys("Fill in an example (Ctrl+T)")); }
         _fieldsTap = Side("Fields", () => { if (work.Draft.Text is not null) { Turn(); } });
         _jsonTap = Side("JSON", () => { if (work.Draft.Text is null) { Turn(); } });
         ToolTip.SetTip(_jsonTap, Ui.Keys("The whole input as JSON, or back in fields (Ctrl+J)"));

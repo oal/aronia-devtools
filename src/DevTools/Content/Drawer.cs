@@ -79,6 +79,23 @@ public sealed class Drawer : UserPanel
     /// <summary>Asks the host again for everything that is shown.</summary>
     public void Refresh() { foreach (var (i, pane) in _panes) { pane.Show(_steps[i], null, -1, TimeSpan.Zero); } Lay(); }
 
+    /// <summary>Asks for the same trail again in another view of the content. What was read in the one before isn't shown any more.</summary>
+    public void Reread()
+    {
+        for (var i = 0; i < _steps.Count; i++)
+        {
+            // The title may be another one there too.
+            _steps[i] = _steps[i] with { Title = null };
+            if (!_panes.TryGetValue(i, out var pane)) { continue; }
+            pane.Forget();
+            pane.Show(_steps[i], null, -1, TimeSpan.Zero);
+        }
+        Lay();
+    }
+
+    /// <summary>What the changeset does with the entries is known, or changed.</summary>
+    public void Marked() { foreach (var pane in _panes.Values) { pane.Marked(); } }
+
     private void Cut(int from)
     {
         for (var i = _steps.Count - 1; i >= from; i--)

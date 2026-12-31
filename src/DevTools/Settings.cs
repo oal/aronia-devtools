@@ -36,6 +36,8 @@ public sealed class HostSettings
 {
     public List<string> Recent { get; set; } = [];
     public Dictionary<string, List<ColumnSetup>> Columns { get; set; } = [];
+    /// <summary>The id of the changeset that content was read through last. It is only suggested.</summary>
+    public string? Changeset { get; set; }
 }
 
 /// <summary>What the app remembers between two starts. A file that is missing or can't be read gives the defaults.</summary>
@@ -105,6 +107,7 @@ public sealed class Settings : IDrawerState
             var host = Hosts[key] ??= new();
             host.Recent = [.. (host.Recent ?? []).Where(r => !string.IsNullOrWhiteSpace(r)).Take(MostRecent)];
             host.Columns ??= [];
+            if (!Guid.TryParse(host.Changeset, out _)) { host.Changeset = null; }
             foreach (var type in host.Columns.Keys.ToList())
             {
                 host.Columns[type] = [.. (host.Columns[type] ?? []).Where(c => c?.Key is { Length: > 0 }).DistinctBy(c => c.Key)];

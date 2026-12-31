@@ -23,6 +23,8 @@ public interface IEntries
     Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct);
     Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct);
     void Copy(string text, string what);
+    /// <summary>What the changeset that the entry is read through does with it. Null when there is none, or it has nothing of the entry.</summary>
+    ChangesetPart? Part(Guid id);
     /// <summary>Makes the entries that refer to an entry the grid's query.</summary>
     void List(Incoming from, Step to);
 }
@@ -105,6 +107,11 @@ public sealed class EntryPane : UserPanel
         if (!same) { foreach (var part in (StackPanel[])[_references, _history]) { part.Children.Clear(); part.Children.Add(Ui.Text("Reading", 13, Ui.Ink3).Margin(0, 6)); } }
         _ = AskAsync(step.Id, wait, _asked.Token);
     }
+
+    /// <summary>Drops what was read, so that the next <see cref="Show"/> starts as for another entry.</summary>
+    public void Forget() { _asked.Cancel(); (Step, _detail, _table, _row, Followed) = (null, null, null, -1, null); }
+
+    public void Marked() { Head(); if (_detail is not null || _table is not null) { Fields(null); } }
 
     /// <summary>Stops asking, for a pane that is no longer shown.</summary>
     public void Stop() => _asked.Cancel();
@@ -237,7 +244,30 @@ public sealed class EntryPane : UserPanel
         _about.Text = step.Type + (_detail?.Locale is { } l ? " " + l : "");
         _state.Children.Clear();
         _state.Children.Add(_about);
+        if (Words(_entries.Part(step.Id), Shared) is { Text: { } mark } own)
+        {
+            _state.Children.Add(new Border { Child = Ui.Text(mark, 11.5, own.Own ? Ui.SoftInk : Ui.Ink2), Padding = new(6, 1), CornerRadius = new(4), BorderThickness = new(1), Background = own.Own ? Ui.Soft : null, BorderBrush = own.Own ? Ui.Accent : Ui.LineStrong });
+        }
         if (status is not null) { _state.Children.Add(Ui.StatusText(status, 12.5)); }
+    }
+
+    /// <summary>Whether the values are the shared draft's, although the entry is read through a changeset.</summary>
+    private bool Shared => _detail?.FromSharedDraft ?? (_table is not null && _row >= 0 && _table.FromSharedDraft(_row));
+
+    /// <summary>The same words for an entry in the grid and in the drawer. "Here" is in the changeset.</summary>
+    public static RowMark Words(ChangesetPart? part, bool shared) => part switch
+    {
+        ChangesetPart.Creates => new("new here", true), ChangesetPart.Unpublishes => new("unpublished here", true), ChangesetPart.Deletes => new("deleted here", true),
+        ChangesetPart.Changes => new(shared ? "here, shared draft" : "changed here", true), _ => shared ? new("shared draft", false) : default,
+    };
+
+    private void Notes()
+    {
+        if (Step is not { } step) { return; }
+        var said = new List<string>();
+        if (_entries.Part(step.Id) is { } part and (ChangesetPart.Deletes or ChangesetPart.Unpublishes)) { said.Add(part == ChangesetPart.Deletes ? "Publishing the changeset deletes this entry." : "Publishing the changeset unpublishes this entry."); }
+        if (Shared) { said.Add("The changeset has no draft of this entry, which was never published. These are the values of the shared draft."); }
+        if (said.Count > 0) { _fields.Children.Add(Ui.Box(Ui.Text(string.Join(' ', said), 12.5, Ui.Ink, wrap: true), Ui.WarnSoft, new(10, 6)).Margin(0, 6, 0, 6)); }
     }
 
     // The fields.
@@ -246,7 +276,7 @@ public sealed class EntryPane : UserPanel
     {
         var offset = _fieldsView.Offset;
         _fields.Children.Clear();
-        if (error is not null) { _fields.Children.Add(Problem(error)); }
+        if (error is not null) { _fields.Children.Add(Problem(error)); } else { Notes(); }
         if (_detail is { } detail)
         {
             var changes = detail.Changes.DistinctBy(c => c.Key).ToDictionary(c => c.Key);

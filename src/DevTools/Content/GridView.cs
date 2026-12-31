@@ -59,6 +59,9 @@ public sealed class GridView : Panel
     }
 }
 
+/// <summary>What a changeset has to do with a row. Without a text there is nothing to say. <paramref name="Own"/> is whether it has something of the entry itself.</summary>
+public readonly record struct RowMark(string? Text, bool Own);
+
 /// <summary>Draws only the visible cells, in both directions, in one Render call. No control per row or cell.</summary>
 public sealed class GridSurface : Control
 {
@@ -80,7 +83,7 @@ public sealed class GridSurface : Control
     private const double Gap = 9, FacetRow = 17, End = 14;
     public const double RowSize = 22, HeaderSize = 26, FacetSize = 56;
     private static readonly Typeface Mono = new(Ui.Mono), MonoMedium = new(Ui.Mono, FontStyle.Normal, FontWeight.Medium);
-    private static readonly Pen RowPen = new(Ui.Row), LinePen = new(Ui.Line), StrongPen = new(Ui.LineStrong), FocusPen = new(Ui.Accent, 2), RestPen = new(Ui.Ink3, 1), ArrowPen = new(Ui.Accent, 1.4), DropPen = new(Ui.Accent, 2);
+    private static readonly Pen RowPen = new(Ui.Row), LinePen = new(Ui.Line), StrongPen = new(Ui.LineStrong), FocusPen = new(Ui.Accent, 2), RestPen = new(Ui.Ink3, 1), MarkPen = new(Ui.Accent, 1), ArrowPen = new(Ui.Accent, 1.4), DropPen = new(Ui.Accent, 2);
     private static readonly Dictionary<string, Pen> DotPens = new[] { "published", "changed", "draft", "scheduled" }.ToDictionary(s => s, s => new Pen(Ui.Status(s), 1.4));
     private static readonly Pen[] TonePens = [.. Enum.GetValues<Tone>().Select(t => new Pen(Ui.Of(t), 1.4))];
 
@@ -120,6 +123,12 @@ public sealed class GridSurface : Control
     public double WidthOf(string key) => _lanes.Find(l => l.Column.Key == key)?.Width ?? 0;
     public double LeftOf(string key) => _lanes.Find(l => l.Column.Key == key) is { } l ? l == _lanes[0] ? 0 : l.X - _x : -1;
     public int CachedCells => _cells.Count;
+
+    /// <summary>What to say of a row beside its title, for a table that is read through a changeset. It must be quick: it is asked for each row that is drawn.</summary>
+    public Func<int, RowMark>? Mark { get; set; }
+
+    /// <summary>The marks changed, and with them the room that the titles have.</summary>
+    public void Marked() { _cells.Clear(); InvalidateVisual(); Announce(); }
 
     public event Action? Scrolled;
     public event Action? SelectionChanged;
@@ -205,6 +214,23 @@ public sealed class GridSurface : Control
         _anchor = anchor < 0 ? Selected : Find(anchor, Selected);
         if (_picked is not null && (Math.Abs(_anchor - Selected) + 1 == _picked.Count || _picked.Count < 2)) { _picked = null; }
         if (held >= 0 && _y > 0 | seen) { _y = Math.Max(0, Find(held, hold) * RowSize - offset); }
+    }
+
+    /// <summary>The row at the top of the page, and how far it is scrolled past it.</summary>
+    public (int Row, double Past) TopRow
+    {
+        get { var at = Math.Clamp((int)(_y / RowSize), 0, Math.Max(0, _rows.Length - 1)); return at < _rows.Length ? (_rows[at], _y - at * RowSize) : (-1, 0); }
+    }
+
+    /// <summary>Goes back to where another table was left. Gives whether the row that was selected is there.</summary>
+    /// <param name="partly">Whether to go with what is found. Otherwise nothing happens until both rows are there.</param>
+    public bool Return(int selected, int top, double past, double x, int lane, bool partly)
+    {
+        var (at, first) = (selected < 0 ? -1 : Array.IndexOf(_rows, selected), top < 0 ? -1 : Array.IndexOf(_rows, top));
+        if (!partly && (at < 0 || first < 0)) { return false; }
+        if (at >= 0) { Select(at, lane); }
+        if (first >= 0) { ScrollTo(x, first * RowSize + past); }
+        return at >= 0;
     }
 
     // Columns.
@@ -458,7 +484,8 @@ public sealed class GridSurface : Control
                     continue;
                 }
                 if (status) { left += 15; }
-                var text = _cells.Get(column, row, lane.Index, state, inner - (left - x - Gap), Mono);
+                var mark = index == 0 && Mark is not null ? DrawMark(c, Mark(row), x + lane.Width - Gap, y, inner) : 0;
+                var text = _cells.Get(column, row, lane.Index, state, inner - (left - x - Gap) - mark, Mono);
                 if (state == Cell.Value && status && (cells is not null ? TonePens[(int)cells.Tone(row)] : DotPens.GetValueOrDefault(text.Source ?? "")) is { } pen) { c.DrawEllipse(text.Source == "draft" || cells?.Tone(row) == Tone.Quiet ? null : pen.Brush, pen, new Point(x + Gap + 4, y + RowSize / 2), 3, 3); }
                 IBrush ink = state == Cell.Null ? Ui.Ink3 : cells is not null ? Ui.Of(cells.Tone(row), cells.Leads(row), index == 0) : column.Kind switch
                 {
@@ -468,7 +495,7 @@ public sealed class GridSurface : Control
                     ColumnKind.Id => Ui.Ink3,
                     _ => index == 0 ? Ui.Ink : Ui.Ink2,
                 };
-                if (right) { left = x + lane.Width - Gap - text.Text.Width; }
+                if (right) { left = x + lane.Width - Gap - mark - text.Text.Width; }
                 var top = y + Math.Round((RowSize - text.Text.Height) / 2);
                 if ((lane.Index == 0 || _records) && Highlight.Count > 0 && text.Source is not null) { Marks(c, text, left, top); }
                 text.Text.Draw(c, ink, new Point(left, top));
@@ -479,6 +506,23 @@ public sealed class GridSurface : Control
             }
         }
         DrawHeader(c, index, lane, x, inner, right);
+    }
+
+    /// <summary>Draws what a row's mark says at the right of the pinned column, or only its shape where that has no room. Gives the width it took.</summary>
+    private double DrawMark(DrawingContext c, RowMark mark, double right, double y, double inner)
+    {
+        if (mark.Text is not { } text) { return 0; }
+        if (inner < 230)
+        {
+            var sign = new Rect(right - 7.5, y + 7.5, 7, 7);
+            c.DrawRectangle(mark.Own ? Ui.Accent : null, mark.Own ? MarkPen : RestPen, sign);
+            return 14;
+        }
+        var label = _cells.Label(text, 150, 10.5, Mono);
+        var box = new Rect(right - label.Width - 8, y + 3, label.Width + 10, RowSize - 7);
+        c.DrawRectangle(mark.Own ? Ui.Soft : null, mark.Own ? MarkPen : LinePen, box.Deflate(.5), 3, 3);
+        label.Draw(c, mark.Own ? Ui.SoftInk : Ui.Ink3, new Point(right - label.Width - 3, y + Math.Round((RowSize - label.Height) / 2)));
+        return label.Width + 16;
     }
 
     private void Marks(DrawingContext c, CellCache.Entry cell, double x, double y)
@@ -730,7 +774,7 @@ public sealed class GridSurface : Control
     {
         if (SelectedEntry is not (>= 0 and var row) || SelectedColumn is not { } column) { return _records ? "Nothing selected" : "No entry selected"; }
         var value = column.State(row) switch { Cell.Pending => Table!.Loading.Complete ? "couldn't be read" : "not read yet", Cell.Null => "null", _ => column.Text(row) };
-        return $"{Table!.Title(row)}, row {Selected + 1} of {_rows.Length}, {column.Key}: {value}";
+        return $"{Table!.Title(row)}{(Mark?.Invoke(row).Text is { } mark ? ", " + mark : "")}, row {Selected + 1} of {_rows.Length}, {column.Key}: {value}";
     }
 
     private sealed class Peer(GridSurface owner) : ControlAutomationPeer(owner), IValueProvider
@@ -752,7 +796,7 @@ public sealed class GridSurface : Control
 /// </summary>
 public sealed class CellCache
 {
-    public sealed class Entry(CellText text, string? source) { public readonly CellText Text = text; public readonly string? Source = source; public int Data; }
+    public sealed class Entry(CellText text, string? source) { public readonly CellText Text = text; public readonly string? Source = source; public int Data; public double Width; }
 
     // A generation holds a page and a half, whatever the size of the window.
     private int _generation = 800, _made;
@@ -785,10 +829,10 @@ public sealed class CellCache
         var source = state == Cell.Null ? null : column.Text(row);
         if (cell is not null)
         {
-            if (cell.Source == source) { cell.Data = _data; return cell; }
+            if (cell.Source == source && cell.Width == width) { cell.Data = _data; return cell; }
             _gone.Enqueue(cell.Text);
         }
-        cell = new Entry(new CellText(source ?? "null", face, 12, width, column.Kind is ColumnKind.Ref or ColumnKind.Refs ? Ui.Accent : index == 0 ? Ui.Ink : Ui.Ink2), source) { Data = _data };
+        cell = new Entry(new CellText(source ?? "null", face, 12, width, column.Kind is ColumnKind.Ref or ColumnKind.Refs ? Ui.Accent : index == 0 ? Ui.Ink : Ui.Ink2), source) { Data = _data, Width = width };
         Put(key, cell);
         return cell;
     }

@@ -155,7 +155,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             new("Operations", "Check the input, or read", "Ctrl+Enter", () => _ = CheckAsync(_work!), Typing),
             new("Operations", "Choose or find a value for the field", "Down", null),
             new("Operations", "The input as fields or as JSON", "Ctrl+J", () => Form!.Turn(), Typing),
-            new("Operations", "Fill in an example", "Ctrl+E", () => Form!.ShowExamples(), () => Typing() && _work!.Operation.Examples.Count > 0),
+            new("Operations", "Fill in an example", "Ctrl+T", () => Form!.ShowExamples(), () => Typing() && _work!.Operation.Examples.Count > 0),
             new("Operations", "Agree to a review, on this machine only", "Enter", null),
             new("Operations", "Back to the input, and then to the list", "Escape", null),
             new("Operations", "Read the operations again", "F5, Ctrl+R", () => { if (_over.IsVisible) { _ = ReadAsync(); } }, () => Open() && _over.IsVisible),

@@ -22,7 +22,7 @@ public sealed class MainWindow : Window, IProjectFrame
     public const string Product = "Aronia DevTools";
     private readonly IEnvironments _environments;
     private readonly IProjects _projects;
-    private readonly Border _top = new() { Height = 3, Background = Brushes.Transparent }, _side = Ui.Box(null, Ui.Raised, border: new(0, 0, 1, 0)), _chip = new(), _state = new() { Background = Ui.Surface };
+    private readonly Border _top = new() { Height = 3, Background = Brushes.Transparent }, _side = Ui.Box(null, Ui.Raised, border: new(0, 0, 1, 0)), _chip = new(), _through = new(), _told = new() { IsVisible = false, Background = Ui.WarnSoft, BorderBrush = Ui.Line, BorderThickness = new(0, 0, 0, 1), Padding = new(16, 3, 8, 3) }, _state = new() { Background = Ui.Surface };
     private readonly Panel _body = new();
     private readonly TextBlock _who = Ui.Text("", 12, Ui.Ink3), _said = Ui.Text("", 12, Ui.Ink2), _traffic = Ui.Text("", 11.5, Ui.Ink3, mono: true);
     private readonly DispatcherTimer _quiet;
@@ -30,6 +30,7 @@ public sealed class MainWindow : Window, IProjectFrame
     private readonly ContentPlace _content;
     private readonly ProjectPlace _project;
     private readonly PlaceBar _placeBar;
+    private readonly Changesets _changesets;
     private readonly Tap _back, _sideTap;
     // The lists that were opened in this environment, those places that know it, and where Back leads.
     private readonly Dictionary<string, ListingPlace> _lists = [];
@@ -50,7 +51,10 @@ public sealed class MainWindow : Window, IProjectFrame
     private PlaceState? _restore;
 
     /// <summary>What is open, to open again at the same place and the same record after signing in.</summary>
-    private sealed record PlaceState(Uri Environment, string? Listing, string? RecordId, string? RecordTitle, string? Query, Guid? EntryId, string? EntryType, string? EntryTitle, OperationCall? Call = null);
+    private sealed record PlaceState(Uri Environment, string? Listing, string? RecordId, string? RecordTitle, string? Query, Guid? EntryId, string? EntryType, string? EntryTitle, OperationCall? Call = null)
+    {
+        public ChangesetChoice? Changeset { get; init; }
+    }
 
     public Settings Settings { get; }
     public Overlays Overlays { get; } = new();
@@ -66,11 +70,16 @@ public sealed class MainWindow : Window, IProjectFrame
     public string Message => _said.Text ?? "";
     public ContentPlace Content_ => _content;
     public ProjectPlace Project => _project;
+    public Changesets Changesets => _changesets;
 
     public MainWindow(IEnvironments environments, Settings settings, IProjects projects)
     {
         (_environments, Settings, _projects) = (environments, settings, projects);
         Place = _content = new ContentPlace(this);
+        _changesets = new(this, OnChangeset);
+        _content.ChangesetGone += _changesets.Gone;
+        _content.Reads += _changesets.Check;
+        (_content.CanReadThrough, _content.Unmarked) = (() => _changesets.Can, () => _changesets.Unmarked);
         _project = new(this, projects);
         _project.Changed += () => _ = ReadEnvironmentsAsync();
         _project.HostReady += OnHostReady;
@@ -83,6 +92,8 @@ public sealed class MainWindow : Window, IProjectFrame
         _commands =
         [
             new("Window", "Open an environment", "Ctrl+O", ChooseEnvironment),
+            new("Window", "Show content as a changeset has it", "Ctrl+E", _changesets.Choose, () => _workspace is not null),
+            new("Window", "Leave the changeset", "Ctrl+Shift+E", LeaveChangeset, () => _changesets.Current is not null),
             new("Window", "Sign in with admin rights", null, SignInWithAdmin, () => _environment is not null && !_connecting),
             new("Window", "Try again", "F5, Ctrl+R", () => Open(_environment!), () => Place.NeedsEnvironment && _environment is not null && _workspace is null && !_connecting),
             new("Window", "Open a project folder", "Ctrl+Shift+O", ChooseProject),
@@ -104,11 +115,11 @@ public sealed class MainWindow : Window, IProjectFrame
         _placeBar = new(ChoosePlace);
         var places = Ui.Cells("Auto,*", "Auto", _back.Margin(0, 0, 4).At(), _placeBar.At(1));
         places.VerticalAlignment = VerticalAlignment.Center;
-        var bar = Ui.Box(Ui.Cells("Auto,Auto,*,Auto", "Auto", _sideTap.At(), _chip.Margin(6).At(1), places.Margin(14, 0, 8).At(2),
+        var bar = Ui.Box(Ui.Cells("Auto,Auto,Auto,*,Auto", "Auto", _sideTap.At(), _chip.Margin(6).At(1), _through.At(2), places.Margin(14, 0, 8).At(3),
             Ui.Across(2,
                 Ui.IconButton(Ui.Search, "Run a command", ShowPalette, "Ctrl+P"),
                 Ui.IconButton(Ui.Half, "Light or dark theme", () => Run("Light or dark theme"), "F6"),
-                Ui.IconButton(Ui.Question, "Keyboard shortcuts", ShowShortcuts, "F1")).At(3)), Ui.Raised, new(8, 3), new(0, 0, 0, 1));
+                Ui.IconButton(Ui.Question, "Keyboard shortcuts", ShowShortcuts, "F1")).At(4)), Ui.Raised, new(8, 3), new(0, 0, 0, 1));
         _side.Width = 216;
         _body.Children.AddRange([Place.View, _state]);
         var middle = Ui.Cells("Auto,*", "*", _side.At(), _body.At(1));
@@ -116,7 +127,7 @@ public sealed class MainWindow : Window, IProjectFrame
         AutomationProperties.SetLiveSetting(_said, AutomationLiveSetting.Polite);
         var status = Ui.Box(Ui.Cells("Auto,*,Auto", "Auto", _who.At(), _said.At(1), _traffic.At(2)), Ui.Raised, new(14, 3), new(0, 1, 0, 0));
         status.MinHeight = 24;
-        Content = new Panel { Children = { Ui.Cells("*", "Auto,Auto,*,Auto", _top.At(), bar.At(0, 1), middle.At(0, 2), status.At(0, 3)), Overlays } };
+        Content = new Panel { Children = { Ui.Cells("*", "Auto,Auto,Auto,*,Auto", _top.At(), bar.At(0, 1), _told.At(0, 2), middle.At(0, 3), status.At(0, 4)), Overlays } };
         Overlays.Fallback = () => { if (_workspace is not null || !Place.NeedsEnvironment) { Place.Focus(); } else { Focus(); } };
         _ways = Always();
         Update();
@@ -126,9 +137,11 @@ public sealed class MainWindow : Window, IProjectFrame
         AddHandler(KeyUpEvent, (_, e) => _down.Remove(e.Key), RoutingStrategies.Tunnel, handledEventsToo: true);
         // A key that is let go in another window is never told of here.
         Deactivated += (_, _) => _down.Clear();
+        // It may have been published in another window meanwhile.
+        Activated += (_, _) => _changesets.Check(Changesets.Fresh);
         AddHandler(KeyDownEvent, OnShortcut, RoutingStrategies.Tunnel);
         KeyDown += (_, e) => { if (e is { Handled: false, KeySymbol: "?", Source: not TextBox }) { e.Handled = true; ShowShortcuts(); } };
-        SizeChanged += (_, _) => { if (IsVisible) { Settings.Pixels = Bounds.Width * Bounds.Height * RenderScaling * RenderScaling; } if (WindowState == WindowState.Normal && IsVisible) { (Settings.Width, Settings.Height) = (Bounds.Width, Bounds.Height); Settings.Touch(); } };
+        SizeChanged += (_, e) => { if (new[] { Roomy, Wide }.Any(w => e.PreviousSize.Width < w != e.NewSize.Width < w)) { Chip(); } if (IsVisible) { Settings.Pixels = Bounds.Width * Bounds.Height * RenderScaling * RenderScaling; } if (WindowState == WindowState.Normal && IsVisible) { (Settings.Width, Settings.Height) = (Bounds.Width, Bounds.Height); Settings.Touch(); } };
         PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty && WindowState != WindowState.Minimized) { Settings.Maximized = WindowState == WindowState.Maximized; Settings.Touch(); } };
         Closed += (_, _) => { _opening.Cancel(); _project.Plans.Quit(); LeavePlaces(); _workspace?.Dispose(); Settings.Flush(); };
         Opened += async (_, _) => { await FindProjectAsync(); await StartAsync(); };
@@ -227,9 +240,12 @@ public sealed class MainWindow : Window, IProjectFrame
             Uncover();
             Update();
             Ways(workspace);
+            _changesets.Enter(workspace);
             // Another environment may have been chosen while the browser was open.
             var restore = _restore?.Environment == environment.Url ? _restore : null;
             _restore = null;
+            // Signing in again goes on where the person was. Any other start is without a changeset.
+            if (restore?.Changeset is { } through) { _changesets.Use(through); }
             if (Place == _project) { Show(_project); Say($"{environment.Name} is open"); }
             else if (restore is null)
             {
@@ -255,6 +271,7 @@ public sealed class MainWindow : Window, IProjectFrame
         _opening.Cancel();
         _opening = new();
         LeavePlaces();
+        _changesets.Enter(null);
         _workspace?.Dispose();
         (_workspace, _environment, _unreached) = (null, environment, null);
         Chip();
@@ -320,7 +337,9 @@ public sealed class MainWindow : Window, IProjectFrame
         Overlays.Show(Overlays.Card(question, 520).Named("Sign in with admin rights"), cancel);
     }
 
-    private PlaceState? RememberPlace()
+    private PlaceState? RememberPlace() => Remembered() is { } state ? state with { Changeset = _changesets.Current } : null;
+
+    private PlaceState? Remembered()
     {
         if (_workspace is not { Environment.Url: var url }) { return null; }
         if (Place == _operations) { return new(url, null, null, null, null, null, null, null, _operations.Kept); }
@@ -436,7 +455,7 @@ public sealed class MainWindow : Window, IProjectFrame
         Update();
     }
 
-    public void Written() { _old.UnionWith(_entered); if (_operations is not null) { _old.Remove(_operations); } if (Place != _operations && _old.Remove(Place)) { Place.Renew(); } }
+    public void Written() { _changesets.Check(TimeSpan.Zero); _old.UnionWith(_entered); if (_operations is not null) { _old.Remove(_operations); } if (Place != _operations && _old.Remove(Place)) { Place.Renew(); } }
 
     private void Back()
     {
@@ -651,17 +670,59 @@ public sealed class MainWindow : Window, IProjectFrame
 
     private void Chip()
     {
+        ThroughChip();
         var name = _workspace?.Environment.Name ?? _environment?.Name;
         var kind = _workspace?.EnvironmentKind;
         var text = Ui.Across(8, Ui.Icon(Ui.Server, Production ? Ui.Bad : Ui.Ink2, 15), Ui.Text(name ?? "No environment", 13, weight: FontWeight.SemiBold));
         if (kind is not null && !kind.Equals(name, StringComparison.OrdinalIgnoreCase)) { text.Children.Add(Ui.Text(kind, 13, Production ? Ui.Bad : Ui.Ink3, Production ? FontWeight.SemiBold : FontWeight.Normal)); }
         else if (Production) { ((TextBlock)text.Children[1]).Foreground = Ui.Bad; }
-        if (_environment is not null && _environment.Url.Authority != name) { text.Children.Add(Ui.Text(_environment.Url.Authority, 12, Ui.Ink3, mono: true)); }
+        if (_environment is not null && _environment.Url.Authority != name && ShowsAddress) { text.Children.Add(Ui.Text(_environment.Url.Authority, 12, Ui.Ink3, mono: true)); }
         var tap = new Tap(text, ChooseEnvironment, $"Environment: {name ?? "none"}{(kind is null ? "" : ", " + kind)}", new(9, 3)) { Rest = Production ? Ui.BadSoft : Brushes.Transparent, Edge = Production ? Ui.Bad : null, Over = Production ? Ui.BadSoft : Ui.Hover };
         ToolTip.SetTip(tap, Ui.Keys("Open another environment (Ctrl+O)"));
         _chip.Child = tap;
         _top.Background = Production ? Ui.Bad : Brushes.Transparent;
         _top.Height = Production ? 3 : 0;
+    }
+
+    /// <summary>Below this width the top bar leaves out what the tips say too.</summary>
+    private const double Roomy = 1100, Wide = 1400;
+    /// <summary>The changeset's name takes the address's room, so that the places stay in sight.</summary>
+    private bool ShowsAddress => Bounds.Width == 0 || Bounds.Width >= (_changesets.Current is not null ? Wide : _changesets.Can ? Roomy : 0);
+    private (string?, string?, bool, bool, bool)? _shown;
+
+    /// <summary>What content is read through, beside the environment. A host that can't do it gets no control for it.</summary>
+    private void ThroughChip()
+    {
+        var (now, roomy) = (_changesets.Current, Bounds.Width >= Roomy || Bounds.Width == 0);
+        var shows = _workspace is not null && (_changesets.Can || now is not null);
+        // It is made again only when it says something else, or it would lose the focus.
+        if (_shown == (now?.Title, now?.State, shows, roomy, now is null)) { return; }
+        _shown = (now?.Title, now?.State, shows, roomy, now is null);
+        if (!shows) { _through.Child = null; return; }
+        var name = Ui.Text(now is null ? "No changeset" : _changesets.CurrentName, 13, now is null ? Ui.Ink2 : Ui.SoftInk, now is null ? FontWeight.Normal : FontWeight.SemiBold);
+        name.MaxWidth = roomy ? 300 : 130;
+        var text = Ui.Across(7, Ui.Icon(Ui.Layers, now is null ? Ui.Ink3 : Ui.SoftInk, 15), name);
+        if (now is not null) { text.Children.Add(Ui.Text(now.State, 12.5, Ui.Ink2)); }
+        var tap = new Tap(text, _changesets.Choose, now is null ? "Changeset: none" : $"Changeset: {_changesets.CurrentName}, {now.State}", new(8, 3)) { Rest = now is null ? Brushes.Transparent : Ui.Soft, Edge = now is null ? null : Ui.Accent };
+        ToolTip.SetTip(tap, Ui.Keys(now is null ? "Show content as a changeset has it (Ctrl+E)" : $"{now.Title}\n{now.State}{(now.Owner.Length > 0 ? ", " + now.Owner : "")}\nContent is shown as this changeset has it. Choose another (Ctrl+E)"));
+        _through.Child = now is null ? tap : Ui.Across(1, tap, Ui.IconButton(Ui.Cross, "Leave the changeset", LeaveChangeset, "Ctrl+Shift+E"));
+    }
+
+    private void LeaveChangeset() { _changesets.Leave(); if (!Overlays.Open) { FocusPlace(); } }
+
+    private void OnChangeset()
+    {
+        _content.Through(_changesets.Current, _changesets.CurrentName, _changesets.Ended);
+        var told = _changesets.Told;
+        _told.IsVisible = told is not null;
+        if (told is not null)
+        {
+            var text = Ui.Text(told, 13, Ui.Ink, wrap: true);
+            text.VerticalAlignment = VerticalAlignment.Center;
+            AutomationProperties.SetLiveSetting(text, AutomationLiveSetting.Polite);
+            _told.Child = Ui.Cells("*,Auto", "Auto", text.At(), Ui.IconButton(Ui.Cross, "Close the message", () => { _changesets.Tell(null); FocusPlace(); }).At(1));
+        }
+        Update();
     }
 
     private void Sidebar()
@@ -683,7 +744,7 @@ public sealed class MainWindow : Window, IProjectFrame
         _back.IsVisible = _past.Count > 0;
         if (_past.Count > 0) { ToolTip.SetTip(_back, Ui.Keys($"Back to {_past[^1].Place.Title} (Alt+Left)")); }
         var environment = _workspace is null ? _environment?.Name : _workspace.Environment.Name + (Production && _workspace.Environment.Name != "production" ? ", production" : "");
-        Title = string.Join(" - ", new[] { Place.Subject, environment, Product }.Where(t => !string.IsNullOrEmpty(t)));
+        Title = string.Join(" - ", new[] { Place.Subject, _changesets.CurrentName, environment, Product }.Where(t => !string.IsNullOrEmpty(t)));
         _who.Text = _workspace is null ? "" : $"{_workspace.Actor}, Aronia {_workspace.HostVersion}";
         _traffic.Text = _workspace?.Traffic is { Requests: > 0 } t ? $"{t.Requests:N0} {(t.Requests == 1 ? "request" : "requests")}, the last took {t.LastMilliseconds:0} ms" : "";
     }

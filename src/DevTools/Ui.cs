@@ -136,6 +136,7 @@ public static class Ui
         Side = "M2.5,3 L13.5,3 L13.5,13 L2.5,13 Z M6,3 L6,13", Below = "M2.5,3 L13.5,3 L13.5,13 L2.5,13 Z M2.5,9 L13.5,9", Beside = "M2.5,3 L13.5,3 L13.5,13 L2.5,13 Z M9.5,3 L9.5,13",
         Columns = "M2.5,3 L13.5,3 L13.5,13 L2.5,13 Z M6.2,3 L6.2,13 M9.8,3 L9.8,13", Question = "M5.8,6 A2.2,2.2 0 1 1 8,8.4 L8,9.6 M8,12 L8,12.1",
         Warning = "M8,2.5 L14,13 L2,13 Z M8,6.5 L8,9.3 M8,11.1 L8,11.2", Stop = "M8,2 A6,6 0 1 1 7.99,2 M5.8,5.8 L10.2,10.2 M10.2,5.8 L5.8,10.2", Info = "M8,2 A6,6 0 1 1 7.99,2 M8,7.4 L8,11 M8,5 L8,5.1",
+        Layers = "M8,2.5 L14,5.8 L8,9 L2,5.8 Z M2.6,8.6 L8,11.5 L13.4,8.6 M2.6,11 L8,13.9 L13.4,11",
         Half = "M8,2.5 A5.5,5.5 0 1 1 7.99,2.5 M8,2.5 L8,13.5 M8,5.5 L12.8,5.5 M8,8 L13.5,8 M8,10.5 L12.8,10.5";
 
     public static Control Icon(string data, IBrush? ink = null, double size = 16) => new Viewbox

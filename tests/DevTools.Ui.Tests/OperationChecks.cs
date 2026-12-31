@@ -218,7 +218,8 @@ public class OperationChecks
     {
         await bed.Operations();
         await bed.Form("changesets.create", """{"title":"Mine"}""");
-        await bed.Press(PhysicalKey.E, Bed.Ctrl);
+        Assert.All((string[])["Ctrl+E", "Ctrl+T"], key => Assert.Single(bed.Window.Commands, c => c.Keys == key));
+        await bed.Press(PhysicalKey.T, Bed.Ctrl);
         await bed.Press(PhysicalKey.Enter);
         Assert.NotEqual("Mine", bed.Ops.Work!.Draft.Get(["title"])?.GetString());
         await bed.Click(bed.Button("Bring back what was here"));

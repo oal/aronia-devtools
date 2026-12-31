@@ -42,7 +42,7 @@ allow 1,200 a minute. The rows on screen are read first, and part of the limit i
    First: run it, check its setup, and pull content from another environment. *Built.*
    Then: apply a plan, reset the content to the seed, and write content back into the seed. *Built.* CLI: `seed`, `reset`, `apply`, `export --into`.
 5. **Editing content** in a changeset that the window always names: fields in the drawer, new entries, files, and one field for up to 500 entries.
-   The design and its parts are in [editing.md](editing.md).
+   The design and its parts are in [editing.md](editing.md). Reading content as a changeset has it is *built*. Saving isn't.
    CLI: `set`, `create`, `upload`, `locale add`, `cs use`.
 6. **Between environments.** Push local changes, fetch files, apply a plan to a remote host, and browse a site's tree.
    CLI: `sync push`, `sync files`, `apply`, `env status`, `env adopt`, `tree`.
@@ -86,6 +86,13 @@ reviewed is what runs. When the originals have changed, nothing runs.
 - `aronia reset` and `seed` aren't run. A reset is `system.reset` through `Writer`, and then the seed applied as a plan. It isn't
   offered when the seed is sure to be refused afterwards: it names entries that it doesn't make, an agent's seed publishes, or the CLI is signed in as someone else.
 - Writing the seed changes files and not a host. `export --into` changes the copy, the review shows the differences, and agreeing moves all the files or none.
+
+**Reading through a changeset** needs `changeset` in `entries.find` and `entries.get`, and `changesets.list` and `changesets.get`. The catalog says so.
+
+- `updatedAt` stays when a changeset's draft is saved, and `lastEdit.at` moves. A refresh compares both.
+- The host gives default values for an entry with only a shared draft (`layer: "shared"`). The window reads the shared draft instead, and says so.
+- `entries.find` doesn't show that a changeset deletes an entry. The marks come from `changesets.get`.
+- `entries.find` still answers for a published changeset, so its end is learnt from its state.
 
 **Drafts (step 5)** are saved through `Writer` in an open changeset, never in the shared draft, and name the revision that was read. On this machine nothing is asked.
 Elsewhere the person agrees once for each changeset, as in the table below. A conflict shows both values. Publishing always has a review.
