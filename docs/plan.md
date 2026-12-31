@@ -37,7 +37,7 @@ Steps 1 to 5 are built: reading content, reading the other places, any operation
 Approving needs a passkey, so it opens the host's page. Users, roles, tokens, clients and connections have no places of their own.
 
 6. **Between environments.** Push local changes, fetch files, apply a plan to a remote host, and browse a site's tree.
-   CLI: `sync push`, `sync files`, `apply`, `env status`, `env adopt`, `tree`.
+   CLI: `sync push`, `sync files`, `apply`, `env status`, `env adopt`, `tree`. The design is in [between.md](between.md).
 
 Not in the window: `codegen` (`dev` runs it), `mcp`, `skill` and `graphql register`. Editing rich text and components visually belongs to the admin.
 
@@ -68,7 +68,7 @@ short list for signing in.
 - Its confirm token, if any, goes with the real call. After ten minutes, or when the content has changed, there is a new dry run and a new question. Without a token
   the host doesn't compare, so only the ten minutes hold.
 - What a dry run can't show is said in words: what a job will do, a plan too large to try, and the later pages of a pull, which go on under the same review.
-  `sync push` has no dry run, so its review lists the changes to send. A plan's dry run does upload its files.
+  The host can try the first page of a push, and not the later ones. A plan's dry run does upload its files.
 
 **Plans and the seed (step 4).** The CLI works on a private copy of the plan's folder, made before the check, so what was reviewed is what runs. When the
 originals have changed, nothing runs.
