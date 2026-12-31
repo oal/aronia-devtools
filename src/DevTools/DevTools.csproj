@@ -11,12 +11,13 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
     <OptimizationPreference>Speed</OptimizationPreference>
+    <ApplicationIcon>Assets/aronia.ico</ApplicationIcon>
     <StripSymbols>true</StripSymbols>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../DevTools.Core/DevTools.Core.csproj" />
     <ProjectReference Include="../DevTools.Host/DevTools.Host.csproj" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
-    <AvaloniaResource Include="Assets/*.ttf" />
+    <AvaloniaResource Include="Assets/*.ttf;Assets/*.ico" />
   </ItemGroup>
 </Project>

@@ -86,7 +86,8 @@ public sealed class Bed(MainWindow window, HeldPace pace)
     /// <summary>The list of records that is shown.</summary>
     public ListingPlace List => (ListingPlace)window.Place;
     public Sheet Sheet => List.Drawer.Pane!.Sheet;
-    public static readonly RawInputModifiers Ctrl = RawInputModifiers.Control, Shift = RawInputModifiers.Shift, Alt = RawInputModifiers.Alt;
+    /// <summary>The key that commands have: Cmd on macOS.</summary>
+    public static readonly RawInputModifiers Ctrl = OperatingSystem.IsMacOS() ? RawInputModifiers.Meta : RawInputModifiers.Control, Shift = RawInputModifiers.Shift, Alt = RawInputModifiers.Alt;
     public string? Clipboard => window.Clipboard is { } c ? Avalonia.Input.Platform.ClipboardExtensions.TryGetTextAsync(c).GetAwaiter().GetResult() : null;
 
     public async Task Settle(int turns = 3)

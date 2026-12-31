@@ -210,8 +210,10 @@ public class LogChecks
             await bed.Until(() => bed.Window.Message.StartsWith("Copied"), "the copy");
             return bed.Clipboard!;
         }
-        Assert.Equal("Build", await Pick(0, 16, 21));
-        Assert.Equal("🔨 B", await Pick(0, 13, 17));
+        // The emoji of Windows are wider than two letters, and take three.
+        var emoji = OperatingSystem.IsWindows() ? 3 : 2;
+        Assert.Equal("Build", await Pick(0, 14 + emoji, 19 + emoji));
+        Assert.Equal("🔨 B", await Pick(0, 13, 15 + emoji));
         Assert.Equal("b", await Pick(1, 8, 9));
         // A long line goes on beside the window, and can be reached.
         Assert.True(page.MostX > 0);

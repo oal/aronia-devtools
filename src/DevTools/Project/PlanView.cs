@@ -190,7 +190,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
     /// <summary>Whether a file is in a folder whose links are resolved, when its own are too.</summary>
     private static bool Inside(string path, string folder)
     {
-        try { return Real(Path.GetFullPath(path), 0).StartsWith(Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal); }
+        try { return Real(Path.GetFullPath(path), 0).StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
         static string Real(string path, int deep)
         {

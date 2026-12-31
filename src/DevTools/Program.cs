@@ -3,6 +3,7 @@ using Aronia.DevTools.Core;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Platform;
 
 var settings = App.Load(args);
 return AppBuilder.Configure(() => new App(args, settings)).UsePlatformDetect().With(Tuning.Skia).With(Tuning.X11(args, settings)).StartWithClassicDesktopLifetime(args);
@@ -66,6 +67,7 @@ namespace Aronia.DevTools
                     if (After(args, "--size")?.Split('x') is [var w, var h] && int.TryParse(w, out var wide) && int.TryParse(h, out var high)) { (settings.Width, settings.Height) = (wide, high); }
                 }
                 var window = new MainWindow(Environments(demo, bench), settings, Projects(demo, bench));
+                window.Icon = new(AssetLoader.Open(new("avares://aronia-devtools/Assets/aronia.ico")));
                 window.FollowTheme();
                 if (PlatformSettings is { } platform) { platform.ColorValuesChanged += (_, _) => window.FollowTheme(); }
                 if (bench) { Bench.Run(window); } else { Fit(window); }
