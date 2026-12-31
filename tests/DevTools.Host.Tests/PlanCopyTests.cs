@@ -23,7 +23,7 @@ public sealed class PlanCopyTests : IDisposable
 
     private string Put(string name, string text)
     {
-        var path = Path.Combine(_home, name);
+        var path = Path.GetFullPath(Path.Combine(_home, name));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, text);
         return path;
@@ -71,7 +71,7 @@ public sealed class PlanCopyTests : IDisposable
     [InlineData("plan.yaml", "a: { $markdown: '@one.md', name: x }", "one.md")]
     [InlineData("plan.yaml", "a: { $later: ['@files/a.png'] }", "files/a.png")]
     [InlineData("plan.yaml", "a: { $markdown: '@one.md' }", "")]
-    [InlineData("plan.yaml", "a: '@../plan.yaml'\nb: '@/etc/hosts'\nc: '@files'\nd: '@'\ne: '@Files/A.png'", "")]
+    [InlineData("plan.yaml", "a: '@../plan.yaml'\nb: '@/etc/hosts'\nc: '@files'\nd: '@'", "")]
     [InlineData("plan.yaml", "# { $asset: '@files/a.png' }\na: files/a.png", "")]
     [InlineData("plan.JSON", "{ \"\\u0024asset\": \"@files\\/a.png\", /* c */ }", "files/a.png")]
     public async Task WhatThePlanNamesIsToldAndTheRestIsNotInTheCopy(string plan, string text, string sent)
@@ -85,6 +85,43 @@ public sealed class PlanCopyTests : IDisposable
         var left = Directory.GetFiles(copy.Folder, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(copy.Folder, f).Replace('\\', '/')).Order(StringComparer.Ordinal);
         Assert.Equal(new[] { plan, sent, text.Contains("$markdown", StringComparison.Ordinal) ? "one.md" : "" }.Where(n => n.Length > 0).Distinct().Order(StringComparer.Ordinal), left);
         Assert.Null(copy.Changed(default));
+    }
+
+    /// <summary>The CLI finds a file under every name that the file system finds it under, which on Windows and most often on macOS is in any case.</summary>
+    [Theory]
+    [InlineData("plan.yaml", "a: '@Files/A.png'", "files/a.png", "files/a.png")]
+    // What stays for another reason must not be sent under another name without being told.
+    [InlineData("plan.yaml", "a: { $markdown: '@one.md' }\nb: '@ONE.md'", "one.md", "one.md")]
+    [InlineData("plan.yaml", "a: '@PLAN.yaml'", "plan.yaml", "")]
+    public async Task AFileNamedInAnotherCaseIsToldWhereTheFileSystemFindsIt(string plan, string text, string sent, string left)
+    {
+        Put(plan, text);
+        Put("files/a.png", "A");
+        Put("one.md", "One");
+        var ignored = File.Exists(Path.Combine(_home, "ONE.MD"));
+        var copy = await PlanCopy.MakeAsync(Path.Combine(_home, plan), new PlanCopy.Rules { Root = _root }, default);
+        Assert.Equal(ignored ? [sent] : [], (await copy.KeepNamedAsync(default)).Select(o => o.Name));
+        var kept = ignored || text.Contains("$markdown", StringComparison.Ordinal) ? left : "";
+        Assert.Equal(new[] { plan, kept }.Where(n => n.Length > 0).Order(StringComparer.Ordinal),
+            Directory.GetFiles(copy.Folder, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(copy.Folder, f).Replace('\\', '/')).Order(StringComparer.Ordinal));
+        Assert.True(copy.IsWhole(default));
+    }
+
+    /// <summary>macOS takes an é that is one character and one that is two for the same.</summary>
+    [Fact]
+    public async Task AFileNamedInAWayThatCannotBeToldIsRefused()
+    {
+        Put("caf\u00e9.png", "A");
+        Put("plan.yaml", "a: \"@cafe\\u0301.png\"");
+        var found = File.Exists(Path.Combine(_home, "cafe\u0301.png"));
+        var copy = await CopyAsync();
+        if (found)
+        {
+            Assert.Contains("Write the name as the file has it", (await Assert.ThrowsAsync<DevToolsException>(() => copy.KeepNamedAsync(default))).Hint, StringComparison.Ordinal);
+            return;
+        }
+        Assert.Empty(await copy.KeepNamedAsync(default));
+        Assert.False(File.Exists(Path.Combine(copy.Folder, "caf\u00e9.png")));
     }
 
     [Theory]
@@ -134,7 +171,7 @@ public sealed class PlanCopyTests : IDisposable
         Link("out", outside);
         Assert.Contains("The link out leads out", await RefusedAsync(), StringComparison.Ordinal);
         Directory.Delete(Path.Combine(_home, "out"));
-        Link("file", Path.Combine("..", "seed-other", "secret"));
+        File.CreateSymbolicLink(Path.Combine(_home, "file"), Path.Combine("..", "seed-other", "secret"));
         Assert.Contains("The link file leads out", await RefusedAsync(), StringComparison.Ordinal);
         File.Delete(Path.Combine(_home, "file"));
         Put("texts/one.md", "One");
