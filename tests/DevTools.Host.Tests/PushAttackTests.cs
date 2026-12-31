@@ -530,9 +530,24 @@ public class PushAttackTests
         using var stop = new CancellationTokenSource();
         rig.From.First = (path, _) => { if (path.EndsWith("/file", StringComparison.Ordinal)) { if (close) { rig.Source.Dispose(); } else { stop.Cancel(); } } return null; };
         var outcome = await rig.RunAsync(await rig.CheckAsync(), ct: stop.Token);
-        if (close) { Assert.IsType<Outcome.Refused>(outcome); } else { Assert.StartsWith("Stopped", Assert.IsType<Outcome.Done>(outcome).Answer.State!.Text, StringComparison.Ordinal); }
+        if (close) { Assert.Contains("The connection to staging was closed.", Assert.IsType<Outcome.Refused>(outcome).Problem.Message, StringComparison.Ordinal); } else { Assert.StartsWith("Stopped", Assert.IsType<Outcome.Done>(outcome).Answer.State!.Text, StringComparison.Ordinal); }
         Assert.Empty(rig.To.Uploads);
         Assert.Single(rig.To.Pushes);
+    }
+
+    /// <summary>After the last page nothing more is read at the source, but the push is over all the same.</summary>
+    [Theory(Timeout = 20000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClosingTheSourceWhileSomethingIsSentPublishesNothing(bool file)
+    {
+        using var rig = new PushRig();
+        rig.From.Add("One", file ? "file one" : null);
+        rig.To.First = (sent, _) => { if (sent is { Method: "POST", DryRun: false } && sent.Path == (file ? "uploads" : "sync/push")) { rig.Source.Dispose(); } return null; };
+        var outcome = Assert.IsType<Outcome.Refused>(await rig.PushAsync());
+        Assert.Contains("The connection to staging was closed.", outcome.Problem.Message, StringComparison.Ordinal);
+        Assert.Single(rig.To.Pushes);
+        Assert.Empty(rig.To.Published);
     }
 
     [Fact(Timeout = 20000)]
