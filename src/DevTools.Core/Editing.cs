@@ -27,6 +27,28 @@ public abstract class EditTarget
 /// <summary>A field's new value as the host's JSON. <see cref="Key"/> is the field's own key, never a path into it.</summary>
 public sealed record FieldEdit(string Key, string Json);
 
+/// <summary>What <see cref="IWorkspace.CheckFieldAsync"/> takes, so that a window can turn its button off and say why.</summary>
+public static class ManyEntries
+{
+    /// <summary>The most entries of one review. They are one transaction on the host.</summary>
+    public const int Most = 500;
+
+    /// <summary>Why the field can't be set in many entries, as a sentence, or null when it can: plain values, lists of them and references.</summary>
+    public static string? WhyNot(FieldInfo field) =>
+        field.ReadOnly is { } why ? why
+        : field.Kind == "richText" || field.ItemKind == "richText" ? "Rich text is changed in one entry at a time."
+        : field.Editor is InputKind.Json or InputKind.File or InputKind.Object ? "This field is changed in one entry at a time."
+        : null;
+
+    /// <summary>Why this many entries can't be changed together, as a sentence, or null when they can.</summary>
+    public static string? WhyNot(int entries) => entries switch
+    {
+        < 1 => "Choose at least one entry.",
+        > Most => $"At most {Most} entries can be changed together, and {entries.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} are chosen.",
+        _ => null,
+    };
+}
+
 /// <param name="Read">The entry as it was when the editor opened, and not a later reading.</param>
 public sealed record DraftSave(EntryDetail Read, IReadOnlyList<FieldEdit> Edits);
 

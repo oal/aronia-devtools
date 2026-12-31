@@ -79,8 +79,12 @@ public sealed record OperationCall(string Operation, string Json);
 /// <summary>Something wrong in an input. <see cref="Pointer"/> is a JSON Pointer into it (<c>/set/heading</c>), or empty for the whole.</summary>
 public sealed record InputError(string Pointer, string Message);
 
-/// <summary>Where a call writes drafts. <see cref="Changeset"/> is null for the shared draft.</summary>
-public sealed record Destination(Guid? Changeset, string Title);
+/// <summary>Where a call writes drafts. <see cref="Changeset"/> is null for the shared draft, and for a changeset that the call makes (<see cref="Makes"/>).</summary>
+public sealed record Destination(Guid? Changeset, string Title)
+{
+    /// <summary>Whether the call makes the changeset, which has no id before that.</summary>
+    public bool Makes { get; init; }
+}
 
 /// <summary>How a person agrees to a call.</summary>
 public enum Consent
@@ -151,6 +155,12 @@ public abstract class Review
 
     /// <summary>That there is nothing to do, as a sentence ("This plan changes nothing"). Such a review can't be run, only left. Null when there is.</summary>
     public string? NothingToDo { get; init; }
+
+    /// <summary>
+    /// Of <see cref="IWorkspace.CheckFieldAsync"/>: the entries that can't be part of it, for reasons that <see cref="Preview"/> gives. While there are any,
+    /// <see cref="NothingToDo"/> says so and nothing can be run. Take them out and check again.
+    /// </summary>
+    public IReadOnlyList<Guid> TakeOut { get; init; } = [];
 }
 
 /// <summary>

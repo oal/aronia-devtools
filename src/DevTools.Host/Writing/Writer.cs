@@ -7,7 +7,8 @@ namespace Aronia.DevTools.Host;
 
 /// <summary>
 /// Every call of an operation: reads, dry runs and the calls a person agreed to. Nothing else may write to a host
-/// (docs/plan.md, "Rules for writing"). All that writes goes through <see cref="SendAsync"/> below. Saving.cs has the drafts, which are saved without a review.
+/// (docs/plan.md, "Rules for writing"). All that writes goes through <see cref="SendAsync"/> below. Saving.cs has the drafts, which are saved without a review, and
+/// Fields.cs the review of one field in many entries.
 /// </summary>
 internal sealed partial class Writer(EnvironmentRef environment, string environmentKind, HostSession session, Func<string, CancellationToken, Task<HostOperation>> find,
     Func<OperationCall, CancellationToken, Task<Section?>>? contents = null)
@@ -51,6 +52,12 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
 
         /// <summary>What has come of a pull so far. Null for every other operation, which is one call.</summary>
         internal Pull? Pull;
+
+        /// <summary>What a change of one field in many entries goes by. Null for every other operation.</summary>
+        internal Many? Many;
+
+        /// <summary>Why the latest look before a sending held it back: the entries aren't as the person saw them.</summary>
+        internal string? Moved;
 
         /// <summary>The request of a pull's steps after the first.</summary>
         internal CallRequest? Following;
@@ -101,24 +108,9 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             throw Refuse($"{call.Operation} writes with GET, which isn't supported. Nothing was sent.");
         }
 
-        var answer = await SendAsync(() => WriteCall.Try(request), null, ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
-        if (answer.Lost != Lost.None)
-        {
-            throw session.Unreachable(answer);
-        }
-        if (!answer.Succeeded)
-        {
-            throw HostSession.Problem(answer, request.Method, request.Url, operation.NeedsAdmin);
-        }
-        if (!answer.Says("Aronia-Dry-Run"))
-        {
-            throw new DevToolsException(Failure.Unexpected, $"The host didn't say that this was a dry run, so {call.Operation} may have been carried out.",
-                "Look at what it changes before you try again.") { MayHaveRun = true };
-        }
-        using var json = HostSession.Json(answer) ?? throw HostSession.NotJson(request.Url);
+        var (answer, json, made) = await TryAsync(operation, request, ct).ConfigureAwait(false);
+        using var tried = json;
         var token = answer.Header("Aronia-Confirm-Token");
-        var made = session.Elapsed;
         var preview = Answers.Read(call.Operation, json.RootElement);
         if (contents is not null && await contents(call, ct).ConfigureAwait(false) is { } carried)
         {
@@ -136,14 +128,38 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             Call = call,
             Preview = preview,
             Consent = Consents.For(environmentKind, environment.Url, operation),
-            Until = !string.IsNullOrEmpty(token) && DateTimeOffset.TryParse(answer.Header("Aronia-Confirm-Token-Expires"), CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var expires) ? expires : session.Now + ReviewLifetime,
+            Until = UntilOf(token, answer.Header("Aronia-Confirm-Token-Expires")),
             Destination = operation.Layer == Layer.None ? null : await DestinationAsync(changeset, ct).ConfigureAwait(false),
             NotShown = NotShown(operation, json.RootElement),
             Pull = SyncPull.Is(operation) ? new Pull(session.BaseUrl) : null,
             Following = SyncPull.Is(operation) ? Following(found, call) : null,
         };
     }
+
+    /// <summary>Sends the dry run and gives its answer. Throws when it wasn't carried out, and when the host doesn't say that it was one.</summary>
+    private async Task<(HostAnswer Answer, JsonDocument Json, TimeSpan Made)> TryAsync(Operation operation, CallRequest request, CancellationToken ct)
+    {
+        var answer = await SendAsync(() => WriteCall.Try(request), null, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (answer.Lost != Lost.None)
+        {
+            throw session.Unreachable(answer);
+        }
+        if (!answer.Succeeded)
+        {
+            throw HostSession.Problem(answer, request.Method, request.Url, operation.NeedsAdmin);
+        }
+        if (!answer.Says("Aronia-Dry-Run"))
+        {
+            throw new DevToolsException(Failure.Unexpected, $"The host didn't say that this was a dry run, so {operation.Name} may have been carried out.",
+                "Look at what it changes before you try again.") { MayHaveRun = true };
+        }
+        return (answer, HostSession.Json(answer) ?? throw HostSession.NotJson(request.Url), session.Elapsed);
+    }
+
+    private DateTimeOffset UntilOf(string? token, string? expires) =>
+        !string.IsNullOrEmpty(token) && DateTimeOffset.TryParse(expires, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var until)
+            ? until : session.Now + ReviewLifetime;
 
     /// <summary>
     /// A review is sent by one call at a time. A second call while it is being sent, or after it has ended, gives the same outcome and sends nothing.
@@ -155,6 +171,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         {
             throw new ArgumentException("The review wasn't made by this workspace. Nothing was sent.", nameof(review));
         }
+        if (mine.NothingToDo is { } nothing)
+        {
+            return new Outcome.Refused(Refuse($"{nothing} Nothing was sent."));
+        }
         if (mine.Consent == Consent.Name && !string.Equals(typedName, mine.Environment.Name, StringComparison.Ordinal))
         {
             return new Outcome.Refused(Refuse($"Type the environment's name, {mine.Environment.Name}, to run this. Nothing was sent."));
@@ -165,7 +185,7 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             // A run that threw was cancelled before anything was sent.
             if (mine.Run is null || (mine.Run.IsCompleted && (!mine.Run.IsCompletedSuccessfully || mine.Run.Result is Outcome.Unknown)))
             {
-                mine.Run = Task.Run(() => mine.Pull is { } pull ? PullAsync(mine, pull, progress, ct) : DeliverAsync(mine, ct), CancellationToken.None);
+                mine.Run = Task.Run(() => mine.Pull is { } pull ? PullAsync(mine, pull, progress, ct) : mine.Many is { } many ? ManyAsync(mine, many, ct) : DeliverAsync(mine, ct), CancellationToken.None);
             }
             run = mine.Run;
         }
@@ -254,6 +274,17 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             return new Outcome.Unknown("It may have been carried out. It wasn't sent again, because the host no longer remembers the first sending and could do it twice.",
                 "Look at what it changes before you check it again.");
         }
+        try
+        {
+            if (!await LookAsync(review, ct).ConfigureAwait(false))
+            {
+                return new Outcome.Stale($"{review.Moved} Nothing was sent.");
+            }
+        }
+        catch (DevToolsException e)
+        {
+            return new Outcome.Refused(e);
+        }
         if (review.FirstSent is null)
         {
             (review.FirstSent, review.FirstElapsed) = (session.Now, session.Elapsed);
@@ -262,6 +293,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         review.NoResult = false;
         var (operation, request) = (review.Operation, review.Request);
         var answer = await SendAsync(() => Agreed(review), review, ct).ConfigureAwait(false);
+        if (!review.MayHaveRun && review.Moved is { } moved)
+        {
+            return new Outcome.Stale($"{moved} The host didn't take the call, and nothing was changed.");
+        }
         if (!review.MayHaveRun && NeverSent(answer))
         {
             return new Outcome.Refused(session.Unreachable(answer));
@@ -310,9 +345,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
     /// <summary>
     /// The call that a person agreed to. When the review has become too old without a token of the host's, it goes with one that no host gave:
     /// the host looks the key up first and answers with the result, and refuses the token if there is none. So an old review is asked
-    /// about, and never carried out for the first time.
+    /// about, and never carried out for the first time. One that must only be asked about never goes with the host's own token.
     /// </summary>
-    private WriteCall Agreed(Checked review) => WriteCall.Agreed(review.Request, review.Key, review.ConfirmToken ?? (review.AskOnly || TooOld(review) ? "arc_too-old" : null));
+    private WriteCall Agreed(Checked review) =>
+        WriteCall.Agreed(review.Request, review.Key, review.AskOnly ? "arc_too-old" : review.ConfirmToken ?? (TooOld(review) ? "arc_too-old" : null));
 
     private static Outcome.Unknown Unknown(Checked review, string why, string? hint = null)
     {
@@ -360,6 +396,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
                 if (review is { MayHaveRun: false } && TooOld(review))
                 {
                     // Too old to send again. What the host refused wasn't carried out.
+                    return answer;
+                }
+                if (review is not null && !await LookAsync(review, ct).ConfigureAwait(false))
+                {
                     return answer;
                 }
                 call = make();

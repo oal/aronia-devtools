@@ -354,6 +354,11 @@ public sealed class Workspace : IWorkspace
         await ours.RefreshAsync(ct).ConfigureAwait(false);
     }
 
+    internal string? ActorId => _actorId;
+
+    /// <summary>Whether it made the table, also one that it no longer keeps.</summary>
+    internal bool Made(EntryTable table) => table.IsOf(this);
+
     private bool Owns(EntryTable table)
     {
         lock (_tableLock)
@@ -563,7 +568,7 @@ public sealed class Workspace : IWorkspace
         };
     }
 
-    private static string? DetailText(JsonElement value, string fieldKind)
+    internal static string? DetailText(JsonElement value, string fieldKind)
     {
         switch (fieldKind)
         {
@@ -691,6 +696,9 @@ public sealed class Workspace : IWorkspace
     public Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save, CancellationToken ct) => _writer.SaveAsync(target, save, ct);
 
     public Task<SaveOutcome> AskAgainAsync(PendingSave save, CancellationToken ct) => _writer.AskAgainAsync(save, ct);
+
+    public Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit, CancellationToken ct) =>
+        _writer.CheckFieldAsync(target, table, entries, edit, ct);
 
     public IReadOnlyList<Listing> Listings => _listings;
 

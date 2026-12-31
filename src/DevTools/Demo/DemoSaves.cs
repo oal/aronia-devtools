@@ -16,7 +16,7 @@ internal sealed class DemoReading(DemoWorkspace workspace, Guid? changeset, long
 /// Saves drafts on the made-up hosts by the rules of the real ones (Writing/Saving.cs), so that every outcome can be seen. By hand, the first save of the articles in rows
 /// 4, 14 and so on meets a colleague's edit, and the answer to the first one in rows 7, 17 and so on is lost.
 /// </summary>
-public sealed class DemoSaves(DemoWorkspace workspace, DemoContent content, Func<string, string, CancellationToken, Task> ask, Func<DateTimeOffset>? now)
+public sealed partial class DemoSaves(DemoWorkspace workspace, DemoContent content, Func<string, string, CancellationToken, Task> ask, Func<DateTimeOffset>? now)
 {
     private sealed class Target(ChangesetChoice? changeset) : EditTarget
     {

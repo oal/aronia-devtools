@@ -98,6 +98,7 @@ reviewed is what runs. When the originals have changed, nothing runs.
 **Drafts (step 5)** are saved through `Writer` in an open changeset, never in the shared draft, and name the revision that was read. On this machine nothing is asked.
 A save there may also make the changeset and add the entry to it. No other call skips the review.
 Elsewhere the person agrees once for each changeset, as in the table below, and again after an hour without a save. A conflict shows both values. Publishing always has a review.
+One field in many entries is one plan with a review everywhere. The entries are read again before every sending, and nothing is sent when the field has changed in one of them.
 
 **A lost answer.** Every real call to a host has an idempotency key, made with the review, and so has a CLI command that writes there.
 After a broken connection the same call is sent once more. If that fails too, the window says "It may have been carried out" and offers to ask again with the

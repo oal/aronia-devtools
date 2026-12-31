@@ -391,6 +391,10 @@ internal sealed partial class Writer
             }
             if (await FindOwnAsync(leave, ct).ConfigureAwait(false) is false)
             {
+                if (PlanMaking(null))
+                {
+                    return new SaveOutcome.Refused(Refuse("A change of many entries, which makes the changeset, has no answer yet. Ask for that one first."));
+                }
                 _making ??= await CallAsync(Step.Make, Json(w => w.WriteString("title", EditTarget.NewTitle)), ct).ConfigureAwait(false);
                 saving.Sent = (Step.Make, _making);
                 return null;
@@ -522,7 +526,7 @@ internal sealed partial class Writer
             return false;
         }
         var list = await Source.ChangesetsAsync(ct).ConfigureAwait(false);
-        if (list.Items.FirstOrDefault(c => c is { Mine: true, State: "open", Title: EditTarget.NewTitle }) is not { } own)
+        if (list.Items.FirstOrDefault(IsOwn) is not { } own)
         {
             return false;
         }
@@ -530,6 +534,8 @@ internal sealed partial class Writer
         leave.StateRead = Moments;
         return true;
     }
+
+    private static bool IsOwn(ChangesetChoice changeset) => changeset is { Mine: true, State: "open", Title: EditTarget.NewTitle };
 
     /// <summary>Why the leave no longer holds, or null. On this machine it always does.</summary>
     private string? Ended(Leave leave) =>

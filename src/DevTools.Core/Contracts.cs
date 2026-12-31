@@ -139,6 +139,15 @@ public interface IWorkspace : IDisposable
     /// <summary>Asks for the answer of a save that has none, by sending the same call with the same key.</summary>
     Task<SaveOutcome> AskAgainAsync(PendingSave save, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "Drafts can't be saved here.");
 
+    /// <summary>
+    /// Reads the entries again as the target's changeset has them, and tries to set one field in all of them. Nothing is written. The review is run by
+    /// <see cref="RunAsync"/>, for all the entries or none, and gives <see cref="Outcome.Stale"/> when the field has changed in any of them since. Throws
+    /// <see cref="DevToolsException"/> when the target's leave has ended, the value can't be sent, or <see cref="ManyEntries"/> says no.
+    /// </summary>
+    /// <param name="table">Where the entries were chosen. It gives their type and language, and the values that the person saw.</param>
+    Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit, CancellationToken ct) =>
+        throw new DevToolsException(Failure.Refused, "One field can't be set in many entries here.");
+
     /// <summary>How long the latest answers from the host took, and how many there were, for the status line.</summary>
     (int Requests, double LastMilliseconds) Traffic { get; }
 }

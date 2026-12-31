@@ -75,6 +75,32 @@ internal static class ChangesetReading
         return choice with { Entries = Entries(root) };
     }
 
+    public static readonly IReadOnlyDictionary<string, long> NoParts = new Dictionary<string, long>();
+
+    /// <summary>The changeset as it is now, with the revision of each part that it has a draft of. The parts are named as in <see cref="PartsAsync"/>.</summary>
+    public static async Task<(ChangesetChoice Choice, IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, long>> Parts)> WithPartsAsync(HostSession session, Guid id, CancellationToken ct)
+    {
+        using var doc = await session.GetJsonAsync($"{Path}/{id}", ct).ConfigureAwait(false);
+        var choice = Choice(doc.RootElement, null, null) ?? throw new DevToolsException(Failure.Unexpected, "The host's answer about the changeset can't be read.");
+        var found = new Dictionary<Guid, IReadOnlyDictionary<string, long>>();
+        if (doc.RootElement.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in entries.EnumerateArray())
+            {
+                if (JsonValues.GuidOf(entry, "id") is { } of && entry.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array)
+                {
+                    var revisions = new Dictionary<string, long>(StringComparer.Ordinal);
+                    foreach (var part in parts.EnumerateArray())
+                    {
+                        revisions[JsonValues.String(part, "locale") ?? ""] = RecordReader.Long(part, "revision") ?? 0;
+                    }
+                    found[of] = revisions;
+                }
+            }
+        }
+        return (choice, found);
+    }
+
     /// <summary>What the changeset has drafts of in the entry: the languages, and "" for the fields that every language shares.</summary>
     public static async Task<IReadOnlySet<string>> PartsAsync(HostSession session, Guid id, Guid entry, CancellationToken ct)
     {
