@@ -455,12 +455,22 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         {
             throw Refuse("The review is too old. Nothing was sent. Check again.");
         }
+        await WholeAsync(copy, ct).ConfigureAwait(false);
         await SameHostAsync(workspace, ct).ConfigureAwait(false);
         var who = await SamePersonAsync(project, workspace, ct).ConfigureAwait(false);
         var missing = await AgreedAsync(workspace, review.Named, review.Agreed, ct).ConfigureAwait(false);
         var plan = await CheckApplyAsync(project, workspace, copy, review.Publish, who, missing.Count, ct).ConfigureAwait(false);
         (plan.Named, plan.Agreed) = (review.Named, review.Agreed);
         return plan;
+    }
+
+    /// <summary>Refuses when the private copy isn't what was reviewed. The CLI reads it again for each call, and the host compares a plan only when it gave a token.</summary>
+    private static async Task WholeAsync(PlanCopy copy, CancellationToken ct)
+    {
+        if (!await Task.Run(() => copy.IsWhole(ct), CancellationToken.None).ConfigureAwait(false))
+        {
+            throw Refuse("The private copy of the plan that was reviewed has changed or is gone. Check again.");
+        }
     }
 
     /// <summary>
@@ -985,6 +995,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
                     // Also before it is sent again: the host knows the key only from the person who sent it.
                     await SamePersonAsync(review.Project, review.Workspace, ct).ConfigureAwait(false);
                     await AgreedAsync(review.Workspace, review.Named, review.Agreed, ct).ConfigureAwait(false);
+                    await WholeAsync(review.Copy, ct).ConfigureAwait(false);
                 }
                 catch (DevToolsException e)
                 {

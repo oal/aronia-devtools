@@ -77,4 +77,39 @@ public sealed partial class PlanWorkTests
         var files = await CheckAsync(ProjectWork.ApplyPlan);
         Assert.IsType<Outcome.Done>(await RunAsAsync(await SendAsync(files), "live"));
     }
+
+    [Theory]
+    [InlineData("plan.yaml")]
+    [InlineData("files/b.png")]
+    [InlineData("texts/one.md")]
+    [InlineData("files/more.png")]
+    public async Task A_change_in_the_private_copy_ends_it_at_every_step(string name)
+    {
+        GoLive();
+        string Copied() => Path.Combine(Assert.Single(Directory.GetDirectories(_copies)), name);
+        var files = await CheckAsync(ProjectWork.ApplyPlan);
+        File.WriteAllText(Copied(), "Z");
+        Assert.Contains("copy", (await RefusedAsync(() => SendAsync(files))).Message, StringComparison.Ordinal);
+        Assert.Equal("who", Order());
+        _work.Leave(files);
+        await NothingLeftAsync();
+
+        Has("A", "B");
+        var plan = await CheckAsync(ProjectWork.ApplyPlan);
+        var before = File.Exists(Copied()) ? File.ReadAllText(Copied()) : null;
+        File.WriteAllText(Copied(), "Z");
+        Assert.Contains("copy", Assert.IsType<Outcome.Refused>(await RunAsAsync(plan, "live")).Problem.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("apply", Order(), StringComparison.Ordinal);
+        _work.Leave(plan);
+        await NothingLeftAsync();
+
+        plan = await CheckAsync(ProjectWork.ApplyPlan);
+        Says("apply", "");
+        Assert.IsType<Outcome.Unknown>(await RunAsAsync(plan, "live"));
+        File.WriteAllText(Copied(), "Z");
+        Assert.Contains("wasn't sent again", Assert.IsType<Outcome.Unknown>(await RunAsAsync(plan, "live")).Message, StringComparison.Ordinal);
+        if (before is null) { File.Delete(Copied()); } else { File.WriteAllText(Copied(), before); }
+        Tries(name: "apply");
+        Assert.IsType<Outcome.Done>(await RunAsAsync(plan, "live"));
+    }
 }

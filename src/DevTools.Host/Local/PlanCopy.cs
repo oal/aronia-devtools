@@ -42,6 +42,9 @@ internal sealed class PlanCopy
 
     private readonly Dictionary<string, Original> _originals;
 
+    /// <summary>The names of the files that are in the copy, once <see cref="KeepNamedAsync"/> has deleted the others.</summary>
+    private HashSet<string>? _kept;
+
     private PlanCopy(string home, string folder, string planName, Dictionary<string, Original> originals) =>
         (Home, Folder, Plan, _originals) = (home, folder, Path.Combine(folder, planName), originals);
 
@@ -256,6 +259,25 @@ internal sealed class PlanCopy
         }
     }
 
+    /// <summary>Whether the copy still has the files that <see cref="KeepNamedAsync"/> left in it, with the same content, and no others.</summary>
+    public bool IsWhole(CancellationToken ct)
+    {
+        try
+        {
+            var found = Directory.GetFiles(Folder, "*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = true })
+                .Select(f => Path.GetRelativePath(Folder, f).Replace(Path.DirectorySeparatorChar, '/')).ToList();
+            return _kept is { } kept && kept.SetEquals(found) && kept.All(name =>
+            {
+                ct.ThrowIfCancellationRequested();
+                return Holds(Path.Combine(Folder, name), _originals[name]);
+            });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Whether a file has the content that an original had.</summary>
     public static bool Holds(string path, Original original)
     {
@@ -304,6 +326,8 @@ internal sealed class PlanCopy
                 ct.ThrowIfCancellationRequested();
                 File.Delete(Path.Combine(Folder, name));
             }
+            kept.UnionWith(sent);
+            _kept = kept;
             return (IReadOnlyList<Original>)[.. sent.Order(StringComparer.Ordinal).Select(n => _originals[n]).DistinctBy(o => o.Hash)];
 
             void Find(JsonNode? node, bool sends)
