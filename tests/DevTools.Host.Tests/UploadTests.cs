@@ -309,6 +309,23 @@ public sealed class UploadTests : IDisposable
     }
 
     [Fact(Timeout = 20000)]
+    public async Task LeavingTheHostInTheMiddleIsAStopAndNotALostAnswer()
+    {
+        var w = await _host.OpenAsync();
+        using var stop = new CancellationTokenSource();
+        var halfway = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.Slowly = async at => { if (at > 500_000) { halfway.TrySetResult(); await Task.Delay(20); } };
+        var review = await w.CheckUploadAsync(Make(Large(30_000_000)), default);
+        var run = Run(w, review, stop.Token);
+        await halfway.Task;
+        // As the window does it: the connections go right after the stop.
+        stop.Cancel();
+        w.Dispose();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        Assert.Empty(_host.Files);
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task StopAfterTheEndWasSentIsUnknownAndNotNothing()
     {
         using var w = await _host.OpenAsync();
