@@ -64,6 +64,9 @@ public class BulkShots
         await Agree(bed);
         await BulkChecks.Reviewed(bed);
         if (bed.Find("Take ") is { } take) { await bed.Click(take); }
+        await BulkChecks.Reviewed(bed);
+        Call(bed).Review!.Name_!.Focus();
+        await bed.Type("production");
         await Agreed(bed);
     }, DemoEnvironments.Production, width, dark: dark);
 

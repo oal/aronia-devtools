@@ -6,7 +6,7 @@ namespace Aronia.DevTools;
 
 /// <summary>
 /// The texts that aren't saved, and saving them. On this machine nothing is asked: the host side finds or makes the changeset, and the window then shows content
-/// through it. Elsewhere the person agrees once for each changeset (docs/editing.md, section 7). The window asks here before it leaves something unsaved.
+/// through it. Elsewhere the person agrees once for each changeset (docs/plan.md, "Drafts"). The window asks here before it leaves something unsaved.
 /// </summary>
 public sealed class Editing
 {

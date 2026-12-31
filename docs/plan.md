@@ -33,12 +33,9 @@ The rows on screen are read first, and part of the limit is left to the person's
 
 ## The order of work
 
-Steps 1 to 4 are built: reading content, reading the other places, any operation from a form, and the project on this machine. Approving needs a passkey, so it opens
-the host's page. Users, roles, tokens, clients and connections have no places of their own.
+Steps 1 to 5 are built: reading content, reading the other places, any operation from a form, the project on this machine, and editing content in a changeset.
+Approving needs a passkey, so it opens the host's page. Users, roles, tokens, clients and connections have no places of their own.
 
-5. **Editing content** in a changeset that the window always names: fields in the drawer, new entries, files, and one field for up to 500 entries.
-   The design and its parts are in [editing.md](editing.md). In the window, all of it is *built*.
-   CLI: `set`, `create`, `upload`, `locale add`, `cs use`.
 6. **Between environments.** Push local changes, fetch files, apply a plan to a remote host, and browse a site's tree.
    CLI: `sync push`, `sync files`, `apply`, `env status`, `env adopt`, `tree`.
 
@@ -87,14 +84,27 @@ originals have changed, nothing runs.
 - `entries.find` doesn't show that a changeset deletes an entry. The marks come from `changesets.get`.
 - `entries.find` still answers for a published changeset, so its end is learnt from its state.
 
-**Drafts (step 5)** are saved through `Writer` in an open changeset, never in the shared draft, and name the revision that was read. On this machine nothing is asked:
+**Drafts** are saved through `Writer` in an open changeset, never in the shared draft, and name the revision that was read. On this machine nothing is asked:
 the first save, or the review of something new, finds or makes the changeset, and a save adds the entry to it. No other call skips the review.
 Elsewhere the person agrees once for each changeset, as in the table below, and again after an hour without a save.
 
 - Only Enter, Ctrl+S and the button save. Leaving a field, an entry or a list keeps the text in memory, and the status line counts what isn't saved.
   Leaving the changeset, the host or the window asks.
-- In a conflict the person chooses. Publishing always has a review.
-- One field in many entries is one plan with a review everywhere. The entries are read again before every sending, and nothing is sent when the field has changed in one of them.
+- The base revision is from when the editor was opened, also after a refresh. When it doesn't count, as after the host's 409, in another changeset or for an added
+  entry, the entry is read again. A field is then in conflict when its value is neither what the person saw nor what they wrote, and the person chooses.
+- Undo sends what the host's `undo` has for the fields that were saved, as a normal save.
+- A changeset can have only a part of an entry: the shared fields or one language. The window shows the shared draft for the rest, and a save adds the part first.
+- Only an `open` changeset is edited, since the host drops an approval on a write. `aronia cs use` is read and never written.
+- DevTools takes no lease. When someone else has the entry open, it says so, and the button is "Save anyway".
+- Rich text is edited as Markdown when that reads back as the same document, and otherwise as JSON. What Markdown would lose is named.
+- Publishing always has a review, and on production every review asks for the name, also right after agreeing to a changeset.
+
+**One field in many entries** is one plan of `set` steps in a changeset, with a review everywhere. A step has no base revision, so the entries are read again before every
+sending, and nothing is sent when the field has changed in one. An entry where a step would do more than the review shows, such as make a language or bring in half an
+entry, is named with the reason and has to be taken out (`Writing/Fields.cs`).
+
+**Files.** An upload's review has the file's name, size, type and SHA-256, and the hash is checked again before the last block goes out. The host answers a repeated key
+with the first file, so the answer's hash is compared.
 
 **A lost answer.** Every real call to a host has an idempotency key, made with the review, and so has a CLI command that writes there.
 After a broken connection the same call is sent once more. If that fails too, the window says "It may have been carried out" and can ask again with the same key.

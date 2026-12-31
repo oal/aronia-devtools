@@ -8,7 +8,7 @@ using Xunit;
 
 namespace DevTools.Host.Tests;
 
-/// <summary>One field in many entries (docs/editing.md, section 6): what is checked, what the review says, and all the ways to write over something that nobody was shown.</summary>
+/// <summary>One field in many entries (docs/plan.md, "One field in many entries"): what is checked, what the review says, and all the ways to write over something that nobody was shown.</summary>
 public class FieldTests
 {
     private static readonly CancellationToken None = CancellationToken.None;

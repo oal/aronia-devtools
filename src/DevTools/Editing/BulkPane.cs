@@ -9,7 +9,7 @@ using Aronia.DevTools.Core;
 namespace Aronia.DevTools;
 
 /// <summary>
-/// One field for the entries that are picked in the grid (docs/editing.md, section 6): which field, and its new value. The review comes over the place, and nothing is
+/// One field for the entries that are picked in the grid (docs/plan.md, "One field in many entries"): which field, and its new value. The review comes over the place, and nothing is
 /// changed before it. The entries can be picked while this is open, and what is written stays until the pane is closed.
 /// </summary>
 public sealed class BulkPane : UserPanel

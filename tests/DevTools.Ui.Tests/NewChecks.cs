@@ -11,7 +11,7 @@ namespace Aronia.DevTools.Checks;
 public class NewChecks
 {
     internal static NewPage Form(Bed bed) => bed.Place.New ?? throw new Xunit.Sdk.XunitException("The form isn't open.");
-    private static ReviewedCall Call(Bed bed) => bed.Place.Reviewing;
+    internal static ReviewedCall Call(Bed bed) => bed.Place.Reviewing;
     private static string? Field(Bed bed, string key) => bed.Drawer.Pane?.Detail?.Fields.FirstOrDefault(f => f.Key == key)?.Text;
 
     internal static async Task List(Bed bed, string query = "article")

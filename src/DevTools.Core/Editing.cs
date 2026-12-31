@@ -1,6 +1,6 @@
 namespace Aronia.DevTools.Core;
 
-// Saving the draft of an entry in a changeset without a review (docs/editing.md). Everything else that writes is in Operations.cs.
+// Saving the draft of an entry in a changeset without a review (docs/plan.md, "Drafts"). Everything else that writes is in Operations.cs.
 
 /// <summary>
 /// Where and when an entry was read: its revision, its changeset and its language. Only the host side makes one, and a save needs it, so nothing can be

@@ -5,7 +5,7 @@ using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools.Host;
 
-// One field in many entries (docs/editing.md, section 6). It is a reviewed call like any other: one plan of `set` steps, tried as a dry run and sent for all the
+// One field in many entries (docs/plan.md, "One field in many entries"). It is a reviewed call like any other: one plan of `set` steps, tried as a dry run and sent for all the
 // entries or none. A step names no revision, so before every sending the entries are read again, and it is held back when one isn't as the person saw it.
 internal sealed partial class Writer
 {

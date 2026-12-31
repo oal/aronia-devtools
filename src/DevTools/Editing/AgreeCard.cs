@@ -14,7 +14,7 @@ public sealed record Agreement(EditTarget Target, string? Typed);
 
 /// <summary>
 /// The one question before editing on a host that isn't on this machine: which changeset the saves go to. Agreeing to it is the agreement to every save in it
-/// (docs/editing.md, section 7). Production asks for its name too.
+/// (docs/plan.md, "Drafts"). Production asks for its name too.
 /// </summary>
 public sealed class AgreeCard : UserPanel
 {

@@ -7,7 +7,7 @@ using static DevTools.Host.Tests.DraftHost;
 
 namespace DevTools.Host.Tests;
 
-/// <summary>Saving drafts without a review. The numbered parts are the attacks of docs/editing.md, "What the review must try".</summary>
+/// <summary>Saving drafts without a review. The numbered parts are the attacks it was tried with.</summary>
 public class SavingTests
 {
     private static readonly CancellationToken None = CancellationToken.None;

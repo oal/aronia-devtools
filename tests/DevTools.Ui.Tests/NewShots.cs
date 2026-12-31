@@ -148,6 +148,9 @@ public class NewShots
         await bed.Until(() => Card(bed)?.Chosen is not null, "the card");
         await bed.Type("production");
         await Agree(bed);
+        await bed.Until(() => Call(bed).Review?.Name_ is not null, "the review");
+        Call(bed).Review!.Name_!.Focus();
+        await bed.Type("production");
         await Agreed(bed);
     }, DemoEnvironments.Production);
 }

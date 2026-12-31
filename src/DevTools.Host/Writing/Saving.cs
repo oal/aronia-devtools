@@ -6,7 +6,7 @@ using Aronia.DevTools.Core;
 namespace Aronia.DevTools.Host;
 
 /// <summary>
-/// Drafts that are saved without a review (docs/editing.md). <see cref="CallAsync"/> is the only door past the dry run, and lets three operations through.
+/// Drafts that are saved without a review (docs/plan.md, "Drafts"). <see cref="CallAsync"/> is the only door past the dry run, and lets three operations through.
 /// Sending, repeating and reading the answers is the same as for any call that a person agreed to.
 /// </summary>
 internal sealed partial class Writer
