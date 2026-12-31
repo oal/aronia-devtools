@@ -1,3 +1,4 @@
+using System.Reflection;
 using Aronia.DevTools.Core;
 using Aronia.DevTools.Demo;
 using Avalonia.Automation;
@@ -61,6 +62,26 @@ public class SyncChecks
         await bed.Press(PhysicalKey.Enter);
         await bed.Until(() => bed.Window.Place is ListingPlace { Listing.Key: "sync", Reading: false }, "Sync");
     });
+
+    [Fact]
+    public Task Columns_get_room_for_longer_values_when_the_list_is_read_again() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        await bed.Open("Sync");
+        // The first answer has no times yet, as before the first pull. The next is the demo's own.
+        var (grid, usual) = (bed.List.Grid, bed.List.Grid.WidthOf("lastSyncedAt"));
+        var early = DispatchProxy.Create<IWorkspace, EarlyList>();
+        ((EarlyList)(object)early).Inner = bed.Window.Workspace!;
+        bed.List.Enter(early);
+        await bed.Until(() => !bed.List.Reading && bed.List.Table is not null, "the early list");
+        Assert.True(grid.WidthOf("lastSyncedAt") < usual);
+        grid.Select(0, 0);
+        grid.Fit("how");
+        var chosen = grid.WidthOf("how");
+        await bed.Press(PhysicalKey.F5);
+        await bed.Until(() => bed.Window.Message == "Refreshed", "the refresh");
+        Assert.Equal((usual, chosen), (grid.WidthOf("lastSyncedAt"), grid.WidthOf("how")));
+    }, environment: DemoEnvironments.Staging);
 
     [Theory, InlineData(false), InlineData(true)]
     public Task A_host_without_the_list_says_so_and_can_still_be_adopted(bool restored)
@@ -201,5 +222,26 @@ public class SyncChecks
             bed.Window.Run("Fetch files from the sources");
             await bed.Until(() => bed.Ops.Work?.Operation.Name == FetchFiles.Name, "the files");
         }, pace, environment: DemoEnvironments.Production, environments: Hosts(pace, DemoEnvironments.Production));
+    }
+
+    /// <summary>The demo's workspace, whose first list has nothing but the names.</summary>
+    public class EarlyList : DispatchProxy
+    {
+        public IWorkspace Inner { get; set; } = null!;
+        private bool _asked;
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            var answer = method!.Invoke(Inner, args);
+            if (method.Name != nameof(IWorkspace.ListAsync) || _asked) { return answer; }
+            _asked = true;
+            return Emptied((Task<RecordList>)answer!);
+        }
+
+        private static async Task<RecordList> Emptied(Task<RecordList> list)
+        {
+            var read = await list;
+            return read with { Records = [.. read.Records.Select(r => r with { Cells = [r.Cells[0], .. r.Cells.Skip(1).Select(_ => new Value(null))] })] };
+        }
     }
 }

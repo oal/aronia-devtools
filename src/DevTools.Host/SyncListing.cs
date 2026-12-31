@@ -104,7 +104,7 @@ public static class SyncListing
         var records = new List<Record>(rows.Count);
         foreach (var row in rows)
         {
-            var (state, tone) = StateOf(row.PendingChangeset, row.CaughtUp, row.LastSyncedTicks);
+            var (state, tone) = StateOf(row.PendingChangeset, row.CaughtUp, row.LastSyncedTicks, row.LastPublishedTicks);
             var pending = row.PendingChangeset;
             records.Add(new Record(row.HostName,
             [
@@ -182,7 +182,7 @@ public static class SyncListing
         using var document = await ReadSourcesAsync(workspace, ct).ConfigureAwait(false);
         var row = Rows(document.RootElement).FirstOrDefault(r => string.Equals(r.HostName, id, StringComparison.Ordinal))
             ?? throw new DevToolsException(Failure.NotFound, $"There is no sync source '{id}' on {workspace.Environment.Name}.");
-        var (state, tone) = StateOf(row.PendingChangeset, row.CaughtUp, row.LastSyncedTicks);
+        var (state, tone) = StateOf(row.PendingChangeset, row.CaughtUp, row.LastSyncedTicks, row.LastPublishedTicks);
         var pending = row.PendingChangeset;
         var facts = new List<Fact>();
         RecordReader.AddFact(facts, "Name", RecordReader.Text(row.HostName));
@@ -208,9 +208,9 @@ public static class SyncListing
     };
 
     public static (string Text, Tone Tone) StateOf(JsonElement item) =>
-        StateOf(JsonValues.String(item, "pendingChangeset"), RecordReader.Bool(item, "caughtUp"), JsonValues.Ticks(item, "lastSyncedAt"));
+        StateOf(JsonValues.String(item, "pendingChangeset"), RecordReader.Bool(item, "caughtUp"), JsonValues.Ticks(item, "lastSyncedAt"), JsonValues.Ticks(item, "lastPublishedAt"));
 
-    public static (string Text, Tone Tone) StateOf(string? pending, bool? caughtUp, long lastSyncedTicks)
+    public static (string Text, Tone Tone) StateOf(string? pending, bool? caughtUp, long lastSyncedTicks, long lastPublishedTicks)
     {
         if (pending is { Length: > 0 })
         {
@@ -220,11 +220,12 @@ public static class SyncListing
         {
             return ("never", Tone.Quiet);
         }
-        if (caughtUp != true)
+        if (caughtUp == true)
         {
-            return ("not finished", Tone.Attention);
+            return ("up to date", Tone.Good);
         }
-        return ("up to date", Tone.Good);
+        // A host forgets that it was caught up when the changeset is gone, so the times tell a published one from an abandoned one.
+        return lastPublishedTicks >= lastSyncedTicks ? ("published", Tone.Good) : ("not finished", Tone.Attention);
     }
 
     /// <summary>What <c>system.status</c> says of the database: whether it is a restored copy, and whether outbound work is on all the same. Null when it doesn't say.</summary>

@@ -254,7 +254,7 @@ public sealed class ListingPlace : IPlace, IRecords
         if (Grid.SelectedEntry >= 0) { seen.Add(Grid.SelectedEntry); }
         try
         {
-            var (about, next, columns, records) = await Task.Run(async () =>
+            var (about, next, columns, records, wider) = await Task.Run(async () =>
             {
                 var need = table.Reach(seen);
                 var first = await workspace.ListAsync(Listing.Key, null, ct);
@@ -267,11 +267,11 @@ public sealed class ListingPlace : IPlace, IRecords
                     after = page.Next;
                 }
                 ct.ThrowIfCancellationRequested();
-                if (table.Fits(first.Columns)) { table.Replace(all); }
-                return (first.About, after, first.Columns, all);
+                return (first.About, after, first.Columns, all, table.Fits(first.Columns) && table.Replace(all));
             }, ct);
             if (ct.IsCancellationRequested) { return; }
             if (!table.Fits(columns)) { Table = new(Listing, columns, records); }
+            else if (wider) { Grid.Arrange([.. Grid.Setup]); }
             (_refreshing, _after, _pageFailure, _stuck) = (false, next, null, false);
             Forget();
             _drawer.About(about, records.Count > 0);

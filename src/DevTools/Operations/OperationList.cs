@@ -123,8 +123,12 @@ public sealed class OperationList : Panel
 
         public void ScrollTo(double y) { Y = Math.Clamp(y, 0, Most); InvalidateVisual(); _list.Scrolled(); }
 
+        private bool _due;
         private void Reveal()
         {
+            // Without a height yet it is done when the list gets one.
+            _due = Bounds.Height <= 0;
+            if (_due) { return; }
             var row = _rows[_stops[_at]];
             // The first one of a group shows with its heading.
             var top = _stops[_at] > 0 && _rows[_stops[_at] - 1].Operation is null ? row.Top - HeadTall : row.Top;
@@ -143,7 +147,7 @@ public sealed class OperationList : Panel
         protected override Size ArrangeOverride(Size size)
         {
             if (size.Width != _wide) { _wide = size.Width; Forget(); }
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => ScrollTo(Y));
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => { if (_due && _at >= 0) { Reveal(); } else { ScrollTo(Y); } });
             return size;
         }
 

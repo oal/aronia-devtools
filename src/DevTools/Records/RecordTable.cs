@@ -52,7 +52,12 @@ public sealed class RecordTable : ITable
     public int Append(IReadOnlyList<Record> page) { lock (_lock) { var before = _state.Order; Take(page, before); return _state.Order.Length - before.Length; } }
 
     /// <summary>The list as it is now, read again from the start.</summary>
-    public void Replace(IReadOnlyList<Record> records) { lock (_lock) { Take(records, []); } }
+    /// <returns>Whether a column needs more room than it had.</returns>
+    public bool Replace(IReadOnlyList<Record> records)
+    {
+        lock (_lock) { Take(records, []); }
+        return Columns.Cast<Cells>().Count(c => c.Widen(records)) > 0;
+    }
 
     private void Take(IReadOnlyList<Record> page, int[] before)
     {
@@ -100,14 +105,22 @@ public sealed class RecordTable : ITable
     {
         private readonly RecordTable _table;
         private readonly int _index;
-        public double Usual { get; }
+        public double Usual { get; private set; }
 
         public Cells(RecordTable table, RecordColumn column, int index, IReadOnlyList<Record> first) : base(column.Key, column.Kind)
         {
             (_table, _index) = (table, index);
-            var longest = first.Take(200).Select(r => index < r.Cells.Count ? r.Cells[index].Text?.Length ?? 4 : 4).DefaultIfEmpty(0).Max();
-            var most = index == 0 ? 420 : column.Kind == ColumnKind.Id ? 290 : 320;
-            Usual = Math.Round(Math.Max(column.Key.Length * 7.3 + 34, Math.Min(most, longest * 7.3 + 20 + (column.Kind == ColumnKind.Status ? 15 : 0))));
+            Widen(first);
+        }
+
+        /// <summary>Makes room for the longest of these, and never takes any away.</summary>
+        public bool Widen(IReadOnlyList<Record> records)
+        {
+            var longest = records.Take(200).Select(r => _index < r.Cells.Count ? r.Cells[_index].Text?.Length ?? 4 : 4).DefaultIfEmpty(0).Max();
+            var most = _index == 0 ? 420 : Kind == ColumnKind.Id ? 290 : 320;
+            var before = Usual;
+            Usual = Math.Max(before, Math.Round(Math.Max(Key.Length * 7.3 + 34, Math.Min(most, longest * 7.3 + 20 + (Kind == ColumnKind.Status ? 15 : 0)))));
+            return Usual > before;
         }
 
         private Value? At(int row) => _table._state.Records[row].Cells is var cells && _index < cells.Count ? cells[_index] : null;

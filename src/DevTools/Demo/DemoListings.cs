@@ -378,7 +378,7 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
                 + ",\"direction\":\"pull\",\"environment\":null,\"cursor\":null,\"pendingChangeset\":null,\"caughtUp\":false"
                 + ",\"lastSyncedAt\":null,\"lastPublishedAt\":null}";
         }
-        var (state, tone) = SyncListing.StateOf(pending, caughtUp, lastSynced);
+        var (state, tone) = SyncListing.StateOf(pending, caughtUp, lastSynced, lastPublished);
         var facts = new List<Fact>
         {
             new("Name", Text(id)),

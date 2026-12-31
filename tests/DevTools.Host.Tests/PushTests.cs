@@ -227,6 +227,7 @@ public class PushTests
         var same = await rig.CheckAsync(reset: true);
         Assert.Equal("Everything that was read in staging is the same here, so there is nothing to send.", same.NothingToDo);
         Assert.Equal(["unchanged", "unchanged"], Cells(same.Preview, PushReview.Entries).Select(c => c[3]));
+        Assert.Equal("The same here", same.Preview.Sections.OfType<RecordsSection>().Single(s => s.Key == PushReview.Entries).Title);
         Assert.False(same.Push!.CanSendAll);
 
         rig.To.Changed.Add(two);
@@ -242,6 +243,19 @@ public class PushTests
     }
 
     [Fact(Timeout = 20000)]
+    public async Task WhatChangesComesBeforeWhatIsTheSameAndTheOutcomeCountsBoth()
+    {
+        using var rig = new PushRig();
+        rig.To.Same.UnionWith([rig.From.Add("One"), rig.From.Add("Two")]);
+        rig.From.Add("Three");
+        var review = await rig.CheckAsync();
+        Assert.Equal(["Three", "One", "Two"], Cells(review.Preview, PushReview.Entries).Select(c => c[0]));
+        Assert.Equal("Entries to send", review.Preview.Sections.OfType<RecordsSection>().Single(s => s.Key == PushReview.Entries).Title);
+        var done = Assert.IsType<Outcome.Done>(await rig.RunAsync(review)).Answer;
+        Assert.Equal(("1", "2"), (Fact(done, "Entries written"), Fact(done, "Already the same")));
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task ALongFeedIsReadInPartAndSentWhole()
     {
         using var rig = new PushRig();
@@ -254,6 +268,18 @@ public class PushTests
         await rig.RunAsync(review);
         Assert.Equal(5_350, rig.To.Published.Count);
         Assert.Equal(54, rig.From.Sent.Count(s => s.Path.StartsWith("sync/changes", StringComparison.Ordinal)));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AFirstPageWithoutEntriesIsSaidInWords()
+    {
+        using var rig = new PushRig();
+        rig.From.EmptyFirst = true;
+        rig.From.Add("One");
+        var review = await rig.CheckAsync();
+        Assert.Null(review.NothingToDo);
+        Assert.Contains("No entry was tried, because the first page has none. Those that were changed here are left out when it is their turn.", review.NotShown);
+        Assert.Equal("1", Fact(Assert.IsType<Outcome.Done>(await rig.RunAsync(review)).Answer, "Entries written"));
     }
 
     [Fact(Timeout = 20000)]
