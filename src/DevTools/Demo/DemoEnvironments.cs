@@ -161,7 +161,15 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public async Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) { await Ask("history", id.ToString(), ct); return content.History(id); }
 
     private readonly Lazy<DemoListings> _listings = new(() => new(content, kind, environment.Name, environment.Url == DemoEnvironments.Staging, environment.Url == DemoEnvironments.Staging ? "production" : null, environment.Url == DemoEnvironments.Staging ? "production" : null));
+    private readonly Lazy<DemoPages> _pages = new(() => new(content));
     public IReadOnlyList<Listing> Listings => _listings.Value.All;
+
+    public async Task<PageBranch> PagesAsync(string site, Guid? parent, string? after, CancellationToken ct, Guid? changeset = null)
+    {
+        await Ask("listing", $"pages:{site}", ct);
+        if (changeset is { } id) { Changesets.View(id); }
+        return _pages.Value.Read(site, parent, after, changeset);
+    }
     public async Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct) { await Ask("listing", listing, ct); return _listings.Value.List(listing, after); }
     public async Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct) { await Ask("record", id, ct); return _listings.Value.Record(listing, id); }
     public async Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct) { await Ask("more", section, ct); return _listings.Value.More(listing, id, section, after); }

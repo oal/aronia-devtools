@@ -412,6 +412,13 @@ public sealed class Workspace : IWorkspace
         await ours.RefreshAsync(ct).ConfigureAwait(false);
     }
 
+    public Task<PageBranch> PagesAsync(string site, Guid? parent, string? after, CancellationToken ct, Guid? changeset = null)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ct.ThrowIfCancellationRequested();
+        return PageTree.ListAsync(this, site, parent, after, changeset, ct);
+    }
+
     internal string? ActorId => _actorId;
 
     /// <summary>Whether it made the table, also one that it no longer keeps.</summary>
