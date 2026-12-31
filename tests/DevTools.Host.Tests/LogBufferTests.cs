@@ -538,9 +538,10 @@ public class LogBufferTests
         }
         Assert.NotEmpty(recorded);
         Assert.True(recorded.Count <= 13, $"Raised {recorded.Count} times in about a second.");
+        // The clock that spaces them moves 16 ms at a time on Windows.
         for (var i = 1; i < recorded.Count; i++)
         {
-            Assert.True(recorded[i] - recorded[i - 1] >= 90, $"Two changes were {recorded[i] - recorded[i - 1]} ms apart.");
+            Assert.True(recorded[i] - recorded[i - 1] >= 80, $"Two changes were {recorded[i] - recorded[i - 1]} ms apart.");
         }
         Assert.True(recorded[^1] >= lastWrite, "The last write has no change after it.");
         var after = raised;
