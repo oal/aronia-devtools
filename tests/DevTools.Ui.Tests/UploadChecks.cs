@@ -132,6 +132,7 @@ public sealed class UploadChecks : IDisposable
 
         // A form without a file takes it, with what is written there.
         await bed.Click(bed.Button("Start over"));
+        await bed.Click(bed.Button("Discard"));
         NewChecks.Form(bed).Editor("alt")!.Text.Text = "Written first";
         await bed.Press(PhysicalKey.Escape);
         await Review(bed, Picture("four.png", 4));

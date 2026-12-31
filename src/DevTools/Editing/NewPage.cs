@@ -252,10 +252,10 @@ public sealed class NewPage : UserPanel
         if (_foot.Say(text, tone, buttons) && checking && !_foot.IsKeyboardFocusWithin) { _foot.Enter(); }
     }
 
-    /// <param name="file">What the form begins with instead.</param>
+    /// <param name="file">What the form begins with instead. Choosing that was the answer to a question already.</param>
     private async Task ClearAsync(HostFile? file)
     {
-        if (Written && !await LeaveCard.LoseAsync(_frame.Overlays, [Title], "start over")) { return; }
+        if (file is null && Written && !await LeaveCard.LoseAsync(_frame.Overlays, [Title], "start over")) { return; }
         _said = null;
         foreach (var part in _parts.Where(p => p.Text.Said).ToList()) { part.Text.Forget(); }
         if (file is not null) { Put(file); }
