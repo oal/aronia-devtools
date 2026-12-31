@@ -1,6 +1,7 @@
 using Aronia.DevTools;
 using Aronia.DevTools.Core;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 
 var settings = App.Load(args);
