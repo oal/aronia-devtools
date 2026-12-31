@@ -60,10 +60,10 @@ public sealed class FindWorkspace : IWorkspace
     public IReadOnlyList<Site> Sites => [new("main", "Main"), new("docs", "Docs")];
     public (int Requests, double LastMilliseconds) Traffic => (0, 0);
 
-    public Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct) => Task.FromResult<ITable>(new FindTable(_article));
+    public Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct, Guid? changeset = null) => Task.FromResult<ITable>(new FindTable(_article));
     public Task RefreshAsync(ITable table, CancellationToken ct) => Task.CompletedTask;
 
-    public Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct)
+    public Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null)
     {
         _known.TryGetValue(id, out var known);
         var entry = known ?? new FoundEntry(new EntryRef(id, "article", "Entry"), locale ?? "en", "published", "/articles/item", null);
@@ -71,7 +71,7 @@ public sealed class FindWorkspace : IWorkspace
             ["en"], [new DetailField("heading", ColumnKind.Text, entry.Entry.Title ?? "Entry", [])], [], "{}"));
     }
 
-    public Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct) => Task.FromResult<IReadOnlyList<Incoming>>([]);
+    public Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null) => Task.FromResult<IReadOnlyList<Incoming>>([]);
     public Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) => Task.FromResult<IReadOnlyList<HistoryItem>>([]);
 
     public async Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct)

@@ -657,10 +657,10 @@ public class OperationChecks
         public IReadOnlyList<TypeInfo> Types => inner.Types;
         public IReadOnlyList<Site> Sites => inner.Sites;
         public (int Requests, double LastMilliseconds) Traffic => inner.Traffic;
-        public Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct) => inner.OpenAsync(type, locale, ct);
+        public Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct, Guid? changeset = null) => inner.OpenAsync(type, locale, ct, changeset);
         public Task RefreshAsync(ITable table, CancellationToken ct) => inner.RefreshAsync(table, ct);
-        public Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct) => inner.GetAsync(id, locale, ct);
-        public Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct) => inner.ReferencesAsync(id, ct);
+        public Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null) => inner.GetAsync(id, locale, ct, changeset);
+        public Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null) => inner.ReferencesAsync(id, ct, changeset);
         public Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) => inner.HistoryAsync(id, ct);
         public Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct) => _all.FindAsync(text, type, after, ct);
         public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => _all.ListAsync(ct);

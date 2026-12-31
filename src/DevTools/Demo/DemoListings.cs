@@ -104,9 +104,11 @@ public sealed class DemoListings(DemoContent content, string kind)
     // Changesets.
 
     private static string ChangesetId(int i) => "cs-" + (1000 + i);
-    private static string ChangesetTitle(int i) => i == 4 ? "港の図書館 and the letters 🎶" : i == 9 ? "Everything that the reading group found while it went through the archive from the beginning, article by article, in the autumn" : Subjects[i * 3 % 10] + (i > 9 ? $", part {i / 10 + 1}" : "");
-    private static int ChangeCount(int i) => i switch { 0 => 7, 1 => 1_240, 3 => 0, _ => 1 + i * 13 % 48 };
-    private static Value ChangesetState(int i) => i == 0 ? Text("conflicts", Tone.Bad) : (i % 6) switch { 1 => Text("scheduled", Tone.Attention), 2 => Text("approved", Tone.Good), 3 => Text("open"), 4 when i > 4 => Text("discarded", Tone.Quiet), 5 => Text("in review", Tone.Attention), _ => i < 6 ? Text("open") : Text("published", Tone.Good) };
+    public static string ChangesetTitle(int i) => i == 4 ? "港の図書館 and the letters 🎶" : i == 9 ? "Everything that the reading group found while it went through the archive from the beginning, article by article, in the autumn" : Subjects[i * 3 % 10] + (i > 9 ? $", part {i / 10 + 1}" : "");
+    public static string ChangesetOwner(int i) => People[i * 7 % 5];
+    public static DateTimeOffset ChangesetUpdated(int i) => Now.AddMinutes(-i * 137 - 12);
+    public static int ChangeCount(int i) => i switch { 0 => 7, 1 => 1_240, 3 => 0, _ => 1 + i * 13 % 48 };
+    public static Value ChangesetState(int i) => i == 0 ? Text("conflicts", Tone.Bad) : (i % 6) switch { 1 => Text("scheduled", Tone.Attention), 2 => Text("approved", Tone.Good), 3 => Text("open"), 4 when i > 4 => Text("discarded", Tone.Quiet), 5 => Text("in review", Tone.Attention), _ => i < 6 ? Text("open") : Text("published", Tone.Good) };
 
     private RecordDetail Changeset(int i)
     {
@@ -135,11 +137,13 @@ public sealed class DemoListings(DemoContent content, string kind)
 
     private const string Hours = "The reading room is open from ten to six on weekdays, and from eleven to three on Saturdays. ";
 
+    /// <summary>The entry that a changeset's change is about.</summary>
+    public static (string Type, int Row) Changed(int i, int n) => (n % 5 == 3 ? "docPage" : n % 7 == 5 ? "landingPage" : "article", i * 401 + n * 17 + 1);
+
     private Change Change(int i, int n)
     {
-        var type = n % 5 == 3 ? "docPage" : n % 7 == 5 ? "landingPage" : "article";
-        var row = i * 401 + n * 17 + 1;
-        var entry = Entry(type, row, n % 4 == 2 ? "nb" : "en", ChangesetId(i));
+        var (type, row) = Changed(i, n);
+        var entry = Entry(type, row, n % 4 == 2 ? "nb" : "en", DemoChangesets.IdOf(i).ToString());
         var title = entry.Text!;
         var body = string.Concat(Enumerable.Range(0, 14).Select(s => content["article"].Find("body")!.Line(row + s * 24 + 1) ?? Hours));
         return (n % 7) switch

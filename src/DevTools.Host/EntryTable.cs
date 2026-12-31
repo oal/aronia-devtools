@@ -15,6 +15,8 @@ internal sealed class TableState
         Columns = new ColumnData[columns];
         Detailed = new RowFlags();
         Claimed = new Chunks<byte>();
+        Edited = new Chunks<long>();
+        Shared = new Chunks<byte>();
         Ids = new Chunks<Guid>();
         Rows = new ConcurrentDictionary<Guid, int>();
     }
@@ -23,6 +25,12 @@ internal sealed class TableState
     public RowFlags Detailed { get; }
     public Chunks<byte> Claimed { get; }
     public Chunks<Guid> Ids { get; }
+
+    /// <summary>When each entry was last edited, which tells a refresh whether its fields are still the same.</summary>
+    public Chunks<long> Edited { get; }
+
+    /// <summary>The rows that show the shared draft in a changeset's view.</summary>
+    public Chunks<byte> Shared { get; }
     public ConcurrentDictionary<Guid, int> Rows { get; }
 
     public int Count
@@ -170,12 +178,15 @@ internal sealed class EntryTable : ITable, IDisposable
     public const int PageSize = 100;
     public const int DetailWorkers = 6;
     public const int MaxRichText = 500;
+    /// <summary>So many entries of the shared draft are read one by one. For more it takes fewer requests to list the drafts.</summary>
+    public const int SharedAlone = 10;
 
     private static readonly string[] StatusNames = ["published", "changed", "draft", "scheduled"];
 
     private readonly Workspace _workspace;
     private readonly SchemaTypeInfo _schema;
     private readonly string? _locale;
+    private readonly Guid? _changeset;
     private readonly TypeInfo _type;
     private readonly Column[] _columns;
     private readonly int[] _fieldColumns;
@@ -216,9 +227,10 @@ internal sealed class EntryTable : ITable, IDisposable
     private TaskCompletionSource? _finalDone;
     private int _disposed;
 
-    public EntryTable(Workspace workspace, SchemaTypeInfo schema, string? locale, IReadOnlyDictionary<string, string[]> enums)
+    public EntryTable(Workspace workspace, SchemaTypeInfo schema, string? locale, IReadOnlyDictionary<string, string[]> enums, Guid? changeset = null)
     {
         _workspace = workspace;
+        _changeset = changeset;
         _schema = schema;
         _locale = locale;
         _enums = new Dictionary<string, string[]>(enums, StringComparer.Ordinal);
@@ -338,6 +350,12 @@ internal sealed class EntryTable : ITable, IDisposable
     public string Title(int row) => _columns[0].Text(row) ?? "";
 
     public string Status(int row) => _columns[1].Text(row) ?? "draft";
+
+    public bool FromSharedDraft(int row)
+    {
+        var state = Current;
+        return (uint)row < (uint)state.Count && state.Shared.Get(row) != 0;
+    }
 
     public int? RowOf(Guid id) => Current.Rows.TryGetValue(id, out var row) ? row : null;
 
@@ -696,8 +714,71 @@ internal sealed class EntryTable : ITable, IDisposable
             }
             cursor = next;
         }
+        if (await ReadSharedPagesAsync(state, ct).ConfigureAwait(false) is > 0 and var shared)
+        {
+            Interlocked.Add(ref _detailed, shared);
+            SignalChanged();
+        }
         // A preview row that a selected page didn't cover (an entry moved while listing) still gets read.
         QueuePendingRows(state, run.Queue);
+    }
+
+    /// <summary>
+    /// Fills the rows that show the shared draft. A page read through the changeset has only default values for them, so when there are many, the
+    /// drafts are listed once more outside it. What that doesn't cover is left to the detail workers. Returns how many rows it filled.
+    /// </summary>
+    private async Task<int> ReadSharedPagesAsync(TableState state, CancellationToken ct)
+    {
+        var wanted = new HashSet<Guid>();
+        foreach (var (id, row) in state.Rows)
+        {
+            if (state.Shared.Get(row) != 0 && state.Detailed.Get(row) == 0)
+            {
+                wanted.Add(id);
+            }
+        }
+        var filled = 0;
+        if (wanted.Count <= SharedAlone)
+        {
+            return filled;
+        }
+        string? cursor = null;
+        // Many other drafts may be in between. Then reading one by one is as good.
+        for (var left = Math.Max(1, wanted.Count / 4); left > 0 && wanted.Count > 0; left--)
+        {
+            JsonDocument page;
+            try
+            {
+                page = await _workspace.Session.GetJsonAsync(FindPath(cursor, select: true, drafts: true), RequestPriority.Person, ct).ConfigureAwait(false);
+            }
+            catch (DevToolsException e) when (e.InnerException is HostStatusException { Status: 400 })
+            {
+                return filled;
+            }
+            using (page)
+            {
+                var root = page.RootElement;
+                if (!TryItems(root, out var items) || !AllHaveFields(items))
+                {
+                    return filled;
+                }
+                foreach (var item in items.EnumerateArray())
+                {
+                    if (JsonValues.GuidOf(item, "id") is { } id && wanted.Remove(id) && state.Rows.TryGetValue(id, out var row))
+                    {
+                        ApplyItemFields(state, row, item);
+                        state.Detailed.Set(row, 1);
+                        filled++;
+                    }
+                }
+                cursor = NextCursor(root);
+            }
+            if (string.IsNullOrEmpty(cursor))
+            {
+                return filled;
+            }
+        }
+        return filled;
     }
 
     private static void QueuePendingRows(TableState state, DetailQueue queue)
@@ -722,7 +803,8 @@ internal sealed class EntryTable : ITable, IDisposable
         }
     }
 
-    private string FindPath(string? cursor, bool select = false)
+    /// <param name="drafts">Only entries that aren't live, as the shared draft has them.</param>
+    private string FindPath(string? cursor, bool select = false, bool drafts = false)
     {
         var path = $"api/authoring/v1/entries?type={Uri.EscapeDataString(_schema.Key)}&limit={PageSize}";
         if (select)
@@ -732,6 +814,14 @@ internal sealed class EntryTable : ITable, IDisposable
         if (_locale is not null)
         {
             path += $"&locale={Uri.EscapeDataString(_locale)}";
+        }
+        if (drafts)
+        {
+            path += "&status=draft";
+        }
+        else if (_changeset is { } changeset)
+        {
+            path += $"&changeset={changeset}";
         }
         if (cursor is not null)
         {
@@ -790,7 +880,8 @@ internal sealed class EntryTable : ITable, IDisposable
 
     /// <summary>
     /// Writes a page that came with <c>select=*</c>: rows already shown from the plain preview get their
-    /// fields, new rows are added whole, and a repeated id is skipped. Returns how many rows changed.
+    /// fields, new rows are added whole, and a repeated id is skipped. A row that shows the shared draft stays unread,
+    /// because its fields here are default values. Returns how many rows changed.
     /// </summary>
     private int AddSelectedPage(JsonElement items, TableState state)
     {
@@ -808,10 +899,14 @@ internal sealed class EntryTable : ITable, IDisposable
                     continue;
                 }
                 WriteSummary(state, existing, summary);
+                changed++;
+                if (summary.Shared)
+                {
+                    continue;
+                }
                 ApplyItemFields(state, existing, item);
                 state.Detailed.Set(existing, 1);
                 Interlocked.Increment(ref _detailed);
-                changed++;
                 continue;
             }
             if (state.Count >= MaxRows)
@@ -821,11 +916,16 @@ internal sealed class EntryTable : ITable, IDisposable
             }
             var row = state.Count;
             WriteSummary(state, row, summary);
+            changed++;
+            if (summary.Shared)
+            {
+                state.Count = row + 1;
+                continue;
+            }
             ApplyItemFields(state, row, item);
             state.Detailed.Set(row, 1);
             state.Count = row + 1;
             Interlocked.Increment(ref _detailed);
-            changed++;
         }
         return changed;
     }
@@ -871,7 +971,7 @@ internal sealed class EntryTable : ITable, IDisposable
         var state = run.State;
         try
         {
-            using var doc = await _workspace.Session.GetJsonAsync(EntryPath(state.Ids.Get(row)), RequestPriority.Background, ct).ConfigureAwait(false);
+            using var doc = await _workspace.Session.GetJsonAsync(Workspace.EntryPath(state.Ids.Get(row), "", _locale, state.Shared.Get(row) != 0 ? null : _changeset), RequestPriority.Background, ct).ConfigureAwait(false);
             if (doc.RootElement.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
             {
                 ApplyFields(state, row, fields);
@@ -900,7 +1000,7 @@ internal sealed class EntryTable : ITable, IDisposable
 
     private void HandleRowFailure(DetailRun run, int row, DevToolsException e)
     {
-        if (e.Failure == Failure.NotFound)
+        if (e.Failure == Failure.NotFound && !e.ChangesetGone)
         {
             // Gone between listing and reading: it stays pending and is counted as failed.
             Interlocked.Increment(ref run.Failed);
@@ -911,7 +1011,7 @@ internal sealed class EntryTable : ITable, IDisposable
             }
             return;
         }
-        if (e.Failure == Failure.NotSignedIn
+        if (e.Failure == Failure.NotSignedIn || e.ChangesetGone
             || (e.Failure == Failure.Unreachable && e.InnerException is not HostStatusException))
         {
             if (Interlocked.CompareExchange(ref run.Fatal, e, null) is null)
@@ -1022,12 +1122,6 @@ internal sealed class EntryTable : ITable, IDisposable
         return totals;
     }
 
-    private string EntryPath(Guid id)
-    {
-        var path = $"api/authoring/v1/entries/{id}";
-        return _locale is null ? path : path + $"?locale={Uri.EscapeDataString(_locale)}";
-    }
-
     internal static RowSummary? ParseSummary(JsonElement item)
     {
         if (!item.TryGetProperty("id", out var idElement) || idElement.ValueKind != JsonValueKind.String
@@ -1039,8 +1133,10 @@ internal sealed class EntryTable : ITable, IDisposable
         var scheduled = item.TryGetProperty("scheduledAt", out var at) && at.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
         var status = StatusOf(JsonValues.String(item, "status"), scheduled);
         string? by = null;
-        if (item.TryGetProperty("lastEdit", out var edit) && edit.ValueKind == JsonValueKind.Object
-            && edit.TryGetProperty("by", out var actor) && actor.ValueKind == JsonValueKind.Object)
+        var updated = JsonValues.Ticks(item, "updatedAt");
+        var hasEdit = item.TryGetProperty("lastEdit", out var edit) && edit.ValueKind == JsonValueKind.Object;
+        var edited = hasEdit && JsonValues.Ticks(edit, "at") is not 0 and var moment ? moment : updated;
+        if (hasEdit && edit.TryGetProperty("by", out var actor) && actor.ValueKind == JsonValueKind.Object)
         {
             by = JsonValues.String(actor, "name") ?? JsonValues.String(actor, "id");
         }
@@ -1054,12 +1150,14 @@ internal sealed class EntryTable : ITable, IDisposable
                 .Select(l => l.GetString())
                 .Where(l => l is { Length: > 0 }));
         }
-        return new RowSummary(id, title, status, by, site, url, locales, JsonValues.Ticks(item, "updatedAt"));
+        return new RowSummary(id, title, status, by, site, url, locales, updated, edited, JsonValues.String(item, "layer") == "shared");
     }
 
     private void WriteSummary(TableState state, int row, RowSummary summary)
     {
         state.Ids.Set(row, summary.Id);
+        state.Edited.Set(row, summary.EditedTicks);
+        state.Shared.Set(row, summary.Shared ? (byte)1 : (byte)0);
         state.Rows[summary.Id] = row;
         ((TextData)state.Columns[0]).Set(row, summary.Title);
         ((EnumData)state.Columns[1]).Set(row, summary.Status);
@@ -1287,7 +1385,10 @@ internal sealed class EntryTable : ITable, IDisposable
                     WriteSummary(fresh, row, summary);
                     if (old.Rows.TryGetValue(summary.Id, out var oldRow)
                         && old.Detailed.Get(oldRow) != 0
-                        && ((DateData)old.Columns[_updatedAtColumn]).Get(oldRow) == summary.UpdatedTicks)
+                        && ((DateData)old.Columns[_updatedAtColumn]).Get(oldRow) == summary.UpdatedTicks
+                        // A changeset's draft moves only the last edit. An entry that is added to one has a view of its own from then on.
+                        && old.Edited.Get(oldRow) == summary.EditedTicks
+                        && old.Shared.Get(oldRow) != 0 == summary.Shared)
                     {
                         // The summary is new; only the field values are kept when the entry itself didn't change.
                         for (var i = 0; i < _schema.Fields.Count; i++)
@@ -1301,7 +1402,7 @@ internal sealed class EntryTable : ITable, IDisposable
                         fresh.Detailed.Set(row, 1);
                         detailed++;
                     }
-                    else if (selected)
+                    else if (selected && !summary.Shared)
                     {
                         ApplyItemFields(fresh, row, item);
                         fresh.Detailed.Set(row, 1);
@@ -1324,6 +1425,11 @@ internal sealed class EntryTable : ITable, IDisposable
             }
         }
         fresh.Count = rows;
+        if (_workspace.SelectSupport == SelectSupport.Supported && needsDetail.Count > SharedAlone)
+        {
+            detailed += await ReadSharedPagesAsync(fresh, ct).ConfigureAwait(false);
+            needsDetail.RemoveAll(row => fresh.Detailed.Get(row) != 0);
+        }
 
         if (needsDetail.Count > 0)
         {

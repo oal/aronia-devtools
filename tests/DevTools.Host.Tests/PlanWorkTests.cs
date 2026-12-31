@@ -77,10 +77,10 @@ public sealed class PlanWorkTests : IAsyncDisposable
         public IReadOnlyList<TypeInfo> Types => [];
         public IReadOnlyList<Site> Sites => [];
         public (int Requests, double LastMilliseconds) Traffic => default;
-        public Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct) => throw new NotSupportedException();
+        public Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct, Guid? changeset = null) => throw new NotSupportedException();
         public Task RefreshAsync(ITable table, CancellationToken ct) => throw new NotSupportedException();
-        public Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct) => throw new NotSupportedException();
-        public Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct) => throw new NotSupportedException();
+        public Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null) => throw new NotSupportedException();
+        public Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null) => throw new NotSupportedException();
         public Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) => throw new NotSupportedException();
         public Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct) => throw new NotSupportedException();
         public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => throw new NotSupportedException();

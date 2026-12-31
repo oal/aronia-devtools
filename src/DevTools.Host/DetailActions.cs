@@ -17,7 +17,7 @@ internal static class DetailActions
     private static readonly JsonDocumentOptions DetailJson = new() { MaxDepth = 1000 };
 
     public static async Task<IReadOnlyList<DetailAction>> ForEntryAsync(Task<IReadOnlyList<Operation>> catalogTask,
-        EntryDetail detail, JsonElement root, CancellationToken ct)
+        EntryDetail detail, JsonElement root, Guid? changeset, CancellationToken ct)
     {
         if (await ReadCatalogAsync(catalogTask, ct).ConfigureAwait(false) is not { } catalog)
         {
@@ -25,34 +25,59 @@ internal static class DetailActions
         }
         var id = detail.Id.ToString();
         var actions = new List<DetailAction>();
+
+        // What is offered on an entry read through a changeset goes to that changeset, or isn't offered.
+        void Add(string label, string operation, Action<Utf8JsonWriter>? write = null)
+        {
+            if (changeset is not null && (catalog.Allows(operation) is not { } allowed || !ChangesetReading.HasInput(allowed, "changeset")))
+            {
+                return;
+            }
+            Offer(catalog, actions, label, operation, w =>
+            {
+                w.WriteString("entry", id);
+                write?.Invoke(w);
+                if (changeset is { } layer)
+                {
+                    w.WriteString("changeset", layer);
+                }
+            });
+        }
+
         if (string.Equals(detail.Status, Deleted, StringComparison.Ordinal))
         {
-            Offer(catalog, actions, "Restore", "entries.restore", w => w.WriteString("entry", id));
+            Add("Restore", "entries.restore");
             return actions;
         }
-        var revision = Revision(root);
-        Offer(catalog, actions, "Update", "entries.update", w =>
+        // The shared draft's revision isn't one of the changeset's, and the changeset has nothing of the entry yet.
+        if (!detail.FromSharedDraft)
         {
-            w.WriteString("entry", id);
-            if (detail.Locale is not null)
+            var revision = Revision(root);
+            Add("Update", "entries.update", w =>
             {
-                w.WriteString("locale", detail.Locale);
-            }
-            if (revision is { } value)
-            {
-                w.WriteNumber("baseRevision", value);
-            }
-        });
+                if (detail.Locale is not null)
+                {
+                    w.WriteString("locale", detail.Locale);
+                }
+                if (revision is { } value)
+                {
+                    w.WriteNumber("baseRevision", value);
+                }
+            });
+        }
         if (!string.Equals(detail.Status, "published", StringComparison.Ordinal))
         {
-            Offer(catalog, actions, "Publish", "entries.publish", w => w.WriteString("entry", id));
+            Add("Publish", "entries.publish");
         }
         if (detail.Status is "published" or "changed")
         {
-            Offer(catalog, actions, "Unpublish", "entries.unpublish", w => w.WriteString("entry", id));
+            Add("Unpublish", "entries.unpublish");
         }
-        Offer(catalog, actions, "Duplicate", "entries.duplicate", w => w.WriteString("entry", id));
-        Offer(catalog, actions, "Delete", "entries.delete", w => w.WriteString("entry", id));
+        if (!detail.FromSharedDraft)
+        {
+            Add("Duplicate", "entries.duplicate");
+        }
+        Add("Delete", "entries.delete");
         return actions;
     }
 

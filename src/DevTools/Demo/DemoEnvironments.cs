@@ -5,12 +5,12 @@ namespace Aronia.DevTools.Demo;
 /// <summary>How slow the made-up hosts are. The checks replace it to decide when each answer comes.</summary>
 public class Pace
 {
-    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>check</c> or <c>run</c>.</param>
-    /// <param name="about">The environment, type or id that is asked for.</param>
+    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>changesets</c>, <c>changeset</c>, <c>check</c> or <c>run</c>.</param>
+    /// <param name="about">The environment, type or id that is asked for, with <c>@2</c> after it when it is read through the third changeset.</param>
     public virtual Task Wait(string what, string about, CancellationToken ct) => Task.Delay(what switch
     {
         "list" => 10, "open" => 350, "signin" => 2500, "table" => 120, "refresh" => 400, "entry" => 70, "references" => 160, "history" => 110, "listing" => 180, "record" => 90, "more" => 150,
-        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "check" => 140, "run" => 220, _ => 0,
+        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "changesets" => 110, "changeset" => 60, "check" => 140, "run" => 220, _ => 0,
     }, ct);
 
     /// <summary>Loads a table a bit at a time.</summary>
@@ -77,7 +77,8 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
 {
     /// <summary>The staging host has more articles than are read, as a large site may.</summary>
     private const int Limit = 20_000;
-    private readonly Dictionary<(string, string?), DemoTable> _tables = [];
+    private readonly Dictionary<(string, string?, Guid?), DemoTable> _tables = [];
+    public DemoChangesets Changesets { get; } = new(content);
     private readonly CancellationTokenSource _closed = new();
     private DemoOperations? _operations;
     private int _requests;
@@ -103,23 +104,43 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
         _last = System.Diagnostics.Stopwatch.GetElapsedTime(from).TotalMilliseconds;
     }
 
-    public async Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct)
+    private static string At(string about, DemoView? view) => view is null ? about : $"{about}@{view.Index}";
+
+    public async Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct, Guid? changeset = null)
     {
-        lock (_tables) { if (_tables.TryGetValue((type, locale), out var open)) { return open; } }
-        await Ask("table", type, ct);
+        var view = changeset is { } id ? Changesets.View(id) : null;
+        lock (_tables) { if (_tables.TryGetValue((type, locale, changeset), out var open)) { return open; } }
+        await Ask("table", At(type, view), ct);
         lock (_tables)
         {
-            if (_tables.TryGetValue((type, locale), out var open)) { return open; }
-            var table = _tables[(type, locale)] = new DemoTable(content[type], Types.First(t => t.Key == type), locale, kind == "staging" ? Limit : int.MaxValue);
+            foreach (var key in _tables.Keys.Where(k => k.Item3 is not null && k.Item3 != changeset).ToList()) { _tables.Remove(key); }
+            if (_tables.TryGetValue((type, locale, changeset), out var open)) { return open; }
+            var table = _tables[(type, locale, changeset)] = new DemoTable(content[type], Types.First(t => t.Key == type), locale, kind == "staging" ? Limit : int.MaxValue, view);
             table.Advance(Math.Min(table.Total, 200), 0);
             _ = pace.Load(table, kind == "staging", _closed.Token);
             return table;
         }
     }
 
-    public Task RefreshAsync(ITable table, CancellationToken ct) => Ask("refresh", table.Type.Key, ct);
-    public async Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct) { await Ask("entry", id.ToString(), ct); return content.Detail(id, locale); }
-    public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct) { await Ask("references", id.ToString(), ct); return content.IncomingTo(id); }
+    public Task<string?> NoChangesetsAsync(CancellationToken ct) => Task.FromResult(environment.Url == DemoEnvironments.Partner ? "This host can't show content as a changeset has it. A newer version of Aronia can." : null);
+    public async Task<ChangesetList> ChangesetsAsync(CancellationToken ct) { await Ask("changesets", "", ct); return Changesets.List(); }
+    public async Task<ChangesetChoice> ChangesetAsync(Guid id, CancellationToken ct) { await Ask("changeset", id.ToString(), ct); return Changesets.Get(id); }
+
+    public async Task RefreshAsync(ITable table, CancellationToken ct)
+    {
+        await Ask("refresh", table.Type.Key, ct);
+        lock (_tables) { if (_tables.FirstOrDefault(t => t.Value == table).Key.Item3 is { } id) { Changesets.View(id); } }
+    }
+
+    public async Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null)
+    {
+        var view = changeset is { } through ? Changesets.View(through) : null;
+        await Ask("entry", At(id.ToString(), view), ct);
+        var detail = content.Detail(id, locale);
+        return view is not null && content.Find(id) is var (type, row) ? view.Of(type, row, detail) : detail;
+    }
+
+    public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null) { await Ask("references", id.ToString(), ct); return content.IncomingTo(id); }
     public async Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) { await Ask("history", id.ToString(), ct); return content.History(id); }
 
     private readonly Lazy<DemoListings> _listings = new(() => new(content, kind));
@@ -142,6 +163,7 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
 public sealed class DemoTable : ITable
 {
     private readonly DemoType _type;
+    private readonly DemoView? _view;
     private readonly bool _truncated;
     private readonly Lock _lock = new();
     private readonly bool[] _tried, _read;
@@ -151,8 +173,9 @@ public sealed class DemoTable : ITable
     private DateTimeOffset? _waiting;
     private DevToolsException? _error;
 
-    public DemoTable(DemoType type, TypeInfo info, string? locale, int limit)
+    public DemoTable(DemoType type, TypeInfo info, string? locale, int limit, DemoView? view = null)
     {
+        _view = view;
         (_type, Locale, Type, Total, _truncated) = (type, locale, info, Math.Min(limit, type.Count), type.Count > limit);
         (_tried, _read) = (new bool[Total], new bool[Total]);
         // The title and status first, then the fields, then the rest, as the contract says.
@@ -194,19 +217,22 @@ public sealed class DemoTable : ITable
     public void Prefer(IReadOnlyList<int> rows) { lock (_lock) { _preferred = rows; } }
 
     public Guid Id(int row) => _type.Id(row);
-    public string Title(int row) => _type.Title(row);
-    public string Status(int row) => _type.Status(row);
+    public string Title(int row) => _view?.Title(_type, row) ?? _type.Title(row);
+    public string Status(int row) => _view?.Status(_type, row) ?? _type.Status(row);
+    public bool FromSharedDraft(int row) => _view?.FromSharedDraft(_type, row) == true;
     public int? RowOf(Guid id) => _type.RowOf(id) is { } row && row < _listed ? row : null;
 
     private sealed class DemoColumn(DemoTable table, Values values) : Column(values.Key, values.Kind)
     {
+        // The title and the status are what a changeset has its own of.
+        private readonly bool _title = table._view is not null && values == table._type.Fields[0], _status = table._view is not null && values.Key == "status";
         private bool Read(int row) => values.Listed || table._read[row];
         public override Cell State(int row) => !Read(row) ? Cell.Pending : values.Has(row) ? Cell.Value : Cell.Null;
-        public override string? Text(int row) => Read(row) ? values.Line(row) : null;
+        public override string? Text(int row) => !Read(row) ? null : _title ? table.Title(row) : _status ? table.Status(row) : values.Line(row);
         public override double Number(int row) => Read(row) ? values.Number(row) : double.NaN;
         public override IReadOnlyList<string>? Categories => values.Categories;
-        public override int Category(int row) => Read(row) ? values.Category(row) : -1;
+        public override int Category(int row) => !Read(row) ? -1 : _status ? Array.IndexOf((string[])values.Categories!, table.Status(row)) : values.Category(row);
         public override IReadOnlyList<EntryRef> Refs(int row) => Read(row) ? values.Refs(row) : [];
-        public override int Compare(int a, int b) => Read(a) && Read(b) ? values.Compare(a, b) : Read(a).CompareTo(Read(b));
+        public override int Compare(int a, int b) => _title ? base.Compare(a, b) : _status ? Category(a).CompareTo(Category(b)) : Read(a) && Read(b) ? values.Compare(a, b) : Read(a).CompareTo(Read(b));
     }
 }

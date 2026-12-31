@@ -37,6 +37,9 @@ public sealed class DevToolsException(Failure failure, string message, string? h
     /// <summary>Whether signing in again with admin rights is what it takes.</summary>
     public bool NeedsAdmin { get; init; }
 
+    /// <summary>Whether what wasn't found is the changeset that content was read through, and not the entry.</summary>
+    public bool ChangesetGone { get; init; }
+
     /// <summary>Whether the call may have been carried out all the same: a dry run whose answer didn't say that it was one.</summary>
     public bool MayHaveRun { get; init; }
 }
@@ -59,14 +62,24 @@ public interface IWorkspace : IDisposable
     /// listed; the rest and the fields' values come in the background, told by <see cref="ITable.Changed"/>. The same
     /// type and locale give the same table until <see cref="RefreshAsync"/>.
     /// </summary>
-    Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct);
+    /// <param name="changeset">Reads the entries as this changeset has them. Only the tables of the changeset that was asked for last are kept.</param>
+    Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct, Guid? changeset = null);
 
     /// <summary>Reads what changed since the table was read.</summary>
     Task RefreshAsync(ITable table, CancellationToken ct);
 
-    Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct);
-    Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct);
+    Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null);
+    Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null);
     Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct);
+
+    /// <summary>Why content can't be read through a changeset here, as a sentence: an older host, or a person who may not. Null when it can.</summary>
+    Task<string?> NoChangesetsAsync(CancellationToken ct) => Task.FromResult<string?>("This host can't show content as a changeset has it.");
+
+    /// <summary>The changesets that aren't finished, the last changed first.</summary>
+    Task<ChangesetList> ChangesetsAsync(CancellationToken ct) => Task.FromResult(new ChangesetList([], false));
+
+    /// <summary>One changeset as it is now, finished or not, with <see cref="ChangesetChoice.Entries"/>. Throws with <see cref="DevToolsException.ChangesetGone"/> when there is none.</summary>
+    Task<ChangesetChoice> ChangesetAsync(Guid id, CancellationToken ct) => throw new DevToolsException(Failure.NotFound, "There is no such changeset.") { ChangesetGone = true };
 
     /// <summary>What the host has besides content, in the order to show it: changesets, the schema, jobs and so on. Only what this host and this person can read.</summary>
     IReadOnlyList<Listing> Listings => [];
@@ -113,6 +126,25 @@ public interface IWorkspace : IDisposable
     /// <summary>How long the latest answers from the host took, and how many there were, for the status line.</summary>
     (int Requests, double LastMilliseconds) Traffic { get; }
 }
+
+/// <summary>A changeset that content can be read through. <see cref="State"/> is the host's word for it, in plain words. <see cref="Mine"/> is whether this person owns it.</summary>
+public sealed record ChangesetChoice(Guid Id, string Title, string State, string Owner, bool Mine, DateTimeOffset Updated)
+{
+    /// <summary>Whether it is published or closed, so that content read through it says nothing any more.</summary>
+    public bool Finished { get; init; }
+
+    /// <summary>Whether <c>aronia cs use</c> chose it for this project on this machine.</summary>
+    public bool UsedByCli { get; init; }
+
+    /// <summary>What it has of each entry: a draft, or only something recorded about it. Null in a list, which doesn't say.</summary>
+    public IReadOnlyDictionary<Guid, ChangesetPart>? Entries { get; init; }
+}
+
+/// <summary>What a changeset does with an entry.</summary>
+public enum ChangesetPart { Changes, Creates, Unpublishes, Deletes }
+
+/// <param name="More">Whether the host has more than were read.</param>
+public sealed record ChangesetList(IReadOnlyList<ChangesetChoice> Items, bool More);
 
 /// <summary>A content type. <see cref="Kind"/> is <c>page</c>, <c>entry</c> or <c>asset</c>. <see cref="Count"/> is null while it isn't known.</summary>
 public sealed record TypeInfo(string Key, string Label, string Kind, string? Description, int? Count, IReadOnlyList<FieldInfo> Fields);
@@ -161,6 +193,12 @@ public interface ITable
     int? RowOf(Guid id);
 
     /// <summary>
+    /// Whether the row shows the shared draft in a table read through a changeset: the entry was never published, and the changeset has no draft of it,
+    /// so that its own values there are only defaults.
+    /// </summary>
+    bool FromSharedDraft(int row) => false;
+
+    /// <summary>
     /// Asks for these rows' fields first, usually those on screen: a large type takes minutes to read whole, because a host limits requests by the minute.
     /// Replaces the previous wish. Cheap to call, from any thread.
     /// </summary>
@@ -194,6 +232,9 @@ public abstract class Column(string key, ColumnKind kind)
 public sealed record EntryDetail(Guid Id, string Type, string? Locale, string Title, string Status, string? Url, IReadOnlyList<string> Locales,
     IReadOnlyList<DetailField> Fields, IReadOnlyList<FieldChange> Changes, string Json)
 {
+    /// <summary>Whether this is the shared draft, although it was read through a changeset. See <see cref="ITable.FromSharedDraft"/>.</summary>
+    public bool FromSharedDraft { get; init; }
+
     public IReadOnlyList<DetailAction> Actions { get; init; } = [];
 }
 

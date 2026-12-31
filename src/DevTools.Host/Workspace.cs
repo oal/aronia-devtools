@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Aronia.Cli;
 using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools.Host;
@@ -16,18 +17,21 @@ public sealed class Workspace : IWorkspace
     private readonly HostSession _session;
     private readonly Dictionary<string, SchemaTypeInfo> _schemaTypes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string[]> _enums = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string Type, string? Locale), EntryTable> _tables = [];
+    private readonly Dictionary<(string Type, string? Locale, Guid? Changeset), EntryTable> _tables = [];
     private readonly object _tableLock = new();
     private readonly IReadOnlyList<Listing> _listings;
     private readonly Dictionary<string, string> _siteNames;
     private readonly OperationCatalog _catalog;
     private readonly Writer _writer;
+    private readonly string? _actorId;
+    private readonly Func<string?>? _cliTarget;
     private int _selectSupport;
     private int _disposed;
 
     private Workspace(EnvironmentRef environment, HostSession session, MetaInfo meta, List<SchemaTypeInfo> schema,
-        Dictionary<string, string[]> enums, IReadOnlyList<string> locales, Dictionary<string, string> siteNames)
+        Dictionary<string, string[]> enums, IReadOnlyList<string> locales, Dictionary<string, string> siteNames, Func<string?>? cliTarget)
     {
+        (_actorId, _cliTarget) = (meta.ActorId, cliTarget);
         Environment = environment;
         _session = session;
         EnvironmentKind = meta.Environment;
@@ -87,7 +91,8 @@ public sealed class Workspace : IWorkspace
 
     public (int Requests, double LastMilliseconds) Traffic => _session.Traffic;
 
-    internal static async Task<Workspace> ConnectAsync(EnvironmentRef environment, HostSession session, CancellationToken ct)
+    /// <param name="cliTarget">Reads where <c>aronia cs use</c> sends this project's writes: a changeset's id, another word, or null.</param>
+    internal static async Task<Workspace> ConnectAsync(EnvironmentRef environment, HostSession session, CancellationToken ct, Func<string?>? cliTarget = null)
     {
         var metaTask = ReadAsync(session, "api/authoring/v1/meta", ParseMeta, ct, meta: true);
         var schemaTask = ReadAsync(session, "api/authoring/v1/schema", ParseSchema, ct);
@@ -95,7 +100,7 @@ public sealed class Workspace : IWorkspace
         await Task.WhenAll(metaTask, schemaTask, sitesTask).ConfigureAwait(false);
         var (enums, types) = await schemaTask.ConfigureAwait(false);
         var (locales, siteNames) = await sitesTask.ConfigureAwait(false);
-        return new Workspace(environment, session, await metaTask.ConfigureAwait(false), types, enums, locales, siteNames);
+        return new Workspace(environment, session, await metaTask.ConfigureAwait(false), types, enums, locales, siteNames, cliTarget);
     }
 
     private static async Task<T> ReadAsync<T>(HostSession session, string path, Func<JsonElement, T> parse, CancellationToken ct, bool meta = false)
@@ -138,7 +143,7 @@ public sealed class Workspace : IWorkspace
         {
             label += ", an agent";
         }
-        return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"));
+        return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"), JsonValues.String(actor, "id"));
     }
 
     private static IReadOnlyList<string>? StringList(JsonElement root, string name)
@@ -248,7 +253,7 @@ public sealed class Workspace : IWorkspace
         return (locales, siteNames);
     }
 
-    public async Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct)
+    public async Task<ITable> OpenAsync(string type, string? locale, CancellationToken ct, Guid? changeset = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!_schemaTypes.TryGetValue(type, out var schema))
@@ -257,18 +262,29 @@ public sealed class Workspace : IWorkspace
                 $"The types are: {string.Join(", ", _schemaTypes.Keys)}.");
         }
         EntryTable table;
+        List<EntryTable> left = [];
         lock (_tableLock)
         {
-            if (_tables.TryGetValue((type, locale), out var existing))
+            // Going through many changesets must not keep the content of each.
+            foreach (var key in _tables.Keys.Where(k => k.Changeset is not null && k.Changeset != changeset).ToList())
+            {
+                left.Add(_tables[key]);
+                _tables.Remove(key);
+            }
+            if (_tables.TryGetValue((type, locale, changeset), out var existing))
             {
                 table = existing;
             }
             else
             {
-                table = new EntryTable(this, schema, locale, _enums);
-                _tables[(type, locale)] = table;
+                table = new EntryTable(this, schema, locale, _enums, changeset);
+                _tables[(type, locale, changeset)] = table;
                 table.Start();
             }
+        }
+        foreach (var old in left)
+        {
+            old.Dispose();
         }
         try
         {
@@ -284,9 +300,9 @@ public sealed class Workspace : IWorkspace
             {
                 lock (_tableLock)
                 {
-                    if (_tables.TryGetValue((type, locale), out var current) && ReferenceEquals(current, table))
+                    if (_tables.TryGetValue((type, locale, changeset), out var current) && ReferenceEquals(current, table))
                     {
-                        _tables.Remove((type, locale));
+                        _tables.Remove((type, locale, changeset));
                     }
                 }
                 table.Dispose();
@@ -312,12 +328,93 @@ public sealed class Workspace : IWorkspace
         }
     }
 
-    public async Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct)
+    /// <summary>An entry's address, or that of a part of it, with what it is read in.</summary>
+    internal static string EntryPath(Guid id, string part, string? locale, Guid? changeset)
+    {
+        var path = $"api/authoring/v1/entries/{id}{part}";
+        if (locale is not null)
+        {
+            path += $"?locale={Uri.EscapeDataString(locale)}";
+        }
+        return changeset is null ? path : $"{path}{(locale is null ? '?' : '&')}changeset={changeset}";
+    }
+
+    public async Task<string?> NoChangesetsAsync(CancellationToken ct) => ChangesetReading.Missing(await _catalog.ListAsync(ct).ConfigureAwait(false));
+
+    public async Task<ChangesetList> ChangesetsAsync(CancellationToken ct)
+    {
+        var list = (await _catalog.ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(o => o.Name == "changesets.list");
+        return await ChangesetReading.ListAsync(_session, list is not null && ChangesetReading.HasInput(list, "finished"), _actorId, CliChangeset(), ct).ConfigureAwait(false);
+    }
+
+    public Task<ChangesetChoice> ChangesetAsync(Guid id, CancellationToken ct) => ChangesetReading.GetAsync(_session, id, _actorId, CliChangeset(), ct);
+
+    /// <summary>Read each time, since a terminal may have changed it. It is only a suggestion, so a file that can't be read gives none.</summary>
+    private Guid? CliChangeset()
+    {
+        try
+        {
+            return Guid.TryParse(_cliTarget?.Invoke(), out var id) ? id : null;
+        }
+        catch (Exception e) when (e is CliProblemException or IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The entry as the changeset has it, unless that has nothing of it: then the host answers with the fields' default values, and with no mark
+    /// that says so. A variant that was never published and isn't in the changeset has revision 0, or is missing among the locales.
+    /// </summary>
+    private async Task<(JsonDocument Document, Guid? Changeset)> ReadEntryAsync(Guid id, string? locale, Guid? changeset, CancellationToken ct)
+    {
+        var document = await _session.GetJsonAsync(EntryPath(id, "", locale, changeset), ct).ConfigureAwait(false);
+        if (changeset is null || HasDraftOrVersion(document.RootElement))
+        {
+            return (document, changeset);
+        }
+        try
+        {
+            var shared = await _session.GetJsonAsync(EntryPath(id, "", locale, null), ct).ConfigureAwait(false);
+            if (HasDraftOrVersion(shared.RootElement))
+            {
+                document.Dispose();
+                return (shared, null);
+            }
+            shared.Dispose();
+        }
+        catch (DevToolsException e) when (e.Failure == Failure.NotFound)
+        {
+            // It was made in the changeset, and is nowhere else.
+        }
+        catch
+        {
+            document.Dispose();
+            throw;
+        }
+        return (document, changeset);
+    }
+
+    private static bool HasDraftOrVersion(JsonElement root)
+    {
+        if (!root.TryGetProperty("sys", out var sys) || JsonValues.String(sys, "status") is not ("unpublished" or "draft"))
+        {
+            return true;
+        }
+        if (RecordReader.Long(sys, "revision") == 0)
+        {
+            return false;
+        }
+        var locales = RecordReader.Strings(sys, "locales");
+        return locales.Count == 0 || JsonValues.String(root, "locale") is not { } read || locales.Contains(read);
+    }
+
+    public async Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null)
     {
         // The catalog is read beside the entry itself, and a failed one leaves the entry without buttons.
         var catalogTask = _catalog.ListAsync(ct);
-        var path = $"api/authoring/v1/entries/{id}" + (locale is null ? "" : $"?locale={Uri.EscapeDataString(locale)}");
-        using var doc = await _session.GetJsonAsync(path, ct).ConfigureAwait(false);
+        var (doc, layer) = await ReadEntryAsync(id, locale, changeset, ct).ConfigureAwait(false);
+        using var read = doc;
         var root = doc.RootElement;
         var typeKey = JsonValues.String(root, "type") ?? "";
         var entryLocale = JsonValues.String(root, "locale");
@@ -367,8 +464,7 @@ public sealed class Workspace : IWorkspace
         // A published entry without draft changes has nothing to diff; the published status means no draft.
         if (status != "published")
         {
-            var diffPath = $"api/authoring/v1/entries/{id}/diff" + (locale is null ? "" : $"?locale={Uri.EscapeDataString(locale)}");
-            using var diff = await _session.GetJsonAsync(diffPath, ct).ConfigureAwait(false);
+            using var diff = await _session.GetJsonAsync(EntryPath(id, "/diff", locale, layer), ct).ConfigureAwait(false);
             if (diff.RootElement.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array)
             {
                 foreach (var part in parts.EnumerateArray())
@@ -388,8 +484,11 @@ public sealed class Workspace : IWorkspace
             }
         }
 
-        var detail = new EntryDetail(id, typeKey, entryLocale ?? locale, title, status, url, locales, fields, changes, JsonValues.Pretty(root));
-        var actions = await DetailActions.ForEntryAsync(catalogTask, detail, root, ct).ConfigureAwait(false);
+        var detail = new EntryDetail(id, typeKey, entryLocale ?? locale, title, status, url, locales, fields, changes, JsonValues.Pretty(root))
+        {
+            FromSharedDraft = changeset is not null && layer is null,
+        };
+        var actions = await DetailActions.ForEntryAsync(catalogTask, detail, root, changeset, ct).ConfigureAwait(false);
         return actions.Count == 0 ? detail : detail with { Actions = actions };
     }
 
@@ -427,7 +526,7 @@ public sealed class Workspace : IWorkspace
         }
     }
 
-    public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct)
+    public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null)
     {
         const int max = 1000;
         var groups = new List<(string Type, string Field)>();
@@ -439,6 +538,7 @@ public sealed class Workspace : IWorkspace
         {
             var limit = Math.Min(200, max - total);
             var path = $"api/authoring/v1/entries/{id}/references?direction=in&limit={limit}"
+                + (changeset is null ? "" : $"&changeset={changeset}")
                 + (cursor is null ? "" : $"&cursor={Uri.EscapeDataString(cursor)}");
             using var doc = await _session.GetJsonAsync(path, ct).ConfigureAwait(false);
             var root = doc.RootElement;

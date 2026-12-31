@@ -644,6 +644,7 @@ public sealed class HostSession : IDisposable
         {
             Errors = [.. errors.Select(e => new InputError(e.Pointer, e.Message))],
             NeedsAdmin = needsAdmin && reason == "missingScope",
+            ChangesetGone = status == 404 && fromAronia && reason == "changeset",
         };
     }
 

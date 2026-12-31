@@ -129,7 +129,9 @@ public sealed class Environments : IEnvironments
             (failed, token2) => tokens.RefreshAsync(failed, token2), timeout: _context.HttpTimeout);
         try
         {
-            return await Workspace.ConnectAsync(environment, session, ct).ConfigureAwait(false);
+            // It is only read. Writing it would send a script in a terminal somewhere else.
+            Func<string?>? target = environment.Project is { } project ? () => new CredentialStore(_context).GetTarget(project, environment.Url) : null;
+            return await Workspace.ConnectAsync(environment, session, ct, target).ConfigureAwait(false);
         }
         catch
         {
