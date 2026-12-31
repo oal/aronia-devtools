@@ -70,7 +70,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, rid: linux-x64 }
+          - { os: ubuntu-22.04, rid: linux-x64 }
           - { os: windows-latest, rid: win-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -81,17 +81,17 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 10.0.x
-      - run: dotnet publish src/DevTools -c Release -r ${{ matrix.rid }} -p:PublishAot=true -o artifacts/aot
+      - run: scripts/package.sh ${{ matrix.rid }} 0.0.0
       # Opens a real window with made-up content, scrolls it and prints what it cost.
       - name: Open the window
         timeout-minutes: 3
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} artifacts/aot/aronia-devtools --demo --bench --config "$RUNNER_TEMP/devtools" | cat
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} artifacts/package/aronia-devtools/aronia-devtools --demo --bench --config "$RUNNER_TEMP/devtools" | cat
       - name: Take a picture of the screen
         if: runner.os == 'Windows'
         timeout-minutes: 3
         continue-on-error: true
         run: |
-          artifacts/aot/aronia-devtools --demo --config "$RUNNER_TEMP/devtools" &
+          artifacts/package/aronia-devtools/aronia-devtools --demo --config "$RUNNER_TEMP/devtools" &
           app=$!
           sleep 10
           mkdir -p artifacts/screen
@@ -116,20 +116,20 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 10.0.x
-      - run: dotnet publish src/DevTools -c Release -r osx-arm64 -p:PublishAot=true -o artifacts/aot
+      - run: scripts/package.sh osx-arm64 0.0.0
       - name: Open the window
         timeout-minutes: 3
-        run: artifacts/aot/aronia-devtools --demo --bench --config "$RUNNER_TEMP/devtools" | cat
+        run: '"artifacts/package/Aronia DevTools.app/Contents/MacOS/aronia-devtools" --demo --bench --config "$RUNNER_TEMP/devtools" | cat'
       - name: Take a picture of the screen
         timeout-minutes: 3
         continue-on-error: true
         run: |
-          artifacts/aot/aronia-devtools --demo --config "$RUNNER_TEMP/devtools" &
-          app=$!
+          # As a person opens it, so that the Dock and the menu bar are the app's own.
+          open -n "artifacts/package/Aronia DevTools.app" --args --demo --config "$RUNNER_TEMP/devtools"
           sleep 10
           mkdir -p artifacts/screen
           screencapture -x artifacts/screen/osx-arm64.png
-          kill $app
+          pkill -x aronia-devtools
       - name: Host tests
         if: "!cancelled()"
         run: |
@@ -146,5 +146,7 @@ jobs:
           name: pictures-macos-latest
           path: |
             artifacts/
-            !artifacts/aot/
+            !artifacts/package/
+            !artifacts/publish/
+            !artifacts/download/
           retention-days: 7

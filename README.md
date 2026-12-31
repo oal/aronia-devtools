@@ -4,9 +4,23 @@ A desktop app for developers to look through an Aronia host: every type and entr
 host's changesets, schema, jobs, event handlers, webhooks and redirects. It edits fields in a changeset, and runs any of the host's operations from a form after you have agreed to a
 review. It is written in C# with Avalonia, without XAML, and compiles to a native program.
 
+## Installing
+
+Take the file for your system from [Releases](https://github.com/oal/aronia-devtools/releases). None needs .NET. They aren't signed yet, so Windows and macOS warn the first time.
+
+| System | |
+|---|---|
+| Windows (x64) | Unpack `win-x64.zip` and start `aronia-devtools.exe`. If Windows says that it protected your PC, choose "More info" and "Run anyway" |
+| macOS 14 or later (Apple silicon) | Unpack `osx-arm64.zip`, move Aronia DevTools to Applications and open it. When macOS stops it, go to System Settings, Privacy & Security, and choose "Open Anyway" |
+| Linux (x64) | Unpack `linux-x64.tar.gz` and start `aronia-devtools`. It needs glibc 2.35 or later, X11 or XWayland, and fontconfig |
+
+`SHA256SUMS` has the checksum of each file. There are no automatic updates.
+
+With `--demo` it shows made-up content, without a network. To run it from the source, with the .NET 10 SDK:
+
 ```sh
 dotnet run -c Release --project src/DevTools                  # the environments the Aronia CLI knows
-dotnet run -c Release --project src/DevTools -- --demo        # made-up content, without a network
+dotnet run -c Release --project src/DevTools -- --demo        # made-up content
 ```
 
 ## Finding entries
@@ -216,8 +230,8 @@ configuration folder. The demo has a `demo.json` of its own. A missing or broken
 A new place implements `IPlace` and gives its commands. The shortcuts overlay and the command palette are drawn from those.
 
 ```sh
-dotnet publish src/DevTools -c Release -r linux-x64 -p:PublishAot=true -o artifacts/aot
-artifacts/aot/aronia-devtools --demo --bench
+scripts/package.sh linux-x64 0.0.0                             # the native program, as it is downloaded
+artifacts/package/aronia-devtools/aronia-devtools --demo --bench
 dotnet run -c Release --project tests/DevTools.Ui.Tests       # the checks, and the pictures in artifacts/shots
 ```
 
@@ -225,3 +239,4 @@ dotnet run -c Release --project tests/DevTools.Ui.Tests       # the checks, and 
 
 Aronia DevTools is licensed under [MPL-2.0](LICENSE), like [Aronia](https://github.com/oal/aronia). `src/DevTools.Host/Cli` and `src/DevTools.Core/Content` are copied from Aronia,
 and the `SOURCE` file in each names the commit. Figtree and JetBrains Mono are under the SIL Open Font License, beside the fonts in `src/DevTools/Assets`.
+A download has the licences of all it contains in `THIRD-PARTY-NOTICES.txt`. A new version is made by pushing a tag such as `v0.1.0`.

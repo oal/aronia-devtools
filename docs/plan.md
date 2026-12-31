@@ -152,5 +152,5 @@ The window writes only to the environment that is open. The other one in a push 
 
 ## Not decided
 
-- How the tool is distributed and updated. The repository is public, under MPL-2.0 like Aronia, and has no downloads.
+- Signing the downloads for Windows and macOS, and updates. Today they are unsigned files on the releases page.
 - Whether the copied CLI code should become a package that both use, and whether `aronia devtools` should start the window.
