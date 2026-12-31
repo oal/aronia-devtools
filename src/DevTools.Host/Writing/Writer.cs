@@ -189,7 +189,13 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         }
         if (mine.Consent == Consent.Name && !string.Equals(typedName, mine.Environment.Name, StringComparison.Ordinal))
         {
-            return new Outcome.Refused(Refuse($"Type the environment's name, {mine.Environment.Name}, to run this. Nothing was sent."));
+            // An earlier call may have sent it, or some of its steps.
+            bool before;
+            lock (mine.Lock)
+            {
+                before = mine.Run is not null;
+            }
+            return new Outcome.Refused(Refuse($"Type the environment's name, {mine.Environment.Name}, to run this.{(before ? "" : " Nothing was sent.")}"));
         }
         Task<Outcome> run;
         lock (mine.Lock)

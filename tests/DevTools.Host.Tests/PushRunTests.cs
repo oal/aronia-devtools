@@ -12,6 +12,20 @@ public class PushRunTests
     private static string State(Outcome outcome) => Assert.IsType<Outcome.Done>(outcome).Answer.State!.Text!;
 
     [Fact(Timeout = 20000)]
+    public async Task AMissingNameNeverSaysThatNothingWasSentAfterSomethingWas()
+    {
+        using var rig = new PushRig("production", to: "https://www.example.com/");
+        rig.From.Add("One");
+        rig.To.Lose = number => number <= 2;
+        var review = await rig.CheckAsync();
+        Assert.Contains("Nothing was sent", Assert.IsType<Outcome.Refused>(await rig.RunAsync(review, "wrong")).Problem.Message, StringComparison.Ordinal);
+        Assert.IsType<Outcome.Unknown>(await rig.RunAsync(review, "main"));
+        var refused = Assert.IsType<Outcome.Refused>(await rig.RunAsync(review, "wrong")).Problem.Message;
+        Assert.DoesNotContain("Nothing was sent", refused, StringComparison.Ordinal);
+        Assert.Contains("Type the environment's name, main", refused, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task OneSignInIsNeverGivenToASecondHost()
     {
         using var temp = new TempDirectory();
