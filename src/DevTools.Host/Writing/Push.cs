@@ -280,7 +280,7 @@ internal sealed class Pushing : Stepping
     private readonly List<PushLeft> _left = [];
 
     /// <summary>The entries that are counted. A source may name one on several pages.</summary>
-    private readonly HashSet<Guid> _written = [], _leftOut = [];
+    private readonly HashSet<Guid> _seen = [], _written = [], _leftOut = [];
     private PushPage? _page;
     private byte[]? _finish;
     private Stage _stage;
@@ -379,15 +379,22 @@ internal sealed class Pushing : Stepping
                 return null;
             case "upToDate" or "awaitingApproval":
                 // Everything was the same there and nothing is left of an earlier push, or that one waits for someone now.
-                _pages += step == "upToDate" ? 1 : 0;
+                if (step == "upToDate")
+                {
+                    _pages++;
+                    Seen();
+                }
                 return step == "upToDate" ? Ending(step) : Done(step, $"The changeset of the push waits for approval in {_target}, so {(_pages == 0 ? "this push" : "the rest")} wasn't sent. Push again when someone has approved or abandoned it.");
             default:
                 return Failed($"{_target} gave an answer to a page that this version doesn't know.");
         }
     }
 
+    private void Seen() => _seen.UnionWith((_page?.Items ?? []).Select(i => i.Id));
+
     private void Counted(JsonElement answer)
     {
+        Seen();
         _written.UnionWith(PushShown.Applied(answer).Where(a => a.Value.Outcome != "unchanged").Select(a => a.Key));
         foreach (var left in PushShown.Left(answer, _page?.Items ?? []))
         {
@@ -441,6 +448,11 @@ internal sealed class Pushing : Stepping
             new("From", new Value(_feed.Environment.Name)), new("Entries written", RecordReader.Number((long)_written.Count)), new("Left out", RecordReader.Number((long)_leftOut.Count)),
             new("Files sent", new Value(_sent == 0 ? "0" : Said($"{_sent:N0}, {HostFiles.Size(_bytes)}"))),
         };
+        // The host names what it wrote or left out, and says nothing of the rest.
+        if (_seen.Count(s => !_written.Contains(s) && !_leftOut.Contains(s)) is > 0 and var same)
+        {
+            facts.Insert(2, new("Already the same", RecordReader.Number((long)same)));
+        }
         if (_changeset is { } id)
         {
             facts.Insert(1, new("Changeset", new Value(id.ToString(), Target: new RecordTarget(ChangesetListing.Info.Key, id.ToString()))));
