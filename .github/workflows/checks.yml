@@ -1,0 +1,150 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  host:
+    name: Host tests, ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build tests/DevTools.Host.Tests -c Release
+      - run: tests/DevTools.Host.Tests/bin/Release/net10.0/DevTools.Host.Tests --output Detailed --long-running 60 --xunit-diagnostics on --timeout 10m --no-progress --no-ansi
+
+  window:
+    name: Window checks, ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build tests/DevTools.Ui.Tests -c Release
+      - run: scripts/window-checks.sh tests/DevTools.Ui.Tests/bin/Release/net10.0/DevTools.Ui.Tests artifacts/logs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pictures-${{ matrix.os }}
+          path: artifacts/
+          retention-days: 7
+
+  native:
+    name: Native program, ${{ matrix.rid }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, rid: linux-x64 }
+          - { os: windows-latest, rid: win-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet publish src/DevTools -c Release -r ${{ matrix.rid }} -p:PublishAot=true -o artifacts/aot
+      # Opens a real window with made-up content, scrolls it and prints what it cost.
+      - name: Open the window
+        timeout-minutes: 3
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} artifacts/aot/aronia-devtools --demo --bench --config "$RUNNER_TEMP/devtools" | cat
+      - name: Take a picture of the screen
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        continue-on-error: true
+        run: |
+          artifacts/aot/aronia-devtools --demo --config "$RUNNER_TEMP/devtools" &
+          app=$!
+          sleep 10
+          mkdir -p artifacts/screen
+          powershell -NoProfile -Command 'Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $p = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($p).CopyFromScreen(0, 0, 0, 0, $p.Size); $p.Save("$pwd/artifacts/screen/${{ matrix.rid }}.png")'
+          kill $app
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os == 'Windows'
+        with:
+          name: screen-${{ matrix.rid }}
+          path: artifacts/screen/
+          retention-days: 7
+
+  # One job, since GitHub has few Macs and each job waits for one.
+  macos:
+    name: Everything, macos-latest
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet publish src/DevTools -c Release -r osx-arm64 -p:PublishAot=true -o artifacts/aot
+      - name: Open the window
+        timeout-minutes: 3
+        run: artifacts/aot/aronia-devtools --demo --bench --config "$RUNNER_TEMP/devtools" | cat
+      - name: Take a picture of the screen
+        timeout-minutes: 3
+        continue-on-error: true
+        run: |
+          artifacts/aot/aronia-devtools --demo --config "$RUNNER_TEMP/devtools" &
+          app=$!
+          sleep 10
+          mkdir -p artifacts/screen
+          screencapture -x artifacts/screen/osx-arm64.png
+          kill $app
+      - name: Host tests
+        if: "!cancelled()"
+        run: |
+          dotnet build tests/DevTools.Host.Tests -c Release
+          tests/DevTools.Host.Tests/bin/Release/net10.0/DevTools.Host.Tests --output Detailed --long-running 60 --xunit-diagnostics on --timeout 10m --no-progress --no-ansi
+      - name: Window checks
+        if: "!cancelled()"
+        run: |
+          dotnet build tests/DevTools.Ui.Tests -c Release
+          scripts/window-checks.sh tests/DevTools.Ui.Tests/bin/Release/net10.0/DevTools.Ui.Tests artifacts/logs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pictures-macos-latest
+          path: |
+            artifacts/
+            !artifacts/aot/
+          retention-days: 7

@@ -68,7 +68,7 @@ internal static class RecordReader
 
     /// <summary>A time as the entry table shows it, with UTC ticks to sort by.</summary>
     public static Value Time(long ticks, Tone tone = Tone.Plain) =>
-        ticks == 0 ? new Value(null) : new Value(DateData.Format(ticks, withTime: true), ticks, tone);
+        ticks == 0 ? new Value(null) : new Value(Times.Text(ticks), ticks, tone);
 
     public static Value Time(JsonElement obj, string name, Tone tone = Tone.Plain) => Time(JsonValues.Ticks(obj, name), tone);
 

@@ -10,7 +10,7 @@ Progress belongs in commits and issues. Take out a step when it is done, after w
 - **Light.** At most 150 MB of memory at the first frame.
 - **Honest.** It says how much is loaded, what a query could not decide yet, and which environment is open. Production is unmistakable.
 - **For the keyboard first,** and complete with a mouse.
-- **On Linux, macOS and Windows.** Only Linux has been tried.
+- **On Linux, macOS and Windows.** Every test runs on all three, and the native program opens there with made-up content. Only on Linux has it been used against a host.
 
 ## Decisions
 
@@ -149,11 +149,6 @@ The window writes only to the environment that is open. The other one in a push 
 **A plan elsewhere.** When the host refuses to publish because that needs approval, the page offers to check again without publishing.
 
 **A restored database** is told of in every place. Pull and Fetch files are listed and say why they are off. Only a production host keeps its jobs, webhooks and email on.
-
-## Before a macOS version
-
-- A plan that names a file in another case than the file's own finds it there. Such a file could be sent without being listed (`PlanCopy.KeepNamedAsync`). Only read in the
-  code, not tried.
 
 ## Not decided
 

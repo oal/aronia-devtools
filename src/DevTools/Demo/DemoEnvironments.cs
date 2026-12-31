@@ -307,6 +307,7 @@ public sealed class DemoTable : ITable
 
     private sealed class DemoColumn(DemoTable table, Values values) : Column(values.Key, values.Kind)
     {
+        public override TimeShape Shape => values.Shape;
         // The title, the status and the languages are what a changeset has its own of.
         private readonly bool _title = table._view is not null && values == table._type.Fields[0], _status = table._view is not null && values.Key == "status", _locales = table._view is not null && values.Key == "locales";
         private bool Read(int row) => values.Listed || row >= table.Total || table._read[row];

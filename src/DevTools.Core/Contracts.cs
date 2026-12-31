@@ -365,6 +365,9 @@ public abstract class Column(string key, ColumnKind kind)
 {
     public string Key { get; } = key;
     public ColumnKind Kind { get; } = kind;
+
+    /// <summary>For a date column: whether its values are moments, days or times of the day.</summary>
+    public virtual TimeShape Shape => TimeShape.Moment;
     public abstract Cell State(int row);
 
     /// <summary>One line for a cell: rich text as its plain text, components as their count and types. Null unless <see cref="State"/> is a value.</summary>

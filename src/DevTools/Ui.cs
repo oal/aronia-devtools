@@ -33,7 +33,7 @@ public static class Ui
 
     /// <summary>Ctrl, or Cmd on macOS.</summary>
     public static readonly KeyModifiers Command = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
-    public static string Keys(string shortcut) => OperatingSystem.IsMacOS() ? shortcut.Replace("Ctrl", "Cmd").Replace("Alt", "Option") : shortcut;
+    public static string Keys(string shortcut) => OperatingSystem.IsMacOS() ? shortcut.Replace("Ctrl+Space", "Control+Space").Replace("Ctrl", "Cmd").Replace("Alt", "Option") : shortcut;
 
     private static SolidColorBrush B(string light, string dark)
     {

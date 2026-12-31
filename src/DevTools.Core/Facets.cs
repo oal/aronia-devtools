@@ -17,7 +17,7 @@ public static class Facets
             return new([.. counts.Select((n, i) =>
             {
                 var from = low + i * step;
-                var text = column.Kind == ColumnKind.Date ? new DateTime((long)from, DateTimeKind.Utc).ToString("yyyy-MM-dd") : ((int)from).ToString();
+                var text = column.Kind == ColumnKind.Date ? Times.Rounded((long)from, column.Shape) : ((int)from).ToString();
                 return new Bucket("from " + text, n, $"{column.Key}>={text}");
             })], true);
         }

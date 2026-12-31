@@ -874,7 +874,7 @@ public sealed class EntryPane : UserPanel
             var who = Ui.Text((h.By ?? "someone unknown") + (h.ByAgent ? ", an agent" : ""), 12, Ui.Ink3);
             var version = Ui.Text(h.Version is { Length: > 12 } v ? v[..8] : h.Version, 11.5, Ui.Ink3, mono: true).Margin(10);
             version.HorizontalAlignment = HorizontalAlignment.Right;
-            _history.Children.Add(Ui.Box(Ui.Cells("*,Auto", "Auto,Auto", Ui.Text(h.What, 13, wrap: true).At(), Ui.Text(h.At.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), 11.5, Ui.Ink3, mono: true).Margin(10).At(1),
+            _history.Children.Add(Ui.Box(Ui.Cells("*,Auto", "Auto,Auto", Ui.Text(h.What, 13, wrap: true).At(), Ui.Text(Times.Text(h.At.UtcTicks), 11.5, Ui.Ink3, mono: true).Margin(10).At(1),
                 who.At(0, 1), version.At(1, 1)), padding: new(0, 5), border: new(0, 0, 0, 1)));
         }
         if (items.Count > 300) { _history.Children.Add(Ui.Text($"{items.Count - 300:N0} older ones aren't shown.", 13, Ui.Ink3).Margin(0, 6)); }

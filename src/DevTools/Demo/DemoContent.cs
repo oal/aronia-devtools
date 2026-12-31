@@ -10,6 +10,7 @@ public abstract class Values(string key, ColumnKind kind)
 {
     public string Key => key;
     public ColumnKind Kind => kind;
+    public virtual TimeShape Shape => TimeShape.Moment;
     /// <summary>Whether the list of entries has it. Fields come later.</summary>
     public bool Listed { get; init; }
     /// <summary>How many entries have a value. Those that were made since have only what was written.</summary>
@@ -80,11 +81,12 @@ public sealed class Numbers(string key, int[] values) : Values(key, ColumnKind.N
 /// <summary>Minutes since 2020-01-01. Below zero is null.</summary>
 public sealed class Dates(string key, int[] minutes, bool time) : Values(key, ColumnKind.Date)
 {
+    public override TimeShape Shape => time ? TimeShape.Moment : TimeShape.Day;
     public static readonly DateTime Epoch = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private int Of(int row) => row < minutes.Length ? minutes[row] : -1;
     /// <summary>What was made since is of this minute.</summary>
     public DateTime At(int row) => Of(row) < 0 ? new(2026, 12, 29, 15, 0, 0, DateTimeKind.Utc) : Epoch.AddMinutes(Of(row));
-    public override string? Text(int row) => Of(row) < 0 ? null : At(row).ToString(time ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd", CultureInfo.InvariantCulture);
+    public override string? Text(int row) => Of(row) < 0 ? null : Times.Text(At(row).Ticks, Shape);
     public override bool Has(int row) => Of(row) >= 0;
     public override double Number(int row) => Of(row) < 0 ? double.NaN : At(row).Ticks;
     public override int Compare(int a, int b) => Of(a).CompareTo(Of(b));

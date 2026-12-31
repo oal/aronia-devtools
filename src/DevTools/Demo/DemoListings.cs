@@ -30,7 +30,7 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
 
     private static Value Text(string? text, Tone tone = Tone.Plain) => new(text, Tone: tone);
     private static Value Number(int n, Tone tone = Tone.Plain) => new(n.ToString("N0", CultureInfo.InvariantCulture), n, tone);
-    private static Value At(DateTime at, bool seconds = false) => new(at.ToString(seconds ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), at.Ticks);
+    private static Value At(DateTime at, bool seconds = false) => new(Times.Text(at.Ticks, seconds: seconds), at.Ticks);
     private static Value Took(int ms) => new(ms < 1000 ? $"{ms} ms" : $"{(ms / 1000.0).ToString("0.0", CultureInfo.InvariantCulture)} s", ms);
     private static readonly Value Unknown = new("unknown", Tone: Tone.Quiet), None = new(null);
     private static DevToolsException Missing(string what) => new(Failure.NotFound, $"There is no {what}.", "It may have been removed. Refresh to see what is there now.");

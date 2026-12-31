@@ -115,9 +115,8 @@ public sealed class Query
             double wanted;
             if (c.Kind == ColumnKind.Date)
             {
-                var full = value.Length == 4 ? value + "-01-01" : value.Length == 7 ? value + "-01" : value;
-                if (!DateTime.TryParse(full, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date)) { return null; }
-                wanted = date.Ticks;
+                if (Times.Read(value, c.Shape) is not { } ticks) { return null; }
+                wanted = ticks;
             }
             else if (!double.TryParse(value, CultureInfo.InvariantCulture, out wanted)) { return null; }
             return op switch

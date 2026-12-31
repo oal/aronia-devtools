@@ -647,7 +647,7 @@ internal static class ChangesetListing
             {
                 var who = RecordReader.ActorName(again.TryGetProperty("by", out var by) ? by : default) ?? "someone";
                 var at = JsonValues.Ticks(again, "at");
-                var when = at == 0 ? "" : " at " + DateData.Format(at, withTime: true);
+                var when = at == 0 ? "" : " at " + Times.Text(at);
                 notes.Add(RecordReader.Text($"Published again since by {who}{when}", Tone.Attention));
             }
             if (entry.TryGetProperty("pages", out var pages) && pages.ValueKind == JsonValueKind.Array)

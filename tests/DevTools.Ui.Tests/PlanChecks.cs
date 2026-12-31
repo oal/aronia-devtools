@@ -117,7 +117,7 @@ public class PlanChecks
         var text = bed.Texts(Plans(bed));
         Assert.Contains("local\ndevelopment, on this machine\nlocalhost:5180", text);
         Assert.Contains("Adds what is missing, and puts back what was changed in the seed's own entries. Other entries stay.", text);
-        Assert.Contains("seed/plan.yaml", text);
+        Assert.Contains(Path.Combine("seed", "plan.yaml"), text);
         Assert.Contains("Deletes all content here and applies the seed. Users, sign-ins and uploaded files stay.", text);
         foreach (var name in Four) { Assert.NotNull(bed.Find(name)); }
         await bed.Settle();
@@ -191,7 +191,7 @@ public class PlanChecks
         await bed.Click(bed.Button(Seed));
         await bed.Click(bed.Button("Run it"));
         await bed.Until(() => Plans(bed).Review is not null, "the review");
-        Assert.Equal("/projects/example/seed/plan.yaml", projects.Plans.Single());
+        Assert.Equal(Path.Combine("/projects/example", "seed", "plan.yaml"), projects.Plans.Single());
     }, settings: Settings.Load(null));
 
     [Fact]
@@ -199,7 +199,7 @@ public class PlanChecks
     {
         await Reviewed(bed, Other);
         Assert.Equal("/projects/example/plans/spring.yaml", projects.Plans.Single());
-        Assert.Contains("plans/spring.yaml", bed.Texts(Plans(bed)));
+        Assert.Contains(Path.Combine("plans", "spring.yaml"), bed.Texts(Plans(bed)));
         await bed.Click(bed.Button("Back"));
         foreach (var outside in (string?[])["/projects/example-2/plan.yaml", "/projects/example/../other/plan.yaml", null])
         {
@@ -272,7 +272,7 @@ public class PlanChecks
         await Reviewed(bed, Other);
         var (page, files) = (Plans(bed).Review!, Plans(bed).Review!.Review);
         var text = bed.Texts(page);
-        foreach (var told in (string[])["Nothing is sent yet.", "plans/spring.yaml", $"Trying the plan sends 3 files to {name} first", "24 MB in all.", "The plan itself and its texts are sent too.", "If you don't go on, the host removes them after a day.", "The plan has a review of its own after that."]) { Assert.Contains(told, text); }
+        foreach (var told in (string[])["Nothing is sent yet.", Path.Combine("plans", "spring.yaml"), $"Trying the plan sends 3 files to {name} first", "24 MB in all.", "The plan itself and its texts are sent too.", "If you don't go on, the host removes them after a day.", "The plan has a review of its own after that."]) { Assert.Contains(told, text); }
         var rows = Assert.IsType<RecordsSection>(Assert.Single(page.Pane.Detail!.Sections)).Records;
         Assert.Equal(["4.8 MB", "18.2 MB", "962 kB"], rows.Select(r => r.Cells[1].Text));
         Assert.Equal($"Send 3 files to {name} and try the plan", AutomationProperties.GetName(page.Agree));
@@ -570,7 +570,7 @@ public class PlanChecks
         Assert.DoesNotContain("The input that is sent", text);
         Assert.Null(bed.Find("Change the input"));
         Assert.NotNull(bed.Find("Back"));
-        if (button == Write) { await bed.Until(() => bed.Texts(review).Contains($"/projects/{folder}/seed"), "where it writes"); }
+        if (button == Write) { await bed.Until(() => bed.Texts(review).Contains(Path.GetDirectoryName($"/projects/{folder}/seed/plan.yaml")!), "where it writes"); }
         await bed.Rest(740);
         await bed.Press(PhysicalKey.Enter);
         if (enter) { await Ended(bed); Assert.Single(projects.Ran); return; }

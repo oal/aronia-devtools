@@ -138,7 +138,7 @@ public sealed class Changesets(IFrame frame, Action changed)
     }
 
     private static string Detail(ChangesetChoice c, bool twin) =>
-        string.Join(", ", new[] { twin ? "id …" + c.Id.ToString()[^6..] : null, c.State, c.Owner, $"changed {c.Updated.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}" }.Where(t => !string.IsNullOrEmpty(t)));
+        string.Join(", ", new[] { twin ? "id …" + c.Id.ToString()[^6..] : null, c.State, c.Owner, $"changed {Times.Text(c.Updated.UtcTicks)}" }.Where(t => !string.IsNullOrEmpty(t)));
 
     private static string Foot(ChangesetList found, int fit)
     {

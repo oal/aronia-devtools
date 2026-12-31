@@ -35,6 +35,9 @@ article status:changed,draft words>1000 author:moe -kind:news no:hero sort:-upda
 | `-term` | that the term leaves out |
 | `sort:field`, `sort:-field` | all of them, first first or last first |
 
+Times are shown in this computer's time zone, and a day or a time in the query is in it too. A date without a time is the same everywhere. An operation's form says which
+time is sent, in UTC.
+
 Tab completes a suggestion, and Up in an unedited line brings back earlier queries. Each column shows its commonest values or a histogram, and a
 click on one filters by it. Columns can be sorted, resized, fitted, moved and hidden, and are kept for each type.
 
@@ -96,7 +99,7 @@ same form for an entry's other languages, with the text to translate over each f
 "Review", or Ctrl+S, asks the host what would happen. What the host refuses or warns about stands at its field. The entry goes into a changeset as a draft, by the same rules as a save, and
 then it is open in the drawer and selected in the grid. Escape closes the form, and what you wrote in it is there when you open it again.
 
-F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd takes the place of Ctrl.
+F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd takes the place of Ctrl, except in Control+Space.
 
 ## The other places
 

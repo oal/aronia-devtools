@@ -19,8 +19,9 @@ internal sealed class FakeProject : IAsyncDisposable
     private readonly TempDirectory _root = new();
     private readonly bool _keep;
 
+    /// <param name="windows">Null is as the system is.</param>
     /// <param name="folder">A folder that another process made, which is then left as it is.</param>
-    public FakeProject(string words, string[]? arguments = null, bool windows = false, string? folder = null, string name = "site",
+    public FakeProject(string words, string[]? arguments = null, bool? windows = null, string? folder = null, string name = "site",
         ToolSource source = ToolSource.DotnetTool, string? version = "1.0.0", TimeSpan? doctorLimit = null, TimeSpan? planLimit = null)
     {
         _keep = folder is not null;
@@ -36,7 +37,7 @@ internal sealed class FakeProject : IAsyncDisposable
             Finds++;
             return Problem is null ? (new ToolFinder.Found(Project.Tool!, Program, first), null) : (null, Problem);
         })
-        { Windows = windows, DoctorLimit = doctorLimit ?? TimeSpan.FromMinutes(2), PlanLimit = planLimit ?? TimeSpan.FromMinutes(5) };
+        { Windows = windows ?? OperatingSystem.IsWindows(), DoctorLimit = doctorLimit ?? TimeSpan.FromMinutes(2), PlanLimit = planLimit ?? TimeSpan.FromMinutes(5) };
     }
 
     /// <summary>The <c>dotnet</c> that runs these tests.</summary>
@@ -77,12 +78,17 @@ internal sealed class FakeProject : IAsyncDisposable
             }
             catch (IOException)
             {
-                using var read = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var text = new StreamReader(read);
-                alive.Add(int.Parse(text.ReadToEnd(), CultureInfo.InvariantCulture));
+                alive.Add(IdIn(file));
             }
         }
         return alive;
+    }
+
+    public static int IdIn(string file)
+    {
+        using var read = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var text = new StreamReader(read);
+        return int.Parse(text.ReadToEnd(), CultureInfo.InvariantCulture);
     }
 
     public Task AllEndedAsync() => UntilAsync(() => Alive().Count == 0);

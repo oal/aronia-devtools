@@ -829,7 +829,8 @@ public sealed class GridSurface : Control
             case Key.Left: Select(Selected, SelectedLane - 1, shift, true); break;
             case Key.Right: Select(Selected, SelectedLane + 1, shift, true); break;
             case Key.A when command: Select(0); Select(_rows.Length - 1, null, true); break;
-            case Key.Space when command: Toggle(Selected); break;
+            // Control on macOS too, where Cmd+Space belongs to the system.
+            case Key.Space when command || e.KeyModifiers == KeyModifiers.Control: Toggle(Selected); break;
             case Key.Enter or Key.Space when plain: if (Selected >= 0 || _records) { Opened?.Invoke(e.Key); } break;
             case Key.C when command: Copy(); break;
             default: e.Handled = false; break;

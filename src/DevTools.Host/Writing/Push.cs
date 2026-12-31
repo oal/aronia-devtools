@@ -107,9 +107,11 @@ internal sealed partial class Writer
         var next = await push.NextAsync(progress, ct).ConfigureAwait(false);
         if (next.File is not { } file)
         {
+            push.ThrowIfClosed();
             return StepAfter(review, RequestOf(review.Found!, PushCall).With(next.Body!), PushCall);
         }
         var uploader = push.Uploader ??= await UploaderAsync(ct).ConfigureAwait(false);
+        push.ThrowIfClosed();
         var call = new OperationCall(HostFiles.Upload, "{}");
         var sending = new Uploading(file);
         return StepAfter(review, RequestOf(uploader, call).With(() => new UploadBody(next.Path!, file, sending.Progress)), call, uploader.Operation, sending);
@@ -312,6 +314,9 @@ internal sealed class Pushing : Stepping
 
     /// <summary>What was done when there is no changeset.</summary>
     private string SoFar => _sent == 0 ? $"No entry was written in {_target}." : $"No entry was written in {_target}. {(_sent == 1 ? "The file that was sent stays" : "The files that were sent stay")} there.";
+
+    /// <summary>Asked last before each step, since the source may be closed while the step is made ready.</summary>
+    public void ThrowIfClosed() => _feed.ThrowIfClosed();
 
     /// <summary>Makes the next call ready. Reads the source when that takes it.</summary>
     public async Task<PushStep> NextAsync(IProgress<string>? progress, CancellationToken ct)
