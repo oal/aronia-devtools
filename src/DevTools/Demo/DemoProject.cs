@@ -198,11 +198,16 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
             : new InputError($"/steps/{i * 2}/fields/author", $"No step makes 'author-{i}', and no entry has that id."))],
     };
 
-    /// <summary>What <c>plans.apply</c> says of each step: what it did, to which entry, and nothing of what is in it.</summary>
+    private static readonly string[] Articles = ["Five walks for a rainy day", "How the harbour got its lights", "A short history of rye bread", "Keeping bees on a roof", "The ferry that never left",
+        "Notes from a small orchard", "What the old maps leave out"];
+    private static readonly string[] Authors = ["Ada Example", "Jon Sample", "Mina Placeholder"];
+
+    /// <summary>What <c>plans.apply</c> says of each step: what it did, and to which entry by title, type, key and id, in the order the host side puts them.</summary>
     private static string PlanJson(int number, bool dryRun, params (string Action, string Outcome, int Count)[] steps)
     {
         var lines = steps.SelectMany(s => Enumerable.Repeat(s, s.Count))
-            .Select((s, i) => $$"""{"index":{{i}},"action":"{{s.Action}}","entry":"{{Id(number, i + 1)}}","outcome":"{{s.Outcome}}"}""");
+            .Select((s, i) => (s.Action, s.Outcome, Number: i, Type: i % 4 == 3 ? "author" : "article", Title: i % 4 == 3 ? Authors[i / 4 % Authors.Length] : Articles[i % Articles.Length]))
+            .Select(s => $$"""{"title":"{{s.Title}}","outcome":"{{s.Outcome}}","type":"{{s.Type}}","key":"{{s.Type}}-{{s.Number + 1}}","action":"{{s.Action}}","entry":"{{Id(number, s.Number + 1)}}","index":{{s.Number}}}""");
         return $$"""{"changeset":"{{Id(number, 0)}}","steps":[{{string.Join(',', lines)}}],"published":true,"dryRun":{{(dryRun ? "true" : "false")}}}""";
     }
 

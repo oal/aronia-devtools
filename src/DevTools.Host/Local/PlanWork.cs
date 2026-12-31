@@ -888,8 +888,8 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     private static partial Regex PublishLine();
 
     /// <summary>
-    /// What a plan did or would do. The steps are named as the host names them, by their place in the plan and the entry's id. Those that change something
-    /// stand first.
+    /// What a plan did or would do. Those that change something stand first. A newer host names each step's entry, and
+    /// then the names come before the ids. An older one gives only the id.
     /// </summary>
     private static RecordDetail Applied(JsonElement data)
     {
@@ -901,6 +901,16 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
 
         static RecordsSection Steps(RecordsSection steps)
         {
+            string[] first = ["title", "outcome", "type", "key", "action", "entry"];
+            if (steps.Columns.Any(c => c.Key == "title"))
+            {
+                int[] order = [.. Enumerable.Range(0, steps.Columns.Count).OrderBy(i => Array.IndexOf(first, steps.Columns[i].Key) is >= 0 and var at ? at : first.Length)];
+                steps = steps with
+                {
+                    Columns = [.. order.Select(i => steps.Columns[i])],
+                    Records = [.. steps.Records.Select(r => r with { Cells = [.. order.Select(i => r.Cells[i])] })],
+                };
+            }
             var outcome = steps.Columns.ToList().FindIndex(c => c.Key == "outcome");
             if (outcome < 0)
             {

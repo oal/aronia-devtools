@@ -263,6 +263,19 @@ public sealed class PlanWorkTests : IAsyncDisposable
             section.Records.Select(s => (s.Cells[at].Text!, s.Cells[at].Tone)));
     }
 
+    [Fact]
+    public async Task A_step_shows_its_entrys_name_first_when_the_host_gives_it()
+    {
+        var review = await TriedAsync("""{"steps":[{"index":0,"action":"create","entry":"e0","outcome":"unchanged","type":"author","key":null,"title":null},{"index":1,"action":"create","entry":"e1","outcome":"updated","type":"article","key":"hello","title":"Hello"}],"published":true,"run":null,"warnings":[]}""");
+        var section = PlaceSample.Section<RecordsSection>(review.Preview, "steps");
+        Assert.Equal(["title", "outcome", "type", "key", "action", "entry", "index"], section.Columns.Select(c => c.Key));
+        Assert.Equal(["Hello", "updated", "article", "hello", "create", "e1", "1"], section.Records[0].Cells.Select(c => c.Text));
+        Assert.Equal([null, "unchanged", "author", null, "create", "e0", "0"], section.Records[1].Cells.Select(c => c.Text));
+
+        var older = PlaceSample.Section<RecordsSection>((await TriedAsync()).Preview, "steps");
+        Assert.Equal(["index", "action", "entry", "outcome"], older.Columns.Select(c => c.Key));
+    }
+
     /// <summary>The window may have another token than the CLI's, or the CLI another person's since the environment was opened.</summary>
     [Theory]
     [InlineData(ProjectWork.ApplyPlan)]

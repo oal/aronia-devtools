@@ -337,7 +337,7 @@ public class DemoProjectChecks
         var review = await projects.CheckAsync(project, workspace, ProjectWork.ApplyPlan, project.Seed, CancellationToken.None);
 
         var steps = Assert.IsType<RecordsSection>(Assert.Single(review.Preview.Sections));
-        Assert.Equal(["index", "action", "entry", "outcome"], steps.Columns.Select(c => c.Key));
+        Assert.Equal(["title", "outcome", "type", "key", "action", "entry", "index"], steps.Columns.Select(c => c.Key));
         Assert.Equal(ProjectWork.ApplyPlan, review.Work);
         Assert.Equal(Consent.Click, review.Consent);
     }
