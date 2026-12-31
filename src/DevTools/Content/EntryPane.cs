@@ -613,12 +613,17 @@ public sealed class EntryPane : UserPanel
     }
 
     /// <summary>The host has the file that a field waited for, wherever this pane has gone since. It is a text like any other, and saved as one.</summary>
-    private void Took(EntryDetail asked, FieldInfo field, HostFile file)
+    /// <returns>Whether it is another file than the entry has.</returns>
+    private bool Took(EntryDetail asked, FieldInfo field, HostFile file)
     {
         var (editing, now) = (_entries.Editing, _detail is { } shown && shown.Id == asked.Id && shown.Locale == asked.Locale ? _detail : null);
         var detail = now ?? editing.Of(asked.Id, asked.Locale)?.Read ?? asked;
-        editing.Open(detail, _entries.Asked(detail.Id), field).Text = file.Json;
+        var text = editing.Open(detail, _entries.Asked(detail.Id), field);
+        // The file that is there keeps its name and its focal point, which are part of the value.
+        var same = HostFiles.Is(text.Base.Raw, file);
+        if (!HostFiles.Is(text.Text, file)) { text.Text = same && JsonEdit.TryRead(text.Base.Raw!, out var there, out _) ? JsonEdit.Pretty(there) : file.Json; }
         if (now is not null && _open != field.Key) { Open(field.Key); }
+        return !same;
     }
 
     private void Offer(string text, string? label = null, Action? run = null) { _offer = (text, label, run); Bar_(); _bar.BringIntoView(); }

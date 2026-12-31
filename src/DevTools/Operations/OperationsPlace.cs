@@ -47,8 +47,8 @@ public sealed class Work(Operation operation)
 /// <summary>A field that waits for a file to be uploaded.</summary>
 /// <param name="For">What it is for, as in "To replace the file of ...".</param>
 /// <param name="AssetKind">What the field's type holds, as <see cref="TypeInfo.AssetKind"/>.</param>
-/// <param name="Take">Gets the file when the host has it.</param>
-public sealed record FileUse(string For, string? AssetKind, Action<HostFile> Take);
+/// <param name="Take">Gets the file when the host has it. False when the entry has it already.</param>
+public sealed record FileUse(string For, string? AssetKind, Func<HostFile, bool> Take);
 
 /// <summary>
 /// What a pull or a file says while it is sent, and the wish to stop it. A file stops at once. A pull stops after the step that is on its way, because only then is it known what was done.
@@ -488,9 +488,9 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         // It is shown when the person comes here again, as an empty form.
         work.Draft.Take("{}");
         Show(work);
-        use.Take(file);
+        var taken = use.Take(file);
         if (shown) { _frame.Return(); }
-        _frame.Say($"{file.Name} is chosen. Save it in the entry.");
+        _frame.Say(taken ? $"{file.Name} is chosen. Save it in the entry." : "The entry has this file already. Its name and focal point are kept.");
     }
 
     /// <summary>A button for each type of asset that can have the file.</summary>

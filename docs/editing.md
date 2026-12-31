@@ -73,7 +73,7 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 - **Upload** takes one file, and its review is the file's name, size, type and SHA-256. A file that the host has isn't sent. The hash is checked again before the last block and the
   end of the body go out, and the host keeps nothing of a body without its end. An idempotency key doesn't help: the host answers a repeated one with the first file, whatever is sent
   now. So the answer's hash is compared, and Ask again asks for the file before it sends. A picture with a location is kept without it, and the host finds it by both hashes.
-- **Replace file** uploads for a field. The new file is then a text like any other. `uploads.file` and other operations that give a file have "Save as".
+- **Replace file** uploads for a field. The new file is then a text like any other. The file that is there already keeps its name and focal point. `uploads.file` and other operations that give a file have "Save as".
 
 ### 6. One field in many entries
 

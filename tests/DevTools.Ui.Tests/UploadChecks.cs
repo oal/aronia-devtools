@@ -1,7 +1,9 @@
 using Aronia.DevTools.Core;
 using Aronia.DevTools.Demo;
+using Avalonia;
 using Avalonia.Input;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using Xunit;
 using static Aronia.DevTools.Checks.EditChecks;
 
@@ -251,6 +253,159 @@ public sealed class UploadChecks : IDisposable
         await bed.Until(() => bed.Ops.Work!.Stage == Stage.Input, "the form");
         Assert.Empty(Directory.GetFiles(_folder));
     });
+
+    private static string Sha(string path) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
+
+    [Fact]
+    public Task The_file_that_is_there_already_changes_nothing() => TestApp.Run(async bed =>
+    {
+        await Open(bed, "image status:published");
+        var path = Picture("known.png");
+        await Edit(bed, "blob");
+        Pane(bed).Editor!.Text.Text = "{\"sha256\":\"" + Sha(path) + "\",\"name\":\"mine.png\",\"focalPoint\":{\"x\":0.2,\"y\":0.3}}";
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await Saved(bed);
+        bed.Window.PickFile = () => Task.FromResult<string?>(path);
+        await Edit(bed, "blob");
+        await bed.Click(bed.Button("blob: Replace file"));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        await bed.Click(bed.Button("Use this file"));
+        await bed.Until(() => bed.Window.Place == bed.Place, "the entry");
+        // Its name and what is in focus are kept, and there is nothing to save.
+        Assert.False(Pane(bed).Editor?.Text.IsChanged ?? false);
+        Assert.Contains("focalPoint", Value(bed, "blob"));
+        Assert.Contains("has this file already", Said(bed));
+        Assert.DoesNotContain("Not saved", Bar(bed));
+
+        // What is written about it and not saved yet is kept too.
+        Pane(bed).Editor!.Text.Text = Pane(bed).Editor!.Text.Text!.Replace("0.2", "0.9");
+        await bed.Click(bed.Button("blob: Replace file"));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        await bed.Click(bed.Button("Use this file"));
+        await bed.Until(() => bed.Window.Place == bed.Place, "the entry");
+        Assert.Contains("0.9", Pane(bed).Editor!.Text.Text);
+        Assert.True(Pane(bed).Editor!.Text.IsChanged);
+    });
+
+    [Fact]
+    public Task A_file_for_an_entry_comes_to_it_through_whatever_was_chosen_meanwhile() => TestApp.Run(async bed =>
+    {
+        await Open(bed, "image status:published");
+        var (id, title) = (Pane(bed).Detail!.Id, Pane(bed).Detail!.Title!);
+        bed.Window.PickFile = () => Task.FromResult<string?>(Picture("late.png"));
+        await Edit(bed, "blob");
+        bed.Pace.Hold.Add("upload:late.png:3");
+        await bed.Click(bed.Button("blob: Replace file"));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        await Send(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the sending");
+        // The person goes on: another entry, another changeset, and the drawer closed.
+        await bed.Press(PhysicalKey.ArrowLeft, Bed.Alt);
+        await bed.Until(() => bed.Window.Place == bed.Place, "the content");
+        bed.Window.Changesets.Use(Sets(bed).List().Items[0]);
+        await bed.Answered();
+        bed.Grid.Select(3);
+        await bed.Until(() => Pane(bed).Detail?.Id == bed.Drawer.Current?.Id && Pane(bed).Detail!.Id != id, "another entry");
+        var other = Pane(bed).Detail!.Id;
+        bed.Pace.Hold.Clear();
+        bed.Pace.Release();
+        await bed.Until(() => bed.Find("1 entry not saved") is not null, "the draft");
+        Assert.Equal(other, Pane(bed).Detail!.Id);
+        Assert.DoesNotContain("late.png", Shown(bed, "blob"));
+        Assert.Null(Pane(bed).Edit);
+        await bed.Click(bed.Find("1 entry not saved")!);
+        await bed.Until(() => Pane(bed).Detail?.Id == id, "the entry");
+        Assert.Equal(title, Pane(bed).Detail!.Title);
+        Assert.Contains("late.png", Shown(bed, "blob"));
+        Assert.DoesNotContain("late.png", Value(bed, "blob"));
+    });
+
+    [Fact]
+    public Task Another_environment_never_gets_the_file_or_the_draft() => TestApp.Run(async bed =>
+    {
+        await Open(bed, "image status:published");
+        bed.Window.PickFile = () => Task.FromResult<string?>(Picture("late.png"));
+        await Edit(bed, "blob");
+        bed.Pace.Hold.Add("upload:late.png:3");
+        await bed.Click(bed.Button("blob: Replace file"));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        await Send(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the sending");
+        bed.Window.Open(new("staging", DemoEnvironments.Staging, null, true));
+        await bed.Until(() => bed.Window.Workspace?.Environment.Name == "staging", "the other host");
+        bed.Pace.Hold.Clear();
+        bed.Pace.Release();
+        await bed.Settle(10);
+        Assert.Null(bed.Find("1 entry not saved"));
+        Assert.DoesNotContain("late.png is", Said(bed));
+        Assert.Equal(3, Sent(bed));
+    });
+
+    [Fact]
+    public Task What_is_dropped_at_a_bad_time_does_no_harm() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        async Task<IStorageFile?> At(string path) => await bed.Window.StorageProvider.TryGetFileFromPathAsync(new Uri(path));
+        var (one, two) = (await At(Picture("one.png")), await At(Picture("two.png", 2)));
+        // A text or an address isn't a file.
+        bed.Window.Drop(null);
+        Assert.Contains("Drop a file here", Said(bed));
+        await bed.Press(PhysicalKey.P, Bed.Ctrl);
+        Assert.True(bed.Window.Overlays.Open);
+        bed.Window.Drop(one);
+        await bed.Settle();
+        Assert.True(bed.Window.Overlays.Open);
+        Assert.NotEqual(bed.Ops, bed.Window.Place);
+        await bed.Press(PhysicalKey.Escape);
+
+        bed.Pace.Hold.Add("upload:one.png:3");
+        bed.Window.Drop(one);
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        await Send(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the sending");
+        bed.Window.Drop(two);
+        await bed.Until(() => Said(bed).Contains("Another file is still being sent"), "the word");
+        bed.Pace.Hold.Clear();
+        bed.Pace.Release();
+        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
+        Assert.Contains("one.png", bed.Ops.Work!.Draft.Json);
+        Assert.DoesNotContain("two.png", string.Join('\n', bed.Pace.Asked));
+
+        var link = Path.Combine(_folder, "link.png");
+        File.CreateSymbolicLink(link, Path.Combine(_folder, "two.png"));
+        bed.Window.Drop(await At(link));
+        await bed.Until(() => bed.Ops.Work is { Problem: not null, Operation.Name: "uploads.create" }, "the refusal");
+        Assert.Contains("a link", bed.Ops.Work!.Problem!.Message);
+    });
+
+    /// <summary>Windows has names with half a surrogate pair, which JSON can't hold.</summary>
+    [Fact]
+    public Task A_name_that_isnt_text_is_told_in_the_form() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        await bed.Operations();
+        await bed.Ops.UploadAsync(Path.Combine(_folder, "a\uD800b.png"));
+        Assert.Equal(0, Sent(bed));
+        Assert.NotNull(bed.Ops.Work!.Problem);
+    });
+
+    [Theory]
+    [InlineData(1280, 800), InlineData(720, 620)]
+    public Task A_long_and_odd_name_leaves_the_buttons_in_reach(int width, int height) => TestApp.Run(async bed =>
+    {
+        await Review(bed, Picture(new string('W', 240) + ".png"));
+        var agree = bed.Ops.Review!.Agree;
+        var at = agree.TranslatePoint(new(0, 0), bed.Window)!.Value;
+        Assert.InRange(at.X, 0, width - agree.Bounds.Width);
+        Assert.InRange(at.Y, 0, height - agree.Bounds.Height);
+        await Send(bed);
+        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
+        // No text is wider than the window.
+        foreach (var text in bed.Window.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>().Where(t => t.IsEffectivelyVisible && t.Text?.Contains("WWWWWWWW") == true))
+        {
+            Assert.True(text.Bounds.Width <= width, text.Text);
+        }
+    }, size: (width, height));
 
     [Fact]
     public async Task The_path_isnt_kept_in_settings()

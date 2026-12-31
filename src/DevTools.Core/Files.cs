@@ -50,6 +50,10 @@ public static class HostFiles
         return (Text("name") ?? sha ?? "A file without a name", about.Length > 0 ? about : sha is { Length: > 12 } ? $"SHA-256 {sha[..12]}" : null);
     }
 
+    /// <summary>Whether a value of a <c>blob</c> field has this file.</summary>
+    public static bool Is(string? json, HostFile file) =>
+        json is not null && JsonEdit.TryRead(json, out var value, out _) && JsonEdit.Step(value, "sha256") is { ValueKind: System.Text.Json.JsonValueKind.String } sha && sha.GetString() == file.Sha256;
+
     /// <summary>The field of a type that holds its file.</summary>
     public static FieldInfo? Field(TypeInfo type) => type.Fields.FirstOrDefault(f => f.Kind == "blob" && f.ReadOnly is null);
 
