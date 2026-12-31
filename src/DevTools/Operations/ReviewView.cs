@@ -231,6 +231,7 @@ public sealed class ReviewView : UserPanel
         null when review.Work == ProjectWork.Reset => Ui.Selectable("In all content of this environment. It takes effect at once.", 13.5, Ui.Ink),
         null when review.Upload is not null => Ui.Selectable("Among the host's files. No entry has it before you put it in one.", 13.5, Ui.Ink),
         null when SyncPull.Is(review.Operation) => Ui.Selectable("In a changeset of its own, which is published at the end, or waits there for approval.", 13.5, Ui.Ink),
+        null when FetchFiles.Is(review.Operation) => Ui.Selectable("Among the host's files. No entry is changed.", 13.5, Ui.Ink),
         null => Ui.Selectable("In no draft and no changeset. It takes effect on the host.", 13.5, Ui.Ink),
         { Changeset: { } id } d => Ui.Down(1, Ui.Selectable($"In the changeset \"{d.Title}\"", 13.5, Ui.Ink), Ui.Selectable(id.ToString(), 12, Ui.Ink3, mono: true)),
         { Makes: true } d => Ui.Selectable($"In a new changeset, \"{d.Title}\", which is made with it", 13.5, Ui.Ink),
