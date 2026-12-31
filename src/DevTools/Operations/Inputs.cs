@@ -69,7 +69,7 @@ public static class Inputs
         var one = input.Kind switch
         {
             InputKind.Text => "text", InputKind.Integer => "whole number", InputKind.Number => "number", InputKind.Switch => "true or false", InputKind.Time => "time", InputKind.Choice => "choice", InputKind.Id => "id",
-            InputKind.Entry => "entry", InputKind.Type => "content type", InputKind.Site => "site", InputKind.Locale => "locale", InputKind.Changeset => "changeset", InputKind.Object => "object", _ => "JSON",
+            InputKind.Entry => "entry", InputKind.Type => "content type", InputKind.Site => "site", InputKind.Locale => "locale", InputKind.Changeset => "changeset", InputKind.Object => "object", InputKind.File => "file on this machine", _ => "JSON",
         };
         var limits = (input.Minimum, input.Maximum) switch { ({ } a, { } b) => $", {a} to {b}", ({ } a, null) => $", at least {a}", (null, { } b) => $", at most {b}", _ => "" };
         var most = input.MaxLength is { } max ? input.Many ? $", at most {max:N0}" : $", at most {max:N0} characters" : "";

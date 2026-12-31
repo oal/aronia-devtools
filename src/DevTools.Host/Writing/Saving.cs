@@ -434,7 +434,7 @@ internal sealed partial class Writer
                 }), ct).ConfigureAwait(false));
                 return null;
             }
-            var conflicts = saving.Edits.Where(e => !Same(Value(read, e.Key), Value(here, e.Key)) && !Same(e.Json, Value(here, e.Key))).Select(e => e.Key).ToList();
+            var conflicts = saving.Edits.Where(e => !SameValue(read, e.Key, Value(read, e.Key), Value(here, e.Key)) && !SameValue(read, e.Key, e.Json, Value(here, e.Key))).Select(e => e.Key).ToList();
             if (conflicts.Count > 0)
             {
                 return new SaveOutcome.Conflict(conflicts, now);
@@ -584,7 +584,7 @@ internal sealed partial class Writer
             {
                 throw Invalid(edit.Key, e is JsonException ? $"isn't valid JSON: {e.Message}" : "has text that isn't valid Unicode");
             }
-            if (!Equal(edit.Json, Value(read, edit.Key)))
+            if (field.Kind == "blob" ? !FieldValues.SameFile(edit.Json, Value(read, edit.Key)) : !Equal(edit.Json, Value(read, edit.Key)))
             {
                 changed.Add(edit);
             }
@@ -626,6 +626,10 @@ internal sealed partial class Writer
     }
 
     private static string Value(Reading read, string key) => read.Fields.GetValueOrDefault(key) ?? "null";
+
+    /// <summary>As <see cref="Same(string, string)"/>, but of a file only what a person can write counts.</summary>
+    private bool SameValue(Reading read, string key, string a, string b) =>
+        Source.Types.FirstOrDefault(t => t.Key == read.Type)?.Fields.FirstOrDefault(f => f.Key == key)?.Kind == "blob" ? FieldValues.SameFile(a, b) : Same(a, b);
 
     private static bool Equal(string a, string b) => Compare(a, b, JsonElement.DeepEquals);
 

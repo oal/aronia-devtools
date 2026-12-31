@@ -36,15 +36,26 @@ public sealed class Work(Operation operation)
     public bool Moved { get; set; }
     /// <summary>The required values that the draft's operation was last asked for with.</summary>
     public string? Shaped { get; set; }
+    /// <summary>How far the reading of a file has come, while it is checked.</summary>
+    public string? Progress { get; set; }
+    /// <summary>What the file of an upload is for, when it isn't for a new entry.</summary>
+    public FileUse? Use { get; set; }
     /// <summary>The page that is shown. It is kept, so coming back finds it as it was.</summary>
     public Control? Page { get; set; }
 }
 
+/// <summary>A field that waits for a file to be uploaded.</summary>
+/// <param name="For">What it is for, as in "To replace the file of ...".</param>
+/// <param name="AssetKind">What the field's type holds, as <see cref="TypeInfo.AssetKind"/>.</param>
+/// <param name="Take">Gets the file when the host has it.</param>
+public sealed record FileUse(string For, string? AssetKind, Action<HostFile> Take);
+
 /// <summary>
-/// What a pull says while it runs, and the wish to stop it. It stops after the step that is on its way, because only then is it known what was done.
+/// What a pull or a file says while it is sent, and the wish to stop it. A file stops at once. A pull stops after the step that is on its way, because only then is it known what was done.
 /// The writer looks at the token right after it has told of a step, so that is when it is cancelled.
 /// </summary>
-public sealed class Steps(CancellationTokenSource waiting) : IProgress<string>
+/// <param name="atOnce">Whether it can be stopped in the middle.</param>
+public sealed class Steps(CancellationTokenSource waiting, bool atOnce = false) : IProgress<string>
 {
     private volatile bool _stopping, _moved;
     private volatile string? _latest;
@@ -55,7 +66,7 @@ public sealed class Steps(CancellationTokenSource waiting) : IProgress<string>
     /// <summary>There is something else to show. Raised on the window's thread.</summary>
     public event Action? Changed;
 
-    public void Stop() { _stopping = true; Changed?.Invoke(); }
+    public void Stop() { _stopping = true; if (atOnce) { waiting.Cancel(); } Changed?.Invoke(); }
 
     public void Report(string value)
     {
@@ -168,7 +179,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     public void Enter(IWorkspace? workspace)
     {
         // The result of a call that is still on its way would show under another environment's name.
-        if (_workspace is { } left && _works.Values.FirstOrDefault(w => w.Stage == Stage.Sending) is { } sent) { _frame.Say($"{sent.Operation.Name} was still being sent to {left.Environment.Name}. It may have been carried out."); }
+        if (_workspace is { } left && _works.Values.FirstOrDefault(w => w is { Stage: Stage.Sending, Review: not null }) is { } sent) { _frame.Say($"{sent.Operation.Name} was still being sent to {left.Environment.Name}. It may have been carried out."); }
         foreach (var work in _works.Values) { work.Round++; work.Waiting?.Cancel(); }
         _works.Clear();
         _rest.Stop();
@@ -269,7 +280,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         Show(work);
         Into();
         _ = ShapeAsync(work);
-        if (!form && operation is { Effect: Effect.Read, Blocked: null } && work.Draft.Stops.Count == 0) { _ = CheckAsync(work); }
+        if (!form && operation is { Effect: Effect.Read, Blocked: null, GivesFile: false } && work.Draft.Stops.Count == 0) { _ = CheckAsync(work); }
     }
 
     /// <summary>Opens an operation as the list does, with what was typed for it before.</summary>
@@ -288,7 +299,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         Show(work);
         if (into) { Lay(); Into(); }
         // With nothing to fill in, there is nothing to wait for either.
-        if (into && operation is { Effect: Effect.Read, Blocked: null, Inputs.Count: 0 } && work.Stage == Stage.Input) { _ = CheckAsync(work); }
+        if (into && operation is { Effect: Effect.Read, Blocked: null, GivesFile: false, Inputs.Count: 0 } && work.Stage == Stage.Input) { _ = CheckAsync(work); }
     }
 
     private void Into()
@@ -305,12 +316,12 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         _work = work;
         _page.Child = work.Page ??= work.Stage switch
         {
-            Stage.Review => new ReviewView(work.Review!, this, work.Doubt, typed => _ = RunAsync(work, typed), () => Edit(work), () => { Edit(work, false); _ = CheckAsync(work); }),
+            Stage.Review => new ReviewView(work.Review!, this, work.Doubt, typed => _ = RunAsync(work, typed), () => Edit(work), () => { Edit(work, false); _ = CheckAsync(work); }, known: Known(work)),
             Stage.Sending => Sending(work),
             _ => new FormPage(work, this, () => _ = CheckAsync(work), () => Stop(work), ToList, _frame.SignInWithAdmin),
         };
-        _ways.IsVisible = work.Stage is Stage.Review or Stage.Sending && SyncPull.Is(work.Operation) && work.Review is not null;
-        if (_ways.IsVisible) { _way.Text = Way(work.Review!); }
+        var way = work.Use is { } use ? use.For : work.Stage is Stage.Review or Stage.Sending && SyncPull.Is(work.Operation) && work.Review is { } pull ? Way(pull) : null;
+        (_ways.IsVisible, _way.Text) = (way is not null, way);
         Lay();
         _frame.Update();
     }
@@ -339,14 +350,14 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     {
         if (_work is not { } work) { return; }
         // An answer to a check of the old input isn't about this one.
-        if (work.Stage == Stage.Checking) { work.Round++; work.Stage = Stage.Input; }
+        if (work.Stage == Stage.Checking) { work.Waiting?.Cancel(); work.Round++; work.Stage = Stage.Input; }
         work.Problem = null;
         Form?.Tell();
         _settled.Stop();
         _settled.Start();
     }
 
-    private void Stop(Work work) { if (work.Stage == Stage.Checking) { work.Round++; work.Stage = Stage.Input; Form?.Tell(); Into(); } }
+    private void Stop(Work work) { if (work.Stage == Stage.Checking) { work.Waiting?.Cancel(); work.Round++; work.Stage = Stage.Input; Form?.Tell(); Into(); } }
 
     /// <summary>What an operation takes may depend on what it requires, as a job's own input does on the job. The host side is asked again when that is another.</summary>
     private async Task ShapeAsync(Work work)
@@ -383,8 +394,10 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         if (work.Draft.Stops.Count > 0) { var page = work.Page as FormPage; page?.Tell(); page?.Fields.Tell(); page?.Fields.GoWrong(); return; }
         work.Draft.Found([]);
         var (round, call) = (++work.Round, new OperationCall(work.Operation.Name, work.Draft.Json));
-        work.Stage = Stage.Checking;
+        (work.Stage, work.Progress) = (Stage.Checking, null);
+        var waiting = work.Waiting = new();
         (work.Page as FormPage)?.Tell();
+        if (work.Operation.GivesFile) { await SaveAsAsync(work, workspace, call, waiting); return; }
         try
         {
             if (work.Operation.Effect == Effect.Read)
@@ -396,8 +409,15 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             }
             else
             {
-                var review = await Task.Run(() => workspace.CheckAsync(call, CancellationToken.None));
+                var review = await Task.Run(() => IsUpload(work) ? workspace.CheckUploadAsync(FileOf(call), waiting.Token, new Reading(this, work, round)) : workspace.CheckAsync(call, CancellationToken.None));
                 if (workspace != _workspace || round != work.Round) { return; }
+                if (work.Use is { } use && review.Upload is { } file && !HostFiles.Fits(use.AssetKind, (review.Known?.MediaType ?? file.MediaType)))
+                {
+                    work.Stage = Stage.Input;
+                    var kind = use.AssetKind is "image" ? "an image" : use.AssetKind is "audio" ? "a sound" : "a video";
+                    Found(work, new DevToolsException(Failure.Refused, $"This field takes {kind}, and the file is {file.MediaType}. Nothing was sent."));
+                    return;
+                }
                 (work.Review, work.Moved) = (review, false);
                 Turn(work, Stage.Review);
             }
@@ -422,6 +442,106 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         finally { _frame.Update(); }
     }
 
+    // Files.
+
+    private static bool IsUpload(Work work) => work.Operation.Name == HostFiles.Upload;
+    private static string FileOf(OperationCall call) => JsonEdit.TryRead(call.Json, out var json, out _) && JsonEdit.Step(json, HostFiles.Input) is { ValueKind: System.Text.Json.JsonValueKind.String } path ? path.GetString()! : "";
+
+    /// <summary>Shows how far a file has been read, beside the form's button.</summary>
+    private sealed class Reading(OperationsPlace place, Work work, int round) : IProgress<string>
+    {
+        public void Report(string value) => Dispatcher.UIThread.Post(() => { if (work.Round == round && work.Stage == Stage.Checking) { work.Progress = value; if (place._work == work) { place.Form?.Tell(); } } });
+    }
+
+    /// <summary>Checks a file for an upload, as if its path had been typed in the form.</summary>
+    /// <param name="use">What waits for the file. Null makes a new entry of it.</param>
+    public async Task UploadAsync(string path, FileUse? use = null)
+    {
+        await ReadAsync();
+        if (_workspace is null || _all.Count == 0) { return; }
+        if (_all.FirstOrDefault(o => o.Name == HostFiles.Upload) is not { } operation) { _frame.Say("This host takes no files"); return; }
+        var work = Of(operation);
+        _list.Mark(operation.Name);
+        if (work.Stage == Stage.Sending) { Show(work); Into(); _frame.Say("Another file is still being sent. Wait for it, or stop it."); return; }
+        work.Waiting?.Cancel();
+        work.Round++;
+        (work.Stage, work.Page, work.Review, work.Problem, work.Use) = (Stage.Input, null, null, null, use);
+        work.Draft.Fill($"{{{JsonEdit.Text(HostFiles.Input).GetRawText()}:{JsonEdit.Text(path).GetRawText()}}}");
+        Show(work);
+        Into();
+        await CheckAsync(work);
+    }
+
+    /// <summary>What to do with a file that needn't be sent.</summary>
+    private (string, Action)? Known(Work work)
+    {
+        if (work.Review?.Known is not { } file) { return null; }
+        if (work.Use is { } use) { return ("Use this file", () => Give(work, use, file)); }
+        return Uses(file) is [var first, ..] ? first : null;
+    }
+
+    private void Give(Work work, FileUse use, HostFile file)
+    {
+        var shown = _work == work && _view.IsEffectivelyVisible;
+        Edit(work, false);
+        work.Use = null;
+        // It is shown when the person comes here again, as an empty form.
+        work.Draft.Take("{}");
+        Show(work);
+        use.Take(file);
+        if (shown) { _frame.Return(); }
+        _frame.Say($"{file.Name} is chosen. Save it in the entry.");
+    }
+
+    /// <summary>A button for each type of asset that can have the file.</summary>
+    private List<(string Label, Action Run)> Uses(HostFile file) =>
+        _workspace is { } workspace && _all.Any(o => o is { Name: "entries.create", Blocked: null })
+            ? [.. HostFiles.TypesFor(workspace.Types, file.MediaType).Take(4).Select(t => ($"New {t.Label}", (Action)(() => NewEntry(t, file))))] : [];
+
+    /// <summary>Opens the form of a new entry with the file in it.</summary>
+    private void NewEntry(TypeInfo type, HostFile file)
+    {
+        var place = _frame.Changeset is { } changeset ? ",\"changeset\":\"" + changeset + "\"" : "";
+        var fields = "{" + JsonEdit.Text(HostFiles.Field(type)!.Key).GetRawText() + ":" + file.Json + "}";
+        Open(new OperationCall("entries.create", $$"""{"type":{{JsonEdit.Text(type.Key).GetRawText()}},"fields":{{fields}}{{place}}}"""), form: true);
+    }
+
+    /// <summary>Asks what the file is, then the person where to save it, and saves it there.</summary>
+    private async Task SaveAsAsync(Work work, IWorkspace workspace, OperationCall call, CancellationTokenSource waiting)
+    {
+        var round = work.Round;
+        bool Left() => workspace != _workspace || round != work.Round;
+        try
+        {
+            var about = await Task.Run(() => workspace.FileAsync(call, waiting.Token));
+            if (Left()) { return; }
+            var path = await _frame.PickSaveAsync(about.Name);
+            if (Left()) { return; }
+            if (path is null) { work.Stage = Stage.Input; (work.Page as FormPage)?.Tell(); return; }
+            // The system's own question came before the path did, so a file that is there now is one that the person agreed to replace.
+            var replace = File.Exists(path);
+            var steps = work.Steps = new Steps(waiting, atOnce: true);
+            Turn(work, Stage.Sending);
+            var saved = await Task.Run(() => workspace.SaveFileAsync(call, path, replace, waiting.Token, steps));
+            if (workspace != _workspace) { return; }
+            Turn(work, Stage.Outcome, OutcomeView.Saved(this, work.Operation, saved, () => Edit(work)));
+            if (_work != work || !_view.IsEffectivelyVisible) { _frame.Say($"{saved.Name} is saved"); }
+        }
+        catch (OperationCanceledException) when (waiting.IsCancellationRequested)
+        {
+            if (Left()) { return; }
+            Edit(work);
+            _frame.Say("It was stopped, and nothing was saved.");
+        }
+        catch (Exception e)
+        {
+            if (Left() || Lost(e)) { return; }
+            Turn(work, Stage.Input);
+            Found(work, e as DevToolsException ?? new(Failure.Unexpected, e.Message));
+        }
+        finally { _frame.Update(); }
+    }
+
     /// <summary>What the host said is told at the fields it is about, and the rest beside the button.</summary>
     private void Found(Work work, DevToolsException problem)
     {
@@ -437,7 +557,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     private static string? Next(Operation operation, RecordDetail answer) =>
         operation.Inputs.Any(i => i.Key == "cursor") && JsonEdit.TryRead(answer.Json, out var json, out _) && JsonEdit.Step(json, "next") is { ValueKind: System.Text.Json.JsonValueKind.String } next ? next.GetString() : null;
 
-    private Control Sending(Work work) => work.Steps is { } steps ? Pulling(work, steps) :
+    private Control Sending(Work work) => work.Steps is { } file && (work.Review?.Upload is not null || work.Operation.GivesFile) ? Moving(work, file) : work.Steps is { } steps ? Pulling(work, steps) :
         new Notice($"Sending {work.Operation.Name} to {work.Review!.Environment.Name}", "The call is on its way and can't be taken back.", Ui.Button("Stop waiting", () => work.Waiting?.Cancel()));
 
     /// <summary>Sends what the person agreed to. The same review is sent again after an answer that never came.</summary>
@@ -446,17 +566,27 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         if (_workspace is not { } workspace || work.Review is not { } review || work.Stage is not (Stage.Review or Stage.Outcome)) { return; }
         var waiting = work.Waiting = new();
         work.Typed = typed;
-        var steps = work.Steps = SyncPull.Is(review.Operation) ? new Steps(waiting) : null;
+        var upload = review.Upload is not null;
+        var steps = work.Steps = upload || SyncPull.Is(review.Operation) ? new Steps(waiting, upload) : null;
         Turn(work, Stage.Sending);
         Outcome outcome;
         try { outcome = await Task.Run(() => workspace.RunAsync(review, typed, waiting.Token, steps)); }
+        catch (OperationCanceledException) when (upload)
+        {
+            // Only thrown when the end of the file wasn't sent.
+            if (workspace != _workspace) { return; }
+            Turn(work, Stage.Review);
+            _frame.Say("The upload was stopped, and the host has kept nothing. The review still holds.");
+            return;
+        }
         // A failure is an outcome by the contract. One that comes otherwise says nothing of whether the call arrived.
         catch (Exception e) { outcome = new Outcome.Unknown(e is OperationCanceledException ? "The waiting stopped before the host answered." : e.Message); }
         if (workspace != _workspace) { return; }
-        work.Moved |= steps is { Moved: true };
+        work.Moved |= !upload && steps is { Moved: true };
         if (work.Moved && outcome is not Core.Outcome.Done { Answer.State: null }) { GoOn(work); }
         var doubt = work.Doubt;
-        work.Doubt = outcome is Core.Outcome.Unknown || (doubt && outcome is not Core.Outcome.Done);
+        // The host has a file once, so a second sending does no harm.
+        work.Doubt = !upload && outcome is Core.Outcome.Unknown || (doubt && outcome is not Core.Outcome.Done);
         if (work.Moved || outcome is Core.Outcome.Done or Core.Outcome.Unknown) { _frame.Written(); }
         if (outcome is not Core.Outcome.Unknown) { work.Review = null; }
         if (outcome is Core.Outcome.Refused { Problem: { Failure: Failure.NotSignedIn } lost }) { work.Stage = Stage.Input; Lost(lost); return; }
@@ -465,12 +595,23 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         void CheckAgain() { Edit(work, false); _ = CheckAsync(work); }
         Turn(work, Stage.Outcome, outcome switch
         {
-            Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, Follower(workspace, review.Operation), secret => Copy(secret, "the secret"), _frame.Browse),
-            Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, work.Moved, Back, _frame.SignInWithAdmin),
+            Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, Follower(workspace, review.Operation), secret => Copy(secret, "the secret"), _frame.Browse, uses: d.File is { } made && work.Use is null ? Uses(made) : null),
+            Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, work.Moved, Back, _frame.SignInWithAdmin, again: upload ? CheckAgain : null),
             Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, work.Moved, Back, CheckAgain),
             Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, () => _ = RunAsync(work, work.Typed)),
             _ => throw new InvalidOperationException(),
         });
+        if (outcome is Core.Outcome.Done { File: { } taken })
+        {
+            if (work.Use is { } use) { Give(work, use, taken); return; }
+            // The next step is an entry that has it. The outcome with the file stays with the upload.
+            if (_work == work && _view.IsEffectivelyVisible && !_frame.Overlays.Open && Uses(taken) is [var only])
+            {
+                only.Run();
+                _frame.Say($"{review.Upload!.Name} is uploaded. Fill in the entry for it.");
+                return;
+            }
+        }
         if (_work != work || !_view.IsEffectivelyVisible) { _frame.Say($"{review.Operation.Name}: {(work.Page as OutcomeView)?.Heading}"); }
         _frame.Update();
     }
@@ -531,6 +672,19 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         return new($"Sending {work.Operation.Name} to {work.Review!.Environment.Name}", "It takes one step after the other. What a step has written stays.", Ui.Down(12, said, Ui.Across(8, stop, leave)));
     }
 
+    /// <summary>How far a file has come, on its way to the host or from it.</summary>
+    private static Notice Moving(Work work, Steps steps)
+    {
+        var said = Ui.Text("", 14, Ui.Ink2, wrap: true);
+        var stop = Ui.Button("Stop", steps.Stop);
+        void Tell() { said.Text = steps.Stopping ? "Stopping" : steps.Latest ?? "It has just begun."; stop.IsEnabled = !steps.Stopping; }
+        steps.Changed += Tell;
+        Tell();
+        var upload = work.Review?.Upload;
+        return new(upload is null ? "Saving the file" : $"Sending {upload.Name} to {work.Review!.Environment.Name}",
+            upload is null ? "It gets its name when all of it is here. Nothing is left of it when you stop." : "The host keeps nothing of a file that isn't sent to its end.", Ui.Down(12, said, Ui.Across(8, stop)));
+    }
+
     /// <summary>
     /// The next pull goes on where this one stopped. With <c>reset</c> still in the input it would start over, and one that needs a new review to publish would never end.
     /// </summary>
@@ -575,6 +729,8 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     public bool Lost(Exception e) { if (e is not DevToolsException { Failure: Failure.NotSignedIn } known) { return false; } _frame.SignedOut(known); return true; }
 
     public Task<FoundEntry?> PickEntryAsync() => _workspace is { } workspace ? FindEntry.PickAsync(_frame, workspace, null, CancellationToken.None) : Task.FromResult<FoundEntry?>(null);
+
+    Task<string?> IFormHelp.PickFileAsync() => _frame.PickFileAsync();
 
     private Task<RecordList>? _changesets;
     private IWorkspace? _changesetsOf;

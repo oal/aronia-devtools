@@ -52,6 +52,12 @@ internal sealed class HostAnswer
     internal string? Bearer { get; init; }
     internal HttpResponseHeaders? Headers { get; init; }
 
+    /// <summary>For an upload: the sending of its file, which has ended.</summary>
+    internal UploadBody? File { get; init; }
+
+    /// <summary>Whether it was an upload whose end was never sent, so that the host has kept nothing of it, whatever else is known.</summary>
+    public bool Unfinished { get; init; }
+
     public string? Header(string name) =>
         Headers is not null && Headers.TryGetValues(name, out var values) ? values.FirstOrDefault()?.Trim() : null;
 
@@ -71,6 +77,7 @@ internal sealed class WriteCall
     {
         (Method, Url, Body) = (request.Method, dryRun ? request.DryRunUrl : request.Url, request.Body);
         (DryRun, _key, _confirmToken) = (dryRun, key, confirmToken);
+        File = request.File is not { } file ? null : dryRun ? throw new InvalidOperationException("An upload has no dry run.") : file();
     }
 
     public static WriteCall Try(CallRequest request) => new(request, true, null, null);
@@ -82,12 +89,20 @@ internal sealed class WriteCall
     public string? Body { get; }
     public bool DryRun { get; }
 
+    /// <summary>The file it sends instead of a <see cref="Body"/>.</summary>
+    public UploadBody? File { get; }
+
     public void AddHeaders(HttpRequestHeaders headers)
     {
         if (DryRun)
         {
             headers.Add("Aronia-Dry-Run", "true");
             return;
+        }
+        if (File is not null)
+        {
+            // A host that refuses the call says so before the file is sent.
+            headers.ExpectContinue = true;
         }
         headers.Add("Idempotency-Key", _key);
         if (_confirmToken is not null)
@@ -183,6 +198,8 @@ public sealed class HostSession : IDisposable
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         ConnectTimeout = TimeSpan.FromSeconds(10),
         AllowAutoRedirect = false,
+        // An upload waits this long for leave to send the file, and then sends it anyway.
+        Expect100ContinueTimeout = TimeSpan.FromSeconds(5),
     };
 
     public Uri BaseUrl => _baseUrl;
@@ -239,9 +256,18 @@ public sealed class HostSession : IDisposable
         return await ReadAsync(HttpMethod.Post, url, body, RequestPriority.Person, ct).ConfigureAwait(false);
     }
 
+    /// <summary>GETs an answer that is a file, and gives it to <paramref name="take"/> as it comes. It is asked for again after a broken connection.</summary>
+    /// <param name="take">Gets the answer, and what to call each time something of it has come. What it throws as a <see cref="DevToolsException"/> ends it.</param>
+    internal async Task GetFileAsync(Uri url, Func<HttpResponseMessage, Action, CancellationToken, Task> take, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        RequireOnHost(url);
+        await ReadAnswerAsync(HttpMethod.Get, url, null, RequestPriority.Person, ct, take).ConfigureAwait(false);
+    }
+
     /// <summary>
-    /// Sends a write once. Throws only when nothing was sent, a cancellation while it waits for its turn included. Everything after that is told by
-    /// the answer. Whether to send again is for <see cref="Writer"/> to decide.
+    /// Sends a write once. Throws only when nothing was sent, a cancellation while it waits for its turn included, or when an upload was cancelled before the
+    /// end of its file was sent. Everything after that is told by the answer. Whether to send again is for <see cref="Writer"/> to decide.
     /// </summary>
     internal async Task<HostAnswer> SendAsync(WriteCall call, CancellationToken ct)
     {
@@ -263,7 +289,11 @@ public sealed class HostSession : IDisposable
         "Check the environment's URL.");
 
     /// <summary>Sends a request that only reads, again when that may help, and gives the JSON of its answer.</summary>
-    private async Task<JsonDocument> ReadAsync(HttpMethod method, Uri url, string? body, RequestPriority priority, CancellationToken ct)
+    private async Task<JsonDocument> ReadAsync(HttpMethod method, Uri url, string? body, RequestPriority priority, CancellationToken ct) =>
+        Json(await ReadAnswerAsync(method, url, body, priority, ct).ConfigureAwait(false)) ?? throw NotJson(url);
+
+    private async Task<HostAnswer> ReadAnswerAsync(HttpMethod method, Uri url, string? body, RequestPriority priority, CancellationToken ct,
+        Func<HttpResponseMessage, Action, CancellationToken, Task>? take = null)
     {
         var background = priority == RequestPriority.Background;
         var connectionRetried = false;
@@ -276,10 +306,14 @@ public sealed class HostSession : IDisposable
             {
                 await WaitForBackgroundAsync(ct).ConfigureAwait(false);
             }
-            var answer = await SendOnceAsync(method, url, body, null, background, ct).ConfigureAwait(false);
+            var answer = await SendOnceAsync(method, url, body, null, background, ct, take).ConfigureAwait(false);
             if (answer.Lost != Lost.None)
             {
                 ct.ThrowIfCancellationRequested();
+                if (answer.Failure is DevToolsException own)
+                {
+                    throw own;
+                }
                 if (!connectionRetried)
                 {
                     connectionRetried = true;
@@ -289,7 +323,7 @@ public sealed class HostSession : IDisposable
             }
             if (answer.Succeeded)
             {
-                return Json(answer) ?? throw NotJson(url);
+                return answer;
             }
             if (answer.Status == 401 && !authRetried)
             {
@@ -310,7 +344,8 @@ public sealed class HostSession : IDisposable
     }
 
     /// <summary>Waits for a turn and sends one request once. A cancellation is thrown only while nothing was sent.</summary>
-    private async Task<HostAnswer> SendOnceAsync(HttpMethod method, Uri url, string? body, WriteCall? write, bool background, CancellationToken ct)
+    private async Task<HostAnswer> SendOnceAsync(HttpMethod method, Uri url, string? body, WriteCall? write, bool background, CancellationToken ct,
+        Func<HttpResponseMessage, Action, CancellationToken, Task>? take = null)
     {
         var lease = await _gate.AcquireAsync(background, ct).ConfigureAwait(false);
         if (ct.IsCancellationRequested)
@@ -319,24 +354,40 @@ public sealed class HostSession : IDisposable
             ct.ThrowIfCancellationRequested();
         }
         // Cancelling a call that a person agreed to stops the waiting and not the call, so that the host can finish what it began.
-        var stop = write is { DryRun: false } ? CancellationToken.None : ct;
-        var exchange = ExchangeAsync(method, url, body, write, lease, stop);
+        // A file that isn't sent to its end is another matter: the host keeps nothing of it, so then the call itself is stopped.
+        var file = write?.File;
+        var stopFile = file is null ? null : new CancellationTokenSource();
+        var stop = stopFile?.Token ?? (write is { DryRun: false } ? CancellationToken.None : ct);
+        var exchange = ExchangeAsync(method, url, body, write, lease, stop, take);
         try
         {
             return await exchange.WaitAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            if (file?.Stop() == true)
+            {
+                await stopFile!.CancelAsync().ConfigureAwait(false);
+                await exchange.ConfigureAwait(false);
+                throw;
+            }
+            if (take is not null)
+            {
+                // What takes the answer must be done with it before it is put away.
+                await exchange.ConfigureAwait(false);
+            }
             return new HostAnswer { Lost = Lost.Cancelled };
         }
     }
 
     /// <summary>Sends and reads the answer, then gives the turn back. It never throws: the request may have reached the host, whatever went wrong.</summary>
-    private async Task<HostAnswer> ExchangeAsync(HttpMethod method, Uri url, string? body, WriteCall? write, IDisposable lease, CancellationToken stop)
+    private async Task<HostAnswer> ExchangeAsync(HttpMethod method, Uri url, string? body, WriteCall? write, IDisposable lease, CancellationToken stop,
+        Func<HttpResponseMessage, Action, CancellationToken, Task>? take)
     {
         using var turn = lease;
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var watch = Stopwatch.StartNew();
+        var file = write?.File;
         try
         {
             var token = Volatile.Read(ref _token);
@@ -344,15 +395,32 @@ public sealed class HostSession : IDisposable
             {
                 Version = HttpVersion.Version20,
                 VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
-                Content = body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"),
+                Content = file is not null ? file : body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"),
             };
             if (!string.IsNullOrEmpty(token))
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
             write?.AddHeaders(request.Headers);
+            if (take is not null)
+            {
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("*/*"));
+            }
             timer.CancelAfter(write is null ? _timeout : _writeTimeout);
+            if (file is not null)
+            {
+                // The limit is for a connection that stands still. A large file over a slow one takes the time it takes.
+                file.Moved = () => Later(timer, _writeTimeout);
+            }
             using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timer.Token).ConfigureAwait(false);
+            if (take is not null && response.IsSuccessStatusCode)
+            {
+                UpdateRateLimit(response);
+                Later(timer, _writeTimeout);
+                await take(response, () => Later(timer, _writeTimeout), timer.Token).ConfigureAwait(false);
+                Record(watch.Elapsed);
+                return new HostAnswer { Status = (int)response.StatusCode };
+            }
             if (write is null)
             {
                 // A read that has begun to answer may take its time over a slow connection.
@@ -367,6 +435,8 @@ public sealed class HostSession : IDisposable
                 Text = write?.Hide(text) ?? text,
                 Headers = response.Headers,
                 Bearer = token,
+                File = file,
+                Unfinished = file?.Stop() == true,
             };
         }
         catch (Exception e)
@@ -376,7 +446,19 @@ public sealed class HostSession : IDisposable
             {
                 Record(watch.Elapsed);
             }
-            return new HostAnswer { Lost = lost, Failure = e };
+            return new HostAnswer { Lost = lost, Failure = e, File = file, Unfinished = file?.Stop() == true };
+        }
+    }
+
+    private static void Later(CancellationTokenSource timer, TimeSpan limit)
+    {
+        try
+        {
+            timer.CancelAfter(limit);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The answer came before the rest of the file was sent.
         }
     }
 

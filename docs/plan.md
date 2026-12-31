@@ -50,7 +50,7 @@ Not in the window: `codegen` (`dev` runs it), `mcp`, `skill` and `graphql regist
 
 - **From the schema:** text, numbers, switches, dates, choices, lists of those, and limits. An entry reference is marked there and gets a picker.
 - **From the property's name:** `type`, `site`, `locale` and `changeset`, which the schema doesn't mark. They only suggest values.
-- **From elsewhere:** a job's input has its schema in `jobs.get`. An operation that takes or gives a file is listed, and can't be run before step 5.
+- **From elsewhere:** a job's input has its schema in `jobs.get`. An operation that takes a file in another way than `uploads.create` is listed, and can't be run.
 - **As JSON:** everything else, such as field values, patches, plans and filters. The whole input can be edited so too.
 
 The host checks the input. The form shows each error at its field.

@@ -337,6 +337,12 @@ public class FieldValuesTests
         Assert.False(FieldValues.TryRead(geo, Detail(geo, "{}"), "[]", out _, out _));
         var blob = Info("blob");
         Assert.False(FieldValues.Changed(blob, Detail(blob, "{}"), "{}"));
+        // What the host adds to a file isn't a change, and another file or name is.
+        var file = """{"sha256":"ab","name":"a.png","focalPoint":null,"mediaType":"image/png","size":3,"url":"/files/ab"}""";
+        Assert.False(FieldValues.Changed(blob, file, """{"sha256":"ab","name":"a.png"}""", true));
+        Assert.True(FieldValues.Changed(blob, file, """{"sha256":"cd","name":"a.png"}""", true));
+        Assert.True(FieldValues.Changed(blob, file, """{"sha256":"ab","name":"b.png"}""", true));
+        Assert.True(FieldValues.Changed(blob, file, """{"sha256":"ab","name":"a.png","focalPoint":{"x":0,"y":1}}""", true));
         var unknown = new FieldInfo("value", "futureKind", false, false) { Editor = InputKind.Json };
         Assert.True(FieldValues.TryRead(unknown, Detail(unknown, "{}"), """{"anything":[1]}""", out _, out _));
         Assert.False(FieldValues.Changed(unknown, Detail(unknown, "{}"), "{}"));

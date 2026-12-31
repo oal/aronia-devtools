@@ -28,7 +28,10 @@ public sealed record Operation(string Name, string Summary, Effect Effect, IRead
     public Layer Layer { get; init; }
     public IReadOnlyList<OperationExample> Examples { get; init; } = [];
 
-    /// <summary>Why it can't be run from here, as a sentence (no permission, a file as its input). It is listed all the same. Null when it can.</summary>
+    /// <summary>Whether it answers with a file and not with JSON, so that it is saved with <see cref="IWorkspace.SaveFileAsync"/>.</summary>
+    public bool GivesFile { get; init; }
+
+    /// <summary>Why it can't be run from here, as a sentence (no permission). It is listed all the same. Null when it can.</summary>
     public string? Blocked { get; init; }
 
     /// <summary>Whether signing in again with admin rights is what it takes. Then <see cref="Blocked"/> says so too.</summary>
@@ -161,6 +164,12 @@ public abstract class Review
     /// <see cref="NothingToDo"/> says so and nothing can be run. Take them out and check again.
     /// </summary>
     public IReadOnlyList<Guid> TakeOut { get; init; } = [];
+
+    /// <summary>Of <see cref="IWorkspace.CheckUploadAsync"/>: the file. <see cref="Call"/> isn't what is sent, so it isn't shown.</summary>
+    public FileToSend? Upload { get; init; }
+
+    /// <summary>The file as the host has it already. <see cref="NothingToDo"/> says so then.</summary>
+    public HostFile? Known { get; init; }
 }
 
 /// <summary>
@@ -189,7 +198,11 @@ public abstract record Outcome
     /// shown once. <see cref="Run"/> is set when the host only accepted it and goes on by itself: <c>runs.get</c> tells how it goes, or <c>jobs.getRun</c>
     /// after <c>jobs.run</c>.
     /// </summary>
-    public sealed record Done(RecordDetail Answer, bool Repeated = false, Guid? Run = null) : Outcome;
+    public sealed record Done(RecordDetail Answer, bool Repeated = false, Guid? Run = null) : Outcome
+    {
+        /// <summary>The file that was uploaded, as the host has it.</summary>
+        public HostFile? File { get; init; }
+    }
 
     /// <summary>The host refused, and nothing was changed, unless <see cref="SeedNotApplied"/>.</summary>
     public sealed record Refused(DevToolsException Problem) : Outcome;

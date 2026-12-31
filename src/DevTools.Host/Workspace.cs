@@ -24,6 +24,7 @@ public sealed class Workspace : IWorkspace
     private readonly Dictionary<string, string> _siteNames;
     private readonly OperationCatalog _catalog;
     private readonly Writer _writer;
+    private readonly FileAnswers _files;
     private readonly string? _actorId;
     private readonly Func<string?>? _cliTarget;
     private int _selectSupport;
@@ -45,7 +46,7 @@ public sealed class Workspace : IWorkspace
         }
         Locales = locales;
         _siteNames = siteNames;
-        Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null, FieldListing.Info(t.Fields, enums)))];
+        Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null, FieldListing.Info(t.Fields, enums)) { AssetKind = t.AssetKind })];
         _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
         Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
         _catalog = new OperationCatalog(session);
@@ -53,6 +54,7 @@ public sealed class Workspace : IWorkspace
         {
             Workspace = this,
         };
+        _files = new FileAnswers(session, _catalog.GetAsync);
     }
 
     /// <summary>A site's display name, or its id when the host gives no name.</summary>
@@ -228,7 +230,7 @@ public sealed class Workspace : IWorkspace
                     }
                 }
             }
-            types.Add(new SchemaTypeInfo(key, label, kind, description, JsonValues.String(item, "titleField"), fields));
+            types.Add(new SchemaTypeInfo(key, label, kind, description, JsonValues.String(item, "titleField"), fields, kind == "asset" ? JsonValues.String(item, "assetKind") : null));
         }
         return (enums, types);
     }
@@ -720,6 +722,13 @@ public sealed class Workspace : IWorkspace
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => _writer.CheckAsync(call, ct);
 
     public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => _writer.RunAsync(review, typedName, ct, progress);
+
+    public Task<Review> CheckUploadAsync(string file, CancellationToken ct, IProgress<string>? progress = null) => _writer.CheckUploadAsync(file, ct, progress);
+
+    public Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => _files.LookAsync(call, ct);
+
+    public Task<FileAnswer> SaveFileAsync(OperationCall call, string path, bool replace, CancellationToken ct, IProgress<string>? progress = null) =>
+        _files.SaveAsync(call, path, replace, ct, progress);
 
     public Task<EditTarget> EditAsync(Guid? changeset, string? typedName, CancellationToken ct) => _writer.EditAsync(changeset, typedName, ct);
 

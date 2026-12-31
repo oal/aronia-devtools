@@ -237,7 +237,7 @@ internal sealed class EntryTable : ITable, IDisposable
         _schema = schema;
         _locale = locale;
         _enums = new Dictionary<string, string[]>(enums, StringComparer.Ordinal);
-        _type = new TypeInfo(schema.Key, schema.Label, schema.Kind, schema.Description, null, FieldListing.Info(schema.Fields, enums));
+        _type = new TypeInfo(schema.Key, schema.Label, schema.Kind, schema.Description, null, FieldListing.Info(schema.Fields, enums)) { AssetKind = schema.AssetKind };
 
         var list = new List<Column>();
         var titleField = schema.TitleField;

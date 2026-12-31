@@ -55,7 +55,7 @@ public static class FieldValues
 
     /// <summary>
     /// Why a field is read-only whatever its value, as one short sentence, or null when it can be edited. Computed and
-    /// retired fields, a field the model marks read-only, a file (which is replaced, not typed), and the drawer's own
+    /// retired fields, a field the model marks read-only, and the drawer's own
     /// system rows (url, place, visibility and end time), which change through their own operations.
     /// </summary>
     public static string? ReadOnlyReason(string kind, bool computed = false, bool retired = false, bool readOnly = false)
@@ -82,10 +82,6 @@ public static class FieldValues
         if (readOnly)
         {
             return "The model marks this field as read-only.";
-        }
-        if (kind == "blob")
-        {
-            return "A file is replaced rather than edited.";
         }
         return null;
     }
@@ -899,7 +895,23 @@ public static class FieldValues
         {
             return !string.Equals(DecimalKey(raw), DecimalKey(json), StringComparison.Ordinal);
         }
+        if (field.Kind == "blob")
+        {
+            return !SameFile(raw, json);
+        }
         return !SameJson(raw, json);
+    }
+
+    /// <summary>Whether two values of a <c>blob</c> field are the same. What the host says of a file (its type, size and address) isn't part of the value.</summary>
+    public static bool SameFile(string left, string right)
+    {
+        if (!TryNode(left, out var a) || !TryNode(right, out var b))
+        {
+            return false;
+        }
+        return a is JsonObject one && b is JsonObject other && TextOf(one["sha256"]) is { } sha
+            ? sha == TextOf(other["sha256"]) && Same(one["name"], other["name"]) && Same(one["focalPoint"], other["focalPoint"])
+            : Same(a, b);
     }
 
     /// <summary>A decimal's digits as written, whether the host sent it as a string or a number.</summary>

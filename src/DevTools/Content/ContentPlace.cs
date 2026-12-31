@@ -75,7 +75,7 @@ public sealed class ContentPlace : IPlace, IEntries
     public ContentPlace(IFrame frame, Editing editing)
     {
         (_frame, _editing) = (frame, editing);
-        Help = new(frame.Overlays, types => _workspace is { } w ? FindEntry.PickOfAsync(_frame, w, types, CancellationToken.None) : Task.FromResult<FoundEntry?>(null));
+        Help = new(frame.Overlays, types => _workspace is { } w ? FindEntry.PickOfAsync(_frame, w, types, CancellationToken.None) : Task.FromResult<FoundEntry?>(null)) { Upload = use => _frame.Upload(use: use) };
         _editing.Changed += edit => _drawer!.Edited(edit);
         _editing.Learned += Learn;
         // The refresh reads it, and the drawer with it.

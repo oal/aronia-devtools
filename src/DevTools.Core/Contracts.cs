@@ -148,6 +148,25 @@ public interface IWorkspace : IDisposable
     Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit, CancellationToken ct) =>
         throw new DevToolsException(Failure.Refused, "One field can't be set in many entries here.");
 
+    /// <summary>
+    /// Reads a file on this machine and asks whether the host has it. Nothing is sent, and there is no dry run, since that would send the file twice.
+    /// <see cref="RunAsync"/> sends it. While it is being sent, cancelling stops the call itself and throws: the host keeps nothing, and the review still holds.
+    /// Throws <see cref="DevToolsException"/> when it isn't an ordinary file that can be read. No text here has the file's path.
+    /// </summary>
+    /// <param name="progress">Gets a sentence now and then while a large file is read. Raised on any thread.</param>
+    Task<Review> CheckUploadAsync(string file, CancellationToken ct, IProgress<string>? progress = null) => throw new DevToolsException(Failure.Refused, "Files can't be uploaded here.");
+
+    /// <summary>What the file is that an operation answers with (<see cref="Operation.GivesFile"/>), without reading it. Its name is safe to suggest for a new file.</summary>
+    Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "Files can't be saved here.");
+
+    /// <summary>
+    /// Writes the file that an operation answers with to a path on this machine. It has its name only when all of it is there, and nothing is left behind
+    /// otherwise. Cancelling throws. Any other failure is a <see cref="DevToolsException"/>.
+    /// </summary>
+    /// <param name="replace">Whether the person has agreed to replace the file that is there. Without that, a file that is there is an error.</param>
+    Task<FileAnswer> SaveFileAsync(OperationCall call, string path, bool replace, CancellationToken ct, IProgress<string>? progress = null) =>
+        throw new DevToolsException(Failure.Refused, "Files can't be saved here.");
+
     /// <summary>How long the latest answers from the host took, and how many there were, for the status line.</summary>
     (int Requests, double LastMilliseconds) Traffic { get; }
 }
@@ -172,7 +191,11 @@ public enum ChangesetPart { Changes, Creates, Unpublishes, Deletes }
 public sealed record ChangesetList(IReadOnlyList<ChangesetChoice> Items, bool More);
 
 /// <summary>A content type. <see cref="Kind"/> is <c>page</c>, <c>entry</c> or <c>asset</c>. <see cref="Count"/> is null while it isn't known.</summary>
-public sealed record TypeInfo(string Key, string Label, string Kind, string? Description, int? Count, IReadOnlyList<FieldInfo> Fields);
+public sealed record TypeInfo(string Key, string Label, string Kind, string? Description, int? Count, IReadOnlyList<FieldInfo> Fields)
+{
+    /// <summary>For an asset: <c>image</c>, <c>video</c>, <c>audio</c>, or <c>file</c>, which takes any. Null when the host doesn't say, and for every other type.</summary>
+    public string? AssetKind { get; init; }
+}
 
 public sealed record FieldInfo(string Key, string Kind, bool Localized, bool Required)
 {

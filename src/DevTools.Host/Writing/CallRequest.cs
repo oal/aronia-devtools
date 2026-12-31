@@ -28,6 +28,12 @@ internal sealed class CallRequest
     public Uri DryRunUrl { get; }
     public string? Body { get; }
 
+    /// <summary>Makes the body of an upload, a new one for each sending. Null for every other call.</summary>
+    public Func<UploadBody>? File { get; private init; }
+
+    /// <summary>The same call with a file as its body.</summary>
+    public CallRequest With(Func<UploadBody> file) => new(Method, Url, null) { File = file };
+
     /// <summary>The call's JSON, which must be an object without a property given twice: the host might go by the other one.</summary>
     public static JsonDocument Input(OperationCall call)
     {

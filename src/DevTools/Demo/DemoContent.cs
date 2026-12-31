@@ -108,7 +108,7 @@ public sealed class DemoType(string key, string label, string kind, string? abou
     public string Title(int row) => Fields[0].Text(row) ?? "(untitled)";
     public Values? Find(string name) => Fields.Find(c => c.Key == name);
     public string Status(int row) => Find("status")!.Text(row)!;
-    public TypeInfo Info => new(key, label, kind, about, count, [.. Fields.Where(f => !f.Listed || f == Fields[0]).Select(FieldInfoOf)]);
+    public TypeInfo Info => new(key, label, kind, about, count, [.. Fields.Where(f => !f.Listed || f == Fields[0]).Select(FieldInfoOf)]) { AssetKind = kind == "asset" ? "image" : null };
 
     private FieldInfo FieldInfoOf(Values field)
     {
@@ -210,6 +210,8 @@ public sealed class DemoContent
         image.Fields.Add(new Choices("mediaType", ColumnKind.Enum, ["image/jpeg", "image/png", "image/webp", "image/avif"], Bytes(18_240, 4)));
         image.Fields.Add(new Numbers("bytes", Ints(18_240, 24_000, 6_400_000)));
         image.Fields.Add(new Numbers("width", Ints(18_240, 800, 6000)));
+        var picture = new FieldInfo("blob", "blob", false, false) { Editor = InputKind.Json };
+        image.Fields.Add(new Exact(picture, ColumnKind.Json, i => $$"""{"sha256":"{{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(BitConverter.GetBytes(i)))}}","name":"{{shots[i % 10].Replace(' ', '-').ToLowerInvariant()}}-{{i + 1}}.jpg","focalPoint":null,"mediaType":"image/jpeg","size":{{24_000 + i * 137}},"width":1600,"height":1067}"""));
         End(image, false);
 
         string[] first = ["Ines", "Tomas", "Priya", "Jonas", "Mei", "Ada", "Omar", "Sigrid", "Lucas", "Nora", "Yusuf", "Elin", "Kofi", "Hana", "Pavel", "Rosa"], last = ["Moe", "Berg", "Nair", "Lie", "Tanaka", "Okafor", "Haddad", "Dahl", "Silva", "Novak", "Kaya", "Strand", "Mensah", "Sato", "Marin"];

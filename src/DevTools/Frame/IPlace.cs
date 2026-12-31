@@ -50,6 +50,22 @@ public interface IFrame
     /// <summary>Opens an operation with its input filled in. One that only reads, and has all it needs, runs at once. Any other waits for the person. Back leads here again.</summary>
     void Run(OperationCall call);
 
+    /// <summary>Checks a file for an upload in the operations, for a field or for a new entry.</summary>
+    /// <param name="path">Null lets the person choose it.</param>
+    void Upload(string? path = null, FileUse? use = null);
+
+    /// <summary>Goes back to where the person came from, when they came here from another place.</summary>
+    void Return();
+
+    /// <summary>The changeset that content is shown through.</summary>
+    Guid? Changeset { get; }
+
+    /// <summary>Lets the person choose a file on this machine. Null when they don't.</summary>
+    Task<string?> PickFileAsync();
+
+    /// <summary>Lets the person choose where to save a file. The system asks before a file that is there is replaced. Null when they don't.</summary>
+    Task<string?> PickSaveAsync(string name);
+
     /// <summary>A call was carried out, or may have been. The other places read again when they are shown next.</summary>
     void Written();
 

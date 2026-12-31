@@ -7,8 +7,8 @@ namespace Aronia.DevTools.Host;
 
 /// <summary>
 /// Every call of an operation: reads, dry runs and the calls a person agreed to. Nothing else may write to a host
-/// (docs/plan.md, "Rules for writing"). All that writes goes through <see cref="SendAsync"/> below. Saving.cs has the drafts, which are saved without a review, and
-/// Fields.cs the review of one field in many entries.
+/// (docs/plan.md, "Rules for writing"). All that writes goes through <see cref="SendAsync"/> below. Saving.cs has the drafts, which are saved without a review,
+/// Fields.cs the review of one field in many entries, and Uploads.cs that of a file, which has no dry run.
 /// </summary>
 internal sealed partial class Writer(EnvironmentRef environment, string environmentKind, HostSession session, Func<string, CancellationToken, Task<HostOperation>> find,
     Func<OperationCall, CancellationToken, Task<Section?>>? contents = null)
@@ -56,6 +56,9 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         /// <summary>What a change of one field in many entries goes by. Null for every other operation.</summary>
         internal Many? Many;
 
+        /// <summary>The file of an upload. Null for every other operation.</summary>
+        internal Uploading? File;
+
         /// <summary>Why the latest look before a sending held it back: the entries aren't as the person saw them.</summary>
         internal string? Moved;
 
@@ -69,6 +72,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
     public async Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct)
     {
         var found = await FindAsync(call, ct).ConfigureAwait(false);
+        if (found.Operation.GivesFile)
+        {
+            throw Refuse($"{call.Operation} answers with a file, so it is saved and not shown. Nothing was sent.");
+        }
         if (found.Operation.Effect != Effect.Read)
         {
             throw Refuse($"{call.Operation} doesn't only read, so it needs a review. Nothing was sent.");
@@ -99,6 +106,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         if (operation.Effect is Effect.Read or Effect.Unknown)
         {
             throw Refuse(operation.Effect == Effect.Read ? $"{call.Operation} only reads, so there is nothing to review." : $"This version doesn't know what {call.Operation} does.");
+        }
+        if (operation.Name == HostFiles.Upload)
+        {
+            throw Refuse("A file is checked in its own way, since a dry run would send all of it. Nothing was sent.");
         }
         using var input = CallRequest.Input(call);
         var changeset = ChangesetOf(operation.Layer, input.RootElement);
@@ -164,7 +175,7 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
     /// <summary>
     /// A review is sent by one call at a time. A second call while it is being sent, or after it has ended, gives the same outcome and sends nothing.
     /// </summary>
-    /// <param name="progress">Gets a sentence after each step of a pull. Every other operation is one call and says nothing.</param>
+    /// <param name="progress">Gets a sentence after each step of a pull, and now and then while a file is sent. Every other operation says nothing.</param>
     public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null)
     {
         if (review is not Checked mine || !ReferenceEquals(mine.Maker, this))
@@ -185,7 +196,8 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             // A run that threw was cancelled before anything was sent, or after the host had refused all that was.
             if (mine.Run is null || (mine.Run.IsCompleted && (!mine.Run.IsCompletedSuccessfully || mine.Run.Result is Outcome.Unknown)))
             {
-                mine.Run = Task.Run(() => mine.Pull is { } pull ? PullAsync(mine, pull, progress, ct) : mine.Many is { } many ? ManyAsync(mine, many, ct) : DeliverAsync(mine, ct), CancellationToken.None);
+                mine.Run = Task.Run(() => mine.Pull is { } pull ? PullAsync(mine, pull, progress, ct) : mine.Many is { } many ? ManyAsync(mine, many, ct)
+                    : mine.File is { } file ? UploadAsync(mine, file, progress, ct) : DeliverAsync(mine, ct), CancellationToken.None);
             }
             run = mine.Run;
         }
@@ -310,6 +322,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         {
             return new Outcome.Refused(session.Unreachable(answer));
         }
+        if (answer is { Unfinished: true, File: { } file } && (answer.Lost != Lost.None || file.Problem is not null))
+        {
+            return NotSent(review, answer, file);
+        }
         if (answer.Lost != Lost.None)
         {
             return Unknown(review, answer.Lost == Lost.Cancelled ? "The waiting was stopped, and not the call." : session.Unreachable(answer).Message);
@@ -317,6 +333,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         if (answer.Succeeded)
         {
             using var json = HostSession.Json(answer);
+            if (json is not null && review.File is { } sent)
+            {
+                return await TakenAsync(review, sent, answer, json.RootElement, ct).ConfigureAwait(false);
+            }
             return json is null
                 ? Unknown(review, HostSession.NotJson(request.Url).Message)
                 : new Outcome.Done(Answers.Read(operation.Name, json.RootElement), answer.Says("Aronia-Repeated") || answer.Says("Aronia-Idempotent-Replay"),
@@ -384,6 +404,12 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             }
             try
             {
+                if (answer.File is { } file && (file.Problem is not null || (answer.Lost != Lost.None && !answer.Unfinished)))
+                {
+                    // The file isn't what was reviewed any more, or the host may have all of it, which is asked before it is sent again.
+                    review!.File!.Broke = answer.Lost == Lost.Broken;
+                    return answer;
+                }
                 if (answer.Lost == Lost.Broken && !resent)
                 {
                     resent = true;
@@ -447,6 +473,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
     /// <summary>Whether a call may have been carried out although this answer isn't its result.</summary>
     private static bool MayHaveRun(Operation operation, HostAnswer answer, Uri url)
     {
+        if (answer.Unfinished)
+        {
+            return false;
+        }
         if (answer.Lost != Lost.None)
         {
             return !NeverSent(answer);
