@@ -112,4 +112,19 @@ public sealed partial class PlanWorkTests
         Tries(name: "apply");
         Assert.IsType<Outcome.Done>(await RunAsAsync(plan, "live"));
     }
+
+    [Theory]
+    [InlineData("Ola (aronia-cli)", true, "was applied as Ola (aronia-cli)")]
+    [InlineData("Kari (aronia-cli)", false, "published all the same")]
+    public async Task What_the_real_call_did_otherwise_is_said(string actor, bool publish, string says)
+    {
+        GoLive();
+        Has("A", "B");
+        if (!publish) { Tries(published: false); }
+        var plan = await _work.CheckAsync(_project, _host, ProjectWork.ApplyPlan, _seed, default, publish);
+        Tries(name: "apply", actor: actor);
+        var done = Assert.IsType<Outcome.Done>(await RunAsAsync(plan, "live"));
+        Assert.Contains(says, done.Answer.State?.Text, StringComparison.Ordinal);
+        Assert.Equal(Tone.Bad, done.Answer.State!.Tone);
+    }
 }

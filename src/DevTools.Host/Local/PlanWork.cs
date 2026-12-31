@@ -86,6 +86,9 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         public IReadOnlyList<PlanCopy.Original> Named = [];
         public IReadOnlySet<string> Agreed = new HashSet<string>();
 
+        /// <summary>Elsewhere: how the CLI's answers name the person in the window.</summary>
+        public string? Who;
+
         /// <summary>The run that goes on, or the latest one.</summary>
         public Task<Outcome>? Run;
         public bool Left;
@@ -560,6 +563,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             Copy = copy,
             Made = made,
             Publish = publish,
+            Who = who,
             Apply = new Sending { ConfirmToken = token, Made = made },
             Work = ProjectWork.ApplyPlan,
             Environment = workspace.Environment,
@@ -1048,7 +1052,17 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         }
         if (said.Ok)
         {
-            return new Outcome.Done(Applied(said.Data), Run: said.Data.ValueKind == JsonValueKind.Object && said.Data.TryGetProperty("run", out var run) ? JsonValues.GuidOf(run, "id") : null);
+            var applied = Applied(said.Data);
+            // The person was asked for just before, and it can't be undone now. So it is said.
+            if (review.Who is { } who && JsonValues.String(said.Meta, "actor") is var actor && actor != who)
+            {
+                applied = applied with { State = new Value($"The plan was applied as {(actor is { Length: > 0 } ? OneLine(actor) : "someone that the CLI didn't name")}, and not as {OneLine(who)}.", Tone: Tone.Bad) };
+            }
+            else if (!review.Publish && JsonValues.Bool(said.Data, "published"))
+            {
+                applied = applied with { State = new Value("The plan was published all the same.", Tone: Tone.Bad) };
+            }
+            return new Outcome.Done(applied, Run: said.Data.ValueKind == JsonValueKind.Object && said.Data.TryGetProperty("run", out var run) ? JsonValues.GuidOf(run, "id") : null);
         }
         var why = Told(said.Problem(review.Project), review.Project, review.Workspace);
         if (!refused)
