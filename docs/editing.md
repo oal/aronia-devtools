@@ -145,7 +145,7 @@ What was learnt on the way:
 - An entry with `FromSharedDraft` has the shared draft's revision. It is never a base revision in the changeset, so the entry is added first.
 - Look at `EditTarget.Changeset` after each write. When it is another one, the window switches to it (`Editing.Took`).
 - After a write to one entry, `ITable.Saved(EntryDetail)` puts its row right. After a bulk edit the table is refreshed, since each entry would be read once more.
-- `ReviewedCall` is a review for a place with controls of its own. `Editing.ForReviewAsync` gives its changeset, and the name on production is typed once for both.
+- `ReviewedCall` is a review for a place with controls of its own. `Editing.ForReviewAsync` gives its changeset, and the name on production is typed once for both. Checking the same again asks for it again, since that may show something else.
 - A run that throws a cancellation means that nothing was carried out.
 - 500 entries can be 1,000 reads for each check and run, and a host allows 1,200 a minute. So it can take a minute, and has a Stop.
 - An entry can leave the list by the edit itself, as with `status:published`. It is then no longer selected.

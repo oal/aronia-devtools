@@ -217,6 +217,8 @@ public sealed class BulkPane : UserPanel
         }
         if (agreed is null || _table is not { } now) { Tell(); if (IsEffectivelyVisible) { Enter(); } return; }
         var edit = new FieldEdit(field.Key, json);
+        // How many entries the review was of, in words.
+        var reviewed = "";
         await _call.CheckAsync(new()
         {
             Operation = "plans.apply", Typed = typed,
@@ -226,7 +228,7 @@ public sealed class BulkPane : UserPanel
             Failed = Failed, Refused = Failed,
             Done = _ =>
             {
-                Say($"{field.Key} is set in {_reviewed}{(agreed.Target.Changeset is { } c ? $", in {Changesets.Name(c.Title)}" : "")}.", Tone.Good, ("Close", _close));
+                Say($"{field.Key} is set in {reviewed}{(agreed.Target.Changeset is { } c ? $", in {Changesets.Name(c.Title)}" : "")}.", Tone.Good, ("Close", _close));
                 _written(agreed.Target.Changeset);
             },
             TakeOut = out_ =>
@@ -235,12 +237,9 @@ public sealed class BulkPane : UserPanel
                 _call.Back();
                 _ = CheckAsync(false, typed);
             },
-            Reviewed = review => _reviewed = review.Preview.Title.Split(" in ", 2)[^1],
+            Reviewed = review => reviewed = review.Preview.Title.Split(" in ", 2)[^1],
         });
     }
-
-    // How many entries the review was of, in words.
-    private string _reviewed = "";
 
     /// <summary>Takes entries out of what is picked. Gives whether any is left.</summary>
     private bool Without(IEnumerable<Guid> entries)
