@@ -77,6 +77,15 @@ When someone else has changed the same field, you see the value from when you op
 an Undo. When no answer comes, "Ask again" finds out whether the text was saved. Text that isn't saved is kept while the app is open, never on disk, and the status line counts it.
 Before you leave the changeset, the host or the app, it asks.
 
+### One field in many entries
+
+Select rows with Shift and the arrows, by dragging, or with Ctrl+A. Ctrl+Space or Ctrl+click adds one row, or takes it out. The line over the grid counts them, and Escape clears them.
+"Set a field", or F2, opens a panel with the field and its new value. Up to 500 entries can be changed at once. Markdown, JSON and files can't be set this way.
+
+"Review the change" reads the entries again and asks the host what would happen. The review lists each entry with both values. All of them are changed in one call, or none. An entry
+that can't be part is named with the reason, and one click takes it out and checks again. When somebody changes the field in one of the entries after the review, nothing is written
+and you review it again.
+
 F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd takes the place of Ctrl.
 
 ## The other places

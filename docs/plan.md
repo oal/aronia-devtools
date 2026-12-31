@@ -37,7 +37,7 @@ Steps 1 to 4 are built: reading content, reading the other places, any operation
 the host's page. Users, roles, tokens, clients and connections have no places of their own.
 
 5. **Editing content** in a changeset that the window always names: fields in the drawer, new entries, files, and one field for up to 500 entries.
-   The design and its parts are in [editing.md](editing.md). Fields in the drawer are *built*.
+   The design and its parts are in [editing.md](editing.md). Fields in the drawer and one field in many entries are *built*.
    CLI: `set`, `create`, `upload`, `locale add`, `cs use`.
 6. **Between environments.** Push local changes, fetch files, apply a plan to a remote host, and browse a site's tree.
    CLI: `sync push`, `sync files`, `apply`, `env status`, `env adopt`, `tree`.

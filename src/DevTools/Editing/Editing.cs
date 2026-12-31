@@ -99,6 +99,42 @@ public sealed class Editing
         return true;
     }
 
+    /// <summary>
+    /// What a reviewed call that writes drafts is made with: the changeset as for a save. On this machine nothing is asked. Elsewhere the person agrees to a changeset
+    /// when they haven't, and has then typed the name for this call too. Null when they don't.
+    /// </summary>
+    /// <param name="again">Asks although they have agreed to one, for a host that wants them to.</param>
+    public async Task<Agreement?> ForReviewAsync(bool again = false)
+    {
+        if (_workspace is null) { return null; }
+        if (Here) { return new(await TargetAsync(), null); }
+        if (!again && _target is { } held) { return new(held, null); }
+        (_target, _learning, _typed) = (null, null, null);
+        return await AgreeAsync(null) ? new(_target!, _typed) : null;
+    }
+
+    /// <summary>The entries of these that have something in the field that isn't saved, or a save without an answer. Another way to write them would meet that.</summary>
+    public IReadOnlyList<EntryEdit> Meeting(IReadOnlySet<Guid> entries, string field) =>
+        [.. _all.Values.Where(e => entries.Contains(e.Id) && (e.Saving || e.Pending is not null || (e.Texts.TryGetValue(field, out var text) && text.IsChanged)))];
+
+    /// <summary>A reviewed call wrote drafts in this changeset. The window shows content through it from now on.</summary>
+    /// <returns>Whether that is another one than before.</returns>
+    public bool Took(ChangesetChoice? changeset)
+    {
+        var moves = changeset is not null && changeset.Id != _changesets.Current?.Id;
+        if (moves)
+        {
+            _moving = true;
+            _changesets.Use(changeset!);
+            _moving = false;
+            // On this machine the next save finds it as the one that is shown.
+            if (_target?.Changeset?.Id != changeset!.Id) { (_target, _learning, _typed) = (null, null, null); }
+        }
+        else { _changesets.Check(TimeSpan.Zero); }
+        Wrote?.Invoke();
+        return moves;
+    }
+
     /// <summary>What is written in a field of this reading, which is made when there is nothing yet.</summary>
     public FieldText Open(EntryDetail shown, string? asked, FieldInfo field)
     {

@@ -92,8 +92,10 @@ public sealed class GridSurface : Control
     private List<Lane> _lanes = [];
     private List<ColumnSetup> _hidden = [];
     private int[] _rows = [];
-    // Rows picked as a range, once newer data has come between them. Until then the range is from _anchor to Selected.
+    // The rows that are picked, when they aren't just the range from _anchor to Selected: newer data came between them, or the person picks one by one. Then that
+    // range counts too while it is extended.
     private HashSet<int>? _picked;
+    private bool _gathering, _extending;
     private double _x, _y, _dragFrom, _dragWidth, _dropX;
     private int _hoverRow = -1, _resizing = -1, _moving = -1, _anchor;
     private bool _dragged, _selecting;
@@ -132,6 +134,8 @@ public sealed class GridSurface : Control
 
     public event Action? Scrolled;
     public event Action? SelectionChanged;
+    /// <summary>Other rows may be picked. The rows that are read since may have changed it too.</summary>
+    public event Action? PickedChanged;
     /// <summary>A double click, or Ctrl and a click, on a reference.</summary>
     public event Action<Column, int>? Followed;
     public event Action<Column>? SortClicked;
@@ -161,9 +165,11 @@ public sealed class GridSurface : Control
     {
         (Table, _lanes, _hidden, _rows, _picked, Selected, _x, _y, Touched) = (null, [], [], [], null, -1, 0, 0, false);
         (_moving, _resizing, _selecting, _hoverRow, _hoverFacet) = (-1, -1, false, -1, (-1, -1));
+        (_gathering, _extending) = (false, false);
         _cells.Clear();
         InvalidateVisual();
         Scrolled?.Invoke();
+        PickedChanged?.Invoke();
     }
 
     /// <param name="keep">Newer data for the same query: the selected entry stays selected, and stays where it is on the screen.</param>
@@ -185,11 +191,12 @@ public sealed class GridSurface : Control
         if (keep && Touched) { Hold(answer.Query.Rows); }
         else
         {
-            (_rows, _picked, _y, Touched) = (answer.Query.Rows, null, 0, false);
+            (_rows, _picked, _y, Touched, _gathering, _extending) = (answer.Query.Rows, null, 0, false, false, false);
             Selected = _anchor = _rows.Length == 0 || _records ? -1 : 0;
         }
         ScrollTo(_x, _y);
         if (before != SelectedEntry || !keep) { SelectionChanged?.Invoke(); }
+        PickedChanged?.Invoke();
         Announce();
     }
 
@@ -201,7 +208,8 @@ public sealed class GridSurface : Control
         var seen = Selected >= 0 && Selected * RowSize + RowSize > _y && Selected * RowSize < _y + page;
         var hold = seen ? Selected : Math.Clamp((int)(_y / RowSize), 0, Math.Max(0, _rows.Length - 1));
         var (held, offset) = (hold < _rows.Length ? _rows[hold] : -1, hold * RowSize - _y);
-        if (_picked is null && _anchor != Selected && selected >= 0)
+        if (_gathering) { Fold(); }
+        else if (_picked is null && _anchor != Selected && selected >= 0)
         {
             var (low, high) = (Math.Min(_anchor, Selected), Math.Max(_anchor, Selected));
             _picked = [.. _rows.AsSpan(low, high - low + 1)];
@@ -212,7 +220,10 @@ public sealed class GridSurface : Control
         int Chosen() => _records && Array.IndexOf(rows, selected) < 0 ? -1 : Find(selected, Selected);
         Selected = selected < 0 ? rows.Length > 0 && !_records ? 0 : -1 : Chosen();
         _anchor = anchor < 0 ? Selected : Find(anchor, Selected);
-        if (_picked is not null && (Math.Abs(_anchor - Selected) + 1 == _picked.Count || _picked.Count < 2)) { _picked = null; }
+        // A row that left the list isn't seen any more, so nothing may be done with it either.
+        _picked?.IntersectWith(rows);
+        if (_gathering) { if (_picked!.Count == 0) { Drop(); } }
+        else if (_picked is not null && (Math.Abs(_anchor - Selected) + 1 == _picked.Count || _picked.Count < 2)) { _picked = null; }
         if (held >= 0 && _y > 0 | seen) { _y = Math.Max(0, Find(held, hold) * RowSize - offset); }
     }
 
@@ -361,11 +372,16 @@ public sealed class GridSurface : Control
         Scrolled?.Invoke();
     }
 
-    public void Select(int view, int? lane = null, bool extend = false)
+    /// <param name="keep">Goes there and leaves the rows picked that were picked one by one.</param>
+    public void Select(int view, int? lane = null, bool extend = false, bool keep = false)
     {
         var before = Selected;
         Touched = true;
-        _picked = null;
+        if (_gathering && (extend || keep))
+        {
+            if (!extend) { Fold(); } else if (!_extending) { (_anchor, _extending) = (Selected, true); }
+        }
+        else { (_picked, _gathering, _extending) = (null, false, false); }
         Selected = _rows.Length == 0 ? -1 : Math.Clamp(view, 0, _rows.Length - 1);
         if (!extend || _anchor < 0) { _anchor = Selected; }
         if (lane is { } l) { SelectedLane = Math.Clamp(l, 0, Math.Max(0, _lanes.Count - 1)); }
@@ -383,9 +399,58 @@ public sealed class GridSurface : Control
             ScrollTo(x, y);
         }
         if (before != Selected) { SelectionChanged?.Invoke(); }
+        PickedChanged?.Invoke();
         Announce();
         InvalidateVisual();
     }
+
+    // Rows picked one by one.
+
+    /// <summary>What was extended becomes part of what is picked.</summary>
+    private void Fold()
+    {
+        if (_extending) { for (var v = Low; v <= High; v++) { _picked!.Add(_rows[v]); } }
+        _extending = false;
+    }
+
+    private void Drop() => (_picked, _gathering, _extending, _anchor) = (null, false, false, Selected);
+
+    /// <summary>Picks a row beside the others, or takes it out. The others stay picked while the arrow keys move on.</summary>
+    /// <param name="begins">Whether the row that is alone selected counts as picked, as for a click on another one.</param>
+    public void Toggle(int view, bool begins = false)
+    {
+        if (_records || view < 0 || view >= _rows.Length) { return; }
+        var row = _rows[view];
+        if (_gathering) { Fold(); if (!_picked!.Remove(row)) { _picked.Add(row); } }
+        else
+        {
+            var before = PickedCount > 1 || (begins && view != Selected) ? Picked() : [];
+            _picked = [.. before];
+            _gathering = true;
+            if (!_picked.Remove(row)) { _picked.Add(row); }
+        }
+        var none = _picked.Count == 0;
+        Select(view, null, keep: true);
+        if (none) { Unpick(); }
+    }
+
+    /// <summary>Leaves only the row that is selected.</summary>
+    public void Unpick() { Drop(); PickedChanged?.Invoke(); Announce(); InvalidateVisual(); }
+
+    /// <summary>Picks these rows of the table, those of them that are in the list. Nothing changes when none is.</summary>
+    public void Pick(IEnumerable<int> rows)
+    {
+        HashSet<int> wanted = [.. rows];
+        wanted.IntersectWith(_rows);
+        if (wanted.Count == 0) { return; }
+        (_picked, _gathering, _extending, Touched) = (wanted, true, false, true);
+        PickedChanged?.Invoke();
+        Announce();
+        InvalidateVisual();
+    }
+
+    /// <summary>The picked rows of the table, in the order of the list.</summary>
+    public int[] Picked() => Selected < 0 && _picked is null ? [] : [.. Enumerable.Range(0, _rows.Length).Where(IsPicked).Select(v => _rows[v])];
 
     /// <summary>The entries on the screen that have cells which aren't read yet.</summary>
     public int[] Unread()
@@ -400,8 +465,24 @@ public sealed class GridSurface : Control
     /// <summary>Leaves every row unselected, as a list of records starts.</summary>
     public void Unselect() { (Selected, _anchor, _picked) = (-1, -1, null); Announce(); InvalidateVisual(); }
 
-    private bool IsPicked(int view) => _picked?.Contains(_rows[view]) ?? (Selected >= 0 && view >= Math.Min(_anchor, Selected) && view <= Math.Max(_anchor, Selected));
-    public int PickedCount => Selected < 0 ? 0 : _picked?.Count ?? Math.Abs(_anchor - Selected) + 1;
+    private int Low => Math.Min(_anchor, Selected);
+    private int High => Math.Max(_anchor, Selected);
+    private bool IsPicked(int view) => _picked?.Contains(_rows[view]) == true || ((_picked is null || _extending) && Selected >= 0 && view >= Low && view <= High);
+
+    public int PickedCount
+    {
+        get
+        {
+            if (Selected < 0) { return 0; }
+            if (_picked is null) { return High - Low + 1; }
+            var count = _picked.Count;
+            if (_extending) { for (var v = Low; v <= High; v++) { if (!_picked.Contains(_rows[v])) { count++; } } }
+            return count;
+        }
+    }
+
+    /// <summary>Whether the person has chosen rows, and isn't just on one.</summary>
+    public bool Picks => _gathering || PickedCount > 1;
 
     protected override Size ArrangeOverride(Size size)
     {
@@ -697,6 +778,8 @@ public sealed class GridSurface : Control
         }
         var row = (int)((p.Y - Head + _y) / RowSize);
         if (row >= _rows.Length) { return; }
+        // Ctrl and a click follow a reference. On any other value they pick the row beside the others.
+        if (!_records && e.KeyModifiers.HasFlag(Ui.Command) && e.ClickCount == 1 && _lanes[lane].Column is { Kind: not (ColumnKind.Ref or ColumnKind.Refs) }) { SelectedLane = lane; Toggle(row, begins: true); return; }
         Select(row, lane, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
         if (e.ClickCount == 2 || e.KeyModifiers.HasFlag(Ui.Command)) { Followed?.Invoke(_lanes[SelectedLane].Column, SelectedEntry); return; }
         _selecting = true;
@@ -724,15 +807,16 @@ public sealed class GridSurface : Control
         e.Handled = true;
         switch (e.Key)
         {
-            case Key.Down: Select(Selected + 1, null, shift); break;
-            case Key.Up: Select(Selected - 1, null, shift); break;
-            case Key.PageDown: Select(Selected + page, null, shift); break;
-            case Key.PageUp: Select(Selected - page, null, shift); break;
-            case Key.Home: if (command) { Select(0, null, shift); } else { Select(Selected, 0); } break;
-            case Key.End: if (command) { Select(_rows.Length - 1, null, shift); } else { Select(Selected, _lanes.Count - 1); } break;
-            case Key.Left: Select(Selected, SelectedLane - 1, shift); break;
-            case Key.Right: Select(Selected, SelectedLane + 1, shift); break;
+            case Key.Down: Select(Selected + 1, null, shift, true); break;
+            case Key.Up: Select(Selected - 1, null, shift, true); break;
+            case Key.PageDown: Select(Selected + page, null, shift, true); break;
+            case Key.PageUp: Select(Selected - page, null, shift, true); break;
+            case Key.Home: if (command) { Select(0, null, shift, true); } else { Select(Selected, 0, false, true); } break;
+            case Key.End: if (command) { Select(_rows.Length - 1, null, shift, true); } else { Select(Selected, _lanes.Count - 1, false, true); } break;
+            case Key.Left: Select(Selected, SelectedLane - 1, shift, true); break;
+            case Key.Right: Select(Selected, SelectedLane + 1, shift, true); break;
             case Key.A when command: Select(0); Select(_rows.Length - 1, null, true); break;
+            case Key.Space when command: Toggle(Selected); break;
             case Key.Enter or Key.Space when plain: if (Selected >= 0 || _records) { Opened?.Invoke(e.Key); } break;
             case Key.C when command: Copy(); break;
             default: e.Handled = false; break;
@@ -745,7 +829,7 @@ public sealed class GridSurface : Control
     public void Copy()
     {
         if (Selected < 0) { return; }
-        if (PickedCount == 1)
+        if (PickedCount == 1 && IsPicked(Selected))
         {
             var (column, row) = (_lanes[SelectedLane].Column, _rows[Selected]);
             if (column.State(row) == Cell.Pending) { return; }
@@ -761,7 +845,7 @@ public sealed class GridSurface : Control
             lines.Append('\n').AppendJoin('\t', _lanes.Select(l => Read(l.Column, row)?.ReplaceLineEndings(" ").Replace('\t', ' ')));
             if (_lanes.Exists(l => l.Column.State(row) == Cell.Pending)) { unread++; }
         }
-        Copied?.Invoke(lines.ToString(), $"{PickedCount:N0} rows{(unread > 0 ? $", {unread:N0} of them not read to the end" : "")}");
+        Copied?.Invoke(lines.ToString(), $"{PickedCount:N0} {(PickedCount == 1 ? "row" : "rows")}{(unread > 0 ? $", {unread:N0} of them not read to the end" : "")}");
     }
 
     // For screen readers: the grid has one value, the selected cell.
@@ -774,7 +858,7 @@ public sealed class GridSurface : Control
     {
         if (SelectedEntry is not (>= 0 and var row) || SelectedColumn is not { } column) { return _records ? "Nothing selected" : "No entry selected"; }
         var value = column.State(row) switch { Cell.Pending => Table!.Loading.Complete ? "couldn't be read" : "not read yet", Cell.Null => "null", _ => column.Text(row) };
-        return $"{Table!.Title(row)}{(Mark?.Invoke(row).Text is { } mark ? ", " + mark : "")}, row {Selected + 1} of {_rows.Length}, {column.Key}: {value}";
+        return $"{Table!.Title(row)}{(Mark?.Invoke(row).Text is { } mark ? ", " + mark : "")}, row {Selected + 1} of {_rows.Length}, {column.Key}: {value}{(Picks ? $", {(IsPicked(Selected) ? "picked, " : "")}{PickedCount:N0} rows picked" : "")}";
     }
 
     private sealed class Peer(GridSurface owner) : ControlAutomationPeer(owner), IValueProvider

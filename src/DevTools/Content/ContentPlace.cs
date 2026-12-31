@@ -22,8 +22,14 @@ public sealed class ContentPlace : IPlace, IEntries
     private readonly TextBlock _count = Ui.Text("", 13, Ui.Ink, FontWeight.SemiBold), _more = Ui.Text("", 13, Ui.Ink2), _columnsLabel = Ui.Text("Columns", 12.5, Ui.Ink2), _localeLabel = Ui.Text("", 12.5, Ui.Ink2);
     private readonly Border _progress = new() { Height = 2, Background = Ui.Accent, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
     private readonly Border _over = new() { IsVisible = false };
-    private readonly Tap _columnsTap, _localeTap;
+    private readonly Tap _columnsTap, _localeTap, _setTap, _clearTap;
     private readonly DrawerDock _work;
+    private readonly DockState _dock;
+    private readonly Control _summary;
+    private readonly BulkPane _bulk;
+    private readonly ReviewedCall _call;
+    // What covers the whole place: a review, or what came of one.
+    private readonly Border _page = new() { IsVisible = false };
     private readonly List<Command> _commands;
     private readonly Dictionary<Guid, EntryDetail> _known = [];
     private readonly Queue<Guid> _oldest = [];
@@ -45,6 +51,21 @@ public sealed class ContentPlace : IPlace, IEntries
     // Where the person was in the list before it was read through another changeset, until the same rows are there again.
     private Left? _left;
     private sealed record Left(Guid Selected, Guid Top, double Past, double X, int Lane);
+    // The rows that were picked then, which come back as they are read.
+    private IReadOnlyList<Guid>? _pickAgain;
+    private int _pickedAgain;
+    private TaskCompletionSource _picksBack = new();
+
+    /// <summary>The place under the grid: for the entry when the person has it open, and for setting a field in many.</summary>
+    private sealed class DockState(Settings settings) : IDrawerState
+    {
+        private readonly IDrawerState _entry = settings;
+        public bool Bulk { get; set; }
+        public bool Open { get => _entry.Open || Bulk; set => _entry.Open = value; }
+        public bool Right { get => _entry.Right; set => _entry.Right = value; }
+        public double Height { get => _entry.Height; set => _entry.Height = value; }
+        public double Width { get => _entry.Width; set => _entry.Width = value; }
+    }
 
     /// <summary>The host said that the changeset with this id isn't there.</summary>
     public event Action<Guid>? ChangesetGone;
@@ -69,6 +90,11 @@ public sealed class ContentPlace : IPlace, IEntries
     public ITable? Table { get; private set; }
     public bool Busy => _runner.Busy || _reading || _refreshing;
     public string Summary => _count.Text + _more.Text;
+    /// <summary>Setting one field in the picked entries, while it is open.</summary>
+    public BulkPane? Bulk => _dock.Bulk ? _bulk : null;
+    /// <summary>The call that the person looks at the review of, or what came of it.</summary>
+    public ReviewedCall Reviewing => _call;
+    private bool Covered => _page.IsVisible;
     /// <summary>What covers the grid: a failure, or that nothing matches.</summary>
     public Notice? Notice => _over.IsVisible ? _over.Child as Notice : null;
 
@@ -77,6 +103,8 @@ public sealed class ContentPlace : IPlace, IEntries
         (_frame, _editing) = (frame, editing);
         Help = new(frame.Overlays, types => _workspace is { } w ? FindEntry.PickOfAsync(_frame, w, types, CancellationToken.None) : Task.FromResult<FoundEntry?>(null));
         _editing.Changed += edit => _drawer!.Edited(edit);
+        _call = new(frame, Cover, () => _bulk!.Tell());
+        _bulk = new(frame, editing, Grid, Help, _call, () => CloseBulk(), Written, () => _pickAgain is null ? Task.CompletedTask : _picksBack.Task);
         _editing.Learned += Learn;
         // The refresh reads it, and the drawer with it.
         _editing.Unread += edit => { _known.Remove(edit.Id); Refresh(); };
@@ -97,9 +125,16 @@ public sealed class ContentPlace : IPlace, IEntries
         _line.Left += () => { Remember(); Grid.Focus(); };
         Grid.GotFocus += (_, _) => Remember();
         Grid.SelectionChanged += () => { if (_showing && (_visit is not null || _left is not null || Stays())) { return; } if (DrawerOpen) { ShowSelected(); } };
+        Grid.PickedChanged += () =>
+        {
+            if (_picks || Grid.Picks) { _picks = Grid.Picks; Say(); }
+            // The same rows come back in a moment.
+            if (_dock!.Bulk && _left is null && _pickAgain is null && Grid.Table is not null) { _bulk.Picked(); }
+        };
         Grid.Opened += key =>
         {
-            if (!DrawerOpen) { OpenDrawer(); } else if (key == Key.Space) { CloseDrawer(); } else if (_drawer.Pane?.Editor is null && Grid.SelectedColumn is { } c) { _drawer.Pane?.EnterField(FieldOf(c)); } else { _drawer.Pane?.Enter(); }
+            if (_dock!.Bulk) { _bulk.Enter(); }
+            else if (!DrawerOpen) { OpenDrawer(); } else if (key == Key.Space) { CloseDrawer(); } else if (_drawer.Pane?.Editor is null && Grid.SelectedColumn is { } c) { _drawer.Pane?.EnterField(FieldOf(c)); } else { _drawer.Pane?.Enter(); }
         };
         // The host is asked for what the person looks at once the page rests, and a page that is still moving isn't looked at.
         _rest.Tick += (_, _) => { _rest.Stop(); Prefer(); };
@@ -114,20 +149,30 @@ public sealed class ContentPlace : IPlace, IEntries
 
         _localeTap = new(_localeLabel, ChooseLocale, "Locale", new(7, 2));
         _columnsTap = new(Ui.Across(6, Ui.Icon(Ui.Columns, Ui.Ink2, 14), _columnsLabel), ChooseColumns, "Columns", new(7, 2));
-        var bar = Ui.Cells("Auto,*,Auto", "Auto", _count.At(), _more.At(1), Ui.Across(2, _localeTap, _columnsTap, Ui.IconButton(Ui.Refresh, "Refresh", Refresh, "F5"), Ui.IconButton(Ui.Below, "Show or hide the entry", () => { if (DrawerOpen) { CloseDrawer(); } else { OpenDrawer(); } }, "Space")).At(2));
+        _setTap = new Tap(Ui.Text("Set a field", 12.5, Ui.Accent, FontWeight.SemiBold), SetField, "Set a field in the selected entries", new(8, 2)) { Edge = Ui.LineStrong, Rest = Ui.Surface };
+        ToolTip.SetTip(_setTap, "Set a field in the selected entries (F2)");
+        _clearTap = new Tap(Ui.Text("Clear", 12.5, Ui.Ink2), () => { Grid.Unpick(); Grid.Focus(); }, "Clear the selection", new(7, 2));
+        ToolTip.SetTip(_clearTap, "Clear the selection (Escape)");
+        var picked = Ui.Across(4, _setTap, _clearTap);
+        var bar = Ui.Cells("Auto,Auto,*,Auto", "Auto", _count.At(), picked.Margin(10).At(1), _more.At(2), Ui.Across(2, _localeTap, _columnsTap, Ui.IconButton(Ui.Refresh, "Refresh", Refresh, "F5"), Ui.IconButton(Ui.Below, "Show or hide the entry", () => { if (DrawerOpen) { CloseDrawer(); } else { OpenDrawer(); } }, "Space")).At(3));
         AutomationProperties.SetLiveSetting(_more, AutomationLiveSetting.Polite);
-        var summary = new Panel { Children = { Ui.Box(bar, Ui.Raised, new(16, 1, 8, 1), new(0, 0, 0, 1)), _progress } };
+        _summary = new Panel { Children = { Ui.Box(bar, Ui.Raised, new(16, 1, 8, 1), new(0, 0, 0, 1)), _progress } };
         _over.Background = Ui.Surface;
         var grid = new Panel { Children = { _view, _over } };
-        _work = new(_frame.Settings, grid, _drawer, _frame.Settings.Touch);
+        _dock = new(_frame.Settings);
+        _bulk.IsVisible = false;
+        _work = new(_dock, grid, new Panel { Children = { _drawer, _bulk } }, _frame.Settings.Touch);
         _work.Laid += () => { if (_answer is not null) { Say(); } };
-        View = Ui.Cells("*", "Auto,Auto,*", _line.At(), summary.At(0, 1), _work.At(0, 2));
+        _page.Background = Ui.Surface;
+        Avalonia.Controls.Grid.SetRowSpan(_page, 3);
+        View = Ui.Cells("*", "Auto,Auto,*", _line.At(), _summary.At(0, 1), _work.At(0, 2), _page.At());
         Avalonia.Interactivity.Interactive root = (Grid)View;
         root.AddHandler(InputElement.KeyDownEvent, OnEscape);
 
         bool Open() => _workspace is not null;
         bool HasTable() => Table is not null;
         bool HasEntry() => DrawerOpen && _drawer.Current is not null;
+        _coveredCommands = [new("Review", "Agree to a review, on this machine only", "Enter", null), new("Review", "Back to what was written", "Escape", null)];
         _commands =
         [
             new("Query", "Go to the query line", "Ctrl+L, Ctrl+K", _line.Take, Open),
@@ -141,6 +186,10 @@ public sealed class ContentPlace : IPlace, IEntries
             new("Grid", "First or last column", "Home, End", null),
             new("Grid", "First or last row", "Ctrl+Home, Ctrl+End", null),
             new("Grid", "Select more rows", "Shift+Arrows", null),
+            new("Grid", "Select all rows", "Ctrl+A", null),
+            new("Grid", "Select one row more, or take it out", "Ctrl+Space, Ctrl+Click", null),
+            new("Grid", "Set a field in the selected entries", "F2", SetField, () => HasTable() && Grid.Picks && !_drawer.IsKeyboardFocusWithin),
+            new("Grid", "Clear the selection", "Escape", null),
             new("Grid", "Copy the cell, or the rows with tabs between", "Ctrl+C", null),
             new("Grid", "Sort by the column", "Ctrl+Shift+S", () => { if (Grid.SelectedColumn is { } c) { Sort(c); } }, HasTable),
             new("Grid", "Choose columns", "Ctrl+Shift+C", ChooseColumns, HasTable),
@@ -173,7 +222,8 @@ public sealed class ContentPlace : IPlace, IEntries
         ];
     }
 
-    public IEnumerable<Command> Commands => _commands;
+    private readonly List<Command> _coveredCommands;
+    public IEnumerable<Command> Commands => Covered ? _coveredCommands : _commands;
 
     /// <summary>A command for each type, which other places have too.</summary>
     public IEnumerable<Command> TypeCommands(IWorkspace workspace) => workspace.Types.Select(t => new Command("Types", $"Go to {t.Key}", null, () => { _frame.Go(this); Go(t.Key); Grid.Focus(); }));
@@ -184,6 +234,7 @@ public sealed class ContentPlace : IPlace, IEntries
 
     public void Enter(IWorkspace? workspace)
     {
+        _call.Enter(workspace);
         LeaveTable();
         Leave();
         _known.Clear();
@@ -203,7 +254,11 @@ public sealed class ContentPlace : IPlace, IEntries
         Say();
     }
 
-    public void Focus() => (Table is null && !_reading ? (Action)_line.Take : () => Grid.Focus())();
+    public void Focus()
+    {
+        if (Covered && _call.Focus()) { return; }
+        (Table is null && !_reading ? (Action)_line.Take : () => Grid.Focus())();
+    }
 
     // The query line.
 
@@ -294,6 +349,7 @@ public sealed class ContentPlace : IPlace, IEntries
             _line.Help();
             Ask(false);
             _frame.Update();
+            if (_dock.Bulk) { _bulk.Use(table); }
             if (old) { Refresh(); }
         }
         catch (Exception e)
@@ -340,6 +396,7 @@ public sealed class ContentPlace : IPlace, IEntries
         {
             var (top, past) = Grid.TopRow;
             _left = new(table.Id(row), table.Id(top), past, Grid.ScrollX, Grid.SelectedLane);
+            if (Grid.Picks) { (_pickAgain, _pickedAgain, _picksBack) = ([.. Grid.Picked().Select(table.Id)], -1, new()); }
         }
         _ = ReadAsync(type, TimeSpan.Zero, again: true);
         _drawer.Reread(_editing.Moving);
@@ -350,6 +407,8 @@ public sealed class ContentPlace : IPlace, IEntries
 
     /// <summary>What an entry is read through: the changeset whose list led to it, or the one that is chosen.</summary>
     private Guid? ChangesetOf(Guid id) => _visit is { Changeset: { } named } v && v.Entry.Id == id && Guid.TryParse(named, out var changeset) && CanReadThrough?.Invoke() == true ? changeset : _through?.Id;
+
+    private void NoPicks() { _pickAgain = null; _picksBack.TrySetResult(); }
 
     private void Return(bool complete)
     {
@@ -373,7 +432,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _preferred = [];
         Grid.Clear();
         _over.IsVisible = false;
-        if (_type is not null && !again) { _left = null; Leave(); _drawer.Clear(); }
+        if (_type is not null && !again) { _left = null; NoPicks(); _call.Leave(); Leave(); CloseBulk(false); _drawer.Clear(); }
     }
 
     private void OnTable(ITable table)
@@ -417,7 +476,17 @@ public sealed class ContentPlace : IPlace, IEntries
         if (DrawerOpen && q.Keep && _left is null) { Grid.Touched = true; }
         _showing = true;
         Grid.Show(q.Table, _type is not null ? _host.Columns.GetValueOrDefault(_type.Key) : null, answer, q.Keep);
-        if (_left is not null) { Return(q.Table.Loading is { Complete: true } or { Error: not null }); }
+        var whole = q.Table.Loading is { Complete: true } or { Error: not null };
+        var coming = _left is not null;
+        if (coming) { Return(whole); }
+        if (_pickAgain is { } picked)
+        {
+            // Until the person picks others.
+            if (coming || Grid.PickedCount == _pickedAgain) { Grid.Pick(picked.Select(id => q.Table.RowOf(id) ?? -1)); _pickedAgain = Grid.PickedCount; }
+            else { whole = true; }
+            if (whole || Grid.PickedCount == picked.Count) { NoPicks(); }
+        }
+        if (_dock.Bulk && _left is null && _pickAgain is null) { _bulk.Picked(); }
         _showing = false;
         if (first) { Columns(); }
         var loading = q.Table.Loading;
@@ -445,6 +514,7 @@ public sealed class ContentPlace : IPlace, IEntries
 
     private void Failed(Exception e)
     {
+        NoPicks();
         var known = e as DevToolsException;
         if (known?.Failure == Failure.NotSignedIn) { _frame.SignedOut(known); return; }
         if (known is { ChangesetGone: true } && _through is { } through) { ChangesetGone?.Invoke(through.Id); return; }
@@ -470,6 +540,7 @@ public sealed class ContentPlace : IPlace, IEntries
             await Task.Run(() => workspace.RefreshAsync(table, ct), ct);
             if (ct.IsCancellationRequested) { return; }
             _refreshing = false;
+            if (_dock.Bulk) { _bulk.Tell(); }
             _known.Clear();
             _oldest.Clear();
             Ask(true);
@@ -504,7 +575,11 @@ public sealed class ContentPlace : IPlace, IEntries
         var part = _reading || _refreshing ? 0.02 : loading is { Complete: false, Error: null } l ? Math.Max(0.02, Share(l)) : 0;
         _progress.Width = part * Math.Max(0, _work?.Bounds.Width ?? 0);
         _progress.IsVisible = part > 0;
-        (_columnsTap.IsVisible, _localeTap.IsVisible) = (Table is not null, _workspace?.Locales.Count > 1 && _type is not null);
+        // What can be done with the selected entries takes the room of what can wait.
+        (_setTap.IsVisible, _clearTap.IsVisible) = (_picks, _picks);
+        var room = !_picks || (_work?.Bounds.Width ?? 0) is 0 or >= 860;
+        (_columnsTap.IsVisible, _localeTap.IsVisible) = (Table is not null && room, _workspace?.Locales.Count > 1 && _type is not null && room);
+        if (_picks) { _setTap.Opacity = NoSet is null ? 1 : .5; }
         _localeLabel.Text = $"Locale: {_locale ?? "each entry's default"}";
     }
 
@@ -518,8 +593,13 @@ public sealed class ContentPlace : IPlace, IEntries
         if (error is not null) { return ("", error + (_answer?.Query.Error is not null && _line.HasFocus && _problem is null ? ". The rows are from before" : "")); }
         if (Table is not { } table || _answer is not { } a) { return ("", ""); }
         var loading = table.Loading;
+        if (_picks) { return ($"{Grid.PickedCount:N0} of {a.Query.Rows.Length:N0} selected", NoSet is { } why ? " " + why : through); }
         return (Counted(a, table) + (!loading.ListingDone && loading.Error is null && _type?.Count is null ? " so far" : ""), through + (Unmarked?.Invoke() == true ? ", its own entries aren't marked" : "") + Remarks(a, loading, _type?.Count, _refreshing));
     }
+
+    private bool _picks;
+    /// <summary>Why no field can be set in what is selected, as a sentence, or null.</summary>
+    private string? NoSet => _editing.Off ?? ManyEntries.WhyNot(Grid.PickedCount);
 
     private static string Counted(Answer a, ITable t) => a.Query.Rows.Length == t.Count ? $"{t.Count:N0} {(t.Count == 1 ? "entry" : "entries")}" : $"{a.Query.Rows.Length:N0} of {t.Count:N0}";
 
@@ -586,12 +666,12 @@ public sealed class ContentPlace : IPlace, IEntries
 
     // The drawer.
 
-    public bool DrawerOpen => _frame.Settings.Drawer;
+    public bool DrawerOpen => _frame.Settings.Drawer && !_dock.Bulk;
 
     private void OpenDrawer() { SetDrawer(true); ShowSelected(); }
     private void CloseDrawer() { Leave(); SetDrawer(false); _drawer.Clear(); Grid.Focus(); }
-    private void SetDrawer(bool open) { _frame.Settings.Drawer = open; _frame.Settings.Touch(); _work.Lay(); }
-    private void Turn() { _frame.Settings.DrawerRight = !_frame.Settings.DrawerRight; SetDrawer(true); if (_drawer.Current is null) { ShowSelected(); } }
+    private void SetDrawer(bool open) { if (open) { CloseBulk(false); } _frame.Settings.Drawer = open; _frame.Settings.Touch(); _work.Lay(); }
+    private void Turn() { _frame.Settings.DrawerRight = !_frame.Settings.DrawerRight; if (_dock.Bulk) { _frame.Settings.Touch(); _work.Lay(); return; } SetDrawer(true); if (_drawer.Current is null) { ShowSelected(); } }
 
     /// <summary>Shows an entry that another place refers to. The query and the grid stay as they are.</summary>
     public void Visit(EntryTarget target, string from)
@@ -648,12 +728,59 @@ public sealed class ContentPlace : IPlace, IEntries
     private void OnEscape(object? sender, KeyEventArgs e)
     {
         if (e.Handled || e.Key != Key.Escape || e.KeyModifiers != KeyModifiers.None) { return; }
-        if (_drawer.IsKeyboardFocusWithin) { Grid.Focus(); e.Handled = true; }
+        if (Covered) { e.Handled = true; if (_call.Stage != Stage.Sending) { _call.Back(); } }
+        else if (_call.Stage == Stage.Checking) { e.Handled = true; _call.Stop(); }
+        else if (Grid.IsFocused && _dock.Bulk) { CloseBulk(); e.Handled = true; }
+        else if (Grid.IsFocused && Grid.Picks) { Grid.Unpick(); e.Handled = true; }
+        else if (_drawer.IsKeyboardFocusWithin) { Grid.Focus(); e.Handled = true; }
         else if (Grid.IsFocused && DrawerOpen) { CloseDrawer(); e.Handled = true; }
         else if (!Grid.IsFocused) { Grid.Focus(); e.Handled = true; }
     }
 
     private static string Reference(Step s, EntryDetail? d) => d?.Locale is { } locale ? $"{s.Id}:{locale}" : s.Id.ToString();
+
+    // One field in many entries.
+
+    private void SetField()
+    {
+        if (Table is not { } table || Grid.Table != table) { return; }
+        if (NoSet is { } why) { _frame.Say(why); return; }
+        if (!_dock.Bulk)
+        {
+            (_dock.Bulk, _bulk.IsVisible, _drawer.IsVisible) = (true, true, false);
+            Leave();
+            _drawer.Clear();
+            _work.Lay();
+        }
+        _bulk.Open(table, _workspace!.Locales.Count, Grid.SelectedColumn is { } c ? FieldOf(c) : null);
+    }
+
+    /// <param name="back">Whether the person goes back to the grid, and to the entry there.</param>
+    private void CloseBulk(bool back = true)
+    {
+        if (!_dock.Bulk) { return; }
+        (_dock.Bulk, _bulk.IsVisible, _drawer.IsVisible) = (false, false, true);
+        _call.Drop();
+        _work.Lay();
+        if (!back) { return; }
+        if (DrawerOpen) { ShowSelected(); }
+        Grid.Focus();
+    }
+
+    /// <summary>A reviewed call wrote drafts, so the list is read again: through the changeset they are in, or as it is.</summary>
+    private void Written(ChangesetChoice? changeset) { if (!_editing.Took(changeset)) { Refresh(); } }
+
+    /// <summary>Puts a page over the place, or takes it away.</summary>
+    private void Cover(Control? page)
+    {
+        (_page.Child, _page.IsVisible) = (page, page is not null);
+        foreach (var part in (Control[])[_line, _summary, _work]) { part.IsVisible = page is null; }
+        _frame.Update();
+        // The person may be somewhere else, or be asked something.
+        if (!View.IsEffectivelyVisible || _frame.Overlays.Open) { return; }
+        View.UpdateLayout();
+        if (page is not null) { _call.Focus(); } else if (_dock.Bulk) { _bulk.Enter(); } else { Grid.Focus(); }
+    }
 
     // Editing.
 

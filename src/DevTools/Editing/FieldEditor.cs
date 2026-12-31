@@ -18,8 +18,14 @@ public sealed record EditorHelp(Overlays Overlays, Func<IReadOnlyList<string>, T
     /// <summary>What Enter and Ctrl+S do here, as a word in a hint. Null in a form, which is sent as a whole.</summary>
     public string? Saves { get; init; } = "saves";
 
+    /// <summary>What Escape does here, as a sentence in a hint.</summary>
+    public string Leaves { get; init; } = "Escape closes";
+
     /// <summary>Which languages the value goes to, when it is more than the one that is shown.</summary>
     public string? Reach { get; init; }
+
+    /// <summary>What it means when nothing is written, where there is no value to start from. Null where there is one.</summary>
+    public string? Blank { get; init; }
 
     /// <summary>Whether the notes on a Markdown text show under it. The drawer has them beside its save button, where they are always in sight.</summary>
     public bool Notes { get; init; } = true;
@@ -119,16 +125,17 @@ public sealed class FieldEditor : UserPanel
         var wrong = _refused ?? (!_slow.IsEnabled && _text.IsChanged && !_text.TryRead(out _, out var error) ? error : null);
         (_error.Text, _error.IsVisible) = (wrong, wrong is not null);
         if (_frame is { IsKeyboardFocusWithin: false } frame) { frame.BorderBrush = wrong is null ? Ui.LineStrong : Ui.Bad; }
-        _null.IsVisible = !_text.Null;
+        var blank = _help.Blank is not null && !_text.Said;
+        _null.IsVisible = !_text.Null || blank;
         var parts = new List<string>();
         if (_text.Field.Kind == "richText") { parts.Add(_text.AsJson ? "JSON" : "Markdown"); }
         else if (_text.AsJson) { parts.Add("JSON"); }
-        if (_text.Null) { parts.Add("The value is null"); } else if (!_text.Listed && _text.Text is { Length: 0 }) { parts.Add(_text.References ? "An empty list" : "An empty text"); }
+        if (blank) { parts.Add(_help.Blank!); } else if (_text.Null) { parts.Add("The value is null"); } else if (!_text.Listed && _text.Text is { Length: 0 }) { parts.Add(_text.References ? "An empty list" : "An empty text"); }
         if (_help.Reach is { } reach) { parts.Add(reach); }
         if (_help.Saves is { } saves)
         {
             parts.Add(_text.References ? _text.IsChanged ? $"Enter {saves}. Space chooses another" : "Enter chooses" : Lines ? Ui.Keys($"Ctrl+S {saves}") : _text.Field.Kind == "text" ? $"Enter {saves}. Shift+Enter breaks the line" : $"Enter {saves}");
-            parts.Add("Escape closes");
+            parts.Add(_help.Leaves);
         }
         _hint.Text = string.Join(". ", parts);
         _tell();
@@ -162,7 +169,7 @@ public sealed class FieldEditor : UserPanel
         (_frame, _tell) = (null, () => { });
         _body.Child = _text.Listed ? Items(focus) : _text.References ? References() : One(_text.Field, _text.Field.Kind, () => _text.Text, v => _text.Text = v, _text.Field.Key, out _first);
         if (had) { _first?.Focus(NavigationMethod.Tab); }
-        if (_first is not null) { AutomationProperties.SetName(_first, _text.Field.Key + (AutomationProperties.GetName(_first) is { Length: > 0 } own && own != _text.Field.Key ? $": {own}" : "")); }
+        if (_first is not null) { AutomationProperties.SetName(_first, AutomationProperties.GetName(_first) is { Length: > 0 } own && own != _text.Field.Key ? own.StartsWith(_text.Field.Key + ":", StringComparison.Ordinal) ? own : $"{_text.Field.Key}: {own}" : _text.Field.Key); }
     }
 
     private Control One(FieldInfo field, string kind, Func<string?> get, Action<string?> set, string name, out Control? first)
@@ -190,7 +197,7 @@ public sealed class FieldEditor : UserPanel
         var empty = kind switch { "date" => "2027-03-01", "time" => "09:30:00", "instant" => "2027-03-01T09:30:00Z", _ => "" };
         (box.AcceptsReturn, box.TextWrapping, box.MinHeight, box.UndoLimit) = (long_, long_ ? TextWrapping.Wrap : TextWrapping.NoWrap, kind == "richText" || _text.AsJson ? 96 : 28, 200);
         if (long_) { (box.VerticalContentAlignment, box.MaxHeight) = (VerticalAlignment.Top, 360); }
-        void Hint() => box.PlaceholderText = get() is null ? empty.Length > 0 ? $"null, or for example {empty}" : "null" : "";
+        void Hint() => box.PlaceholderText = get() is not null ? "" : _help.Blank is not null && !_text.Said ? empty.Length > 0 ? $"For example {empty}" : "" : empty.Length > 0 ? $"null, or for example {empty}" : "null";
         box.Text = get() ?? "";
         Hint();
         box.PropertyChanged += (_, e) =>
@@ -269,7 +276,7 @@ public sealed class FieldEditor : UserPanel
         Say();
         first = tap;
         return tap;
-        void Say() => (text.Text, text.Foreground) = (get() ?? "null", get() is null ? Ui.Ink3 : Ui.Ink);
+        void Say() => (text.Text, text.Foreground) = (get() ?? (_help.Blank is not null && !_text.Said ? "Choose a value" : "null"), get() is null ? Ui.Ink3 : Ui.Ink);
     }
 
     /// <summary>A list of values: a control for each, and what moves or takes it away.</summary>
@@ -318,7 +325,7 @@ public sealed class FieldEditor : UserPanel
             stack.Children.Add(Ui.Cells("*,Auto", "Auto", Ui.Text(title, 13, Ui.Ink).Margin(9).At(),
                 Movers(at, many ? ids.Count : 1, title, by => { var to = ids.ToList(); (to[at], to[at + by]) = (to[at + by], to[at]); Set(to); }, () => { var to = ids.ToList(); to.RemoveAt(at); Set(to); }).At(1)));
         }
-        if (ids.Count == 0) { stack.Children.Add(Ui.Text(_text.Null ? "null" : "No entry", 13, Ui.Ink3).Margin(9, 2)); }
+        if (ids.Count == 0) { stack.Children.Add(Ui.Text(_text.Null && (_help.Blank is null || _text.Said) ? "null" : "No entry", 13, Ui.Ink3).Margin(9, 2)); }
         var choose = Ui.Button(many ? "Add an entry" : ids.Count == 0 ? "Choose an entry" : "Choose another entry", Pick);
         choose.HorizontalAlignment = HorizontalAlignment.Left;
         _chosen.Add(choose);

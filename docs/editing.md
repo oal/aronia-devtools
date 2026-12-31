@@ -74,7 +74,8 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 
 ### 6. One field in many entries
 
-- **Selection** is what the grid has, plus Ctrl+Space for one row. Ctrl+click still follows a reference. A new query clears it. Above 500 the button says why it is off.
+- **Selection:** Ctrl+Space and Ctrl+click pick one row, but on a reference Ctrl+click still follows it. A new query clears the selection, and another changeset keeps it.
+- **Unsaved text** in the same field of a chosen entry comes first: the person leaves the entry out, or goes to it.
 - **Kinds:** plain values, lists of them, references and null. No Markdown or JSON (`ManyEntries.WhyNot`).
 - **The check** reads the entries again and builds one `plans.apply` with `publish: false`, the changeset and a `set` step per entry. Entries that have the value already are left out. Then comes the dry run.
 - Up to 500 steps are one transaction (`src/Aronia.Core/Plans/PlanRuns.cs`). A host with a lower limit refuses the dry run, and the window never splits the plan.
@@ -116,33 +117,9 @@ The catalog decides, never a version number. Editing needs `changeset` and `base
 - **A.** `baseRevision` on a plan's `set` step.
 - **B.** A way for `entries.update` to refuse an approved changeset. Until then, a save can drop an approval given in the last 30 seconds.
 
-## Contract in Core
-
-```csharp
-// Built in package 1: `changeset` on OpenAsync, GetAsync and ReferencesAsync, NoChangesetsAsync, ChangesetsAsync, ChangesetAsync,
-// ChangesetChoice, ITable.FromSharedDraft, EntryDetail.FromSharedDraft and DevToolsException.ChangesetGone.
-// Built in package 2: Editing.cs, EditAsync, SaveAsync, AskAgainAsync and EntryDetail.Reading, which holds the revision, the changeset, the language and the values.
-// EntryDetail: + Leases, ReadOnly (why)
-// DetailField: + Raw (JSON), Markdown.  FieldInfo: + Editor, Targets, ReadOnly.  InputKind: + File
-abstract class EntryReading;                                        // made only by the host side, follows the EntryDetail
-abstract class EditTarget { ChangesetChoice? Changeset; }           // made only by Writer. Null on this machine until a save has found or made one
-record FieldEdit(string Key, string Json);
-record DraftSave(EntryDetail Read, IReadOnlyList<FieldEdit> Edits); // Read has language and revision
-abstract class PendingSave;                                         // keeps its key
-abstract record SaveOutcome; // Saved(Entry?, Undo?, Notes), Conflict(Keys, Now), Closed(Message), Refused(Problem), Unknown(Save, Message)
-
-// IWorkspace, each with a CancellationToken
-Task<EditTarget> EditAsync(Guid? changeset, string? typedName);     // null only on this machine
-Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save);
-Task<SaveOutcome> AskAgainAsync(PendingSave save);
-Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit); // Built. Run by RunAsync
-// Review: + TakeOut (entries).  Destination: + Makes.  ManyEntries: Most, WhyNot(field), WhyNot(count)
-Task<Review> CheckUploadAsync(string file);
-```
-
-Raw values are kept only for the entry in the drawer, so the table's memory doesn't grow.
-
 ## Packages
+
+Raw values are kept only for the entry in the drawer, so the table's memory doesn't grow. The contract is in Core's `Editing.cs` and `Fields.cs`. Package 6 adds `CheckUploadAsync`.
 
 | # | What | Files | Tests | Needs | Who |
 |---|---|---|---|---|---|
@@ -152,47 +129,24 @@ Raw values are kept only for the entry in the drawer, so the table's memory does
 | 4 | **Editing in the drawer.** *Built* | `EntryPane`, `Drawer`, new `Editing/` | UI checks, pictures, `--bench` | 2, 3 | Opus |
 | 5 | **New entry and language** | `Form`, `FormView` | Errors at `/fields/x` | 3 | Savant |
 | 6 | **Files** | `Writer`, `HostSession`, `OperationCatalog` | A changed file, 100 MB unbuffered | 2, 5 | Opus |
-| 7 | **One field in many entries.** *Host side built* | `GridView`, new `BulkPane`, `Fields`, `FieldPage`, `DemoFields` | 0, 500 and 501 entries | 2, 3 | Opus |
+| 7 | **One field in many entries.** *Built* | `GridView`, `BulkPane`, `ReviewedCall`, `Fields`, `FieldPage`, `DemoFields` | 0, 500 and 501 entries | 2, 3 | Opus |
 
 Order: 1, then 2 and 3, then 4, 5 and 7, then 6. Each package updates the demo and `docs/plan.md`. Someone else reviews 2, 6 and 7.
 
-What package 1 leaves for the others:
+What was learnt on the way:
 
-- `Changesets.Check` reads the state again. A save calls it first when the state is over 30 seconds old.
 - An entry with `FromSharedDraft` has the shared draft's revision. It is never a base revision in the changeset, so the entry is added first.
-- `EntryDetail` in a changeset offers no Publish. Its other buttons name the changeset, and a shared draft has no Update.
-
-What package 2 leaves for package 7:
-
-- `DraftSave.Read` is the `EntryDetail` from when the editor opened. After a save it is `Saved.Entry`, and after a conflict it is `Conflict.Now`.
-- Look at `EditTarget.Changeset` after each save. When it is another one, the window switches to it.
-- `Closed` opens the card. The text stays after every outcome but `Saved`.
-- In the demo the first save of the articles in rows 4, 14 and so on is a conflict, and in rows 7, 17 and so on its answer is lost. A check turns that off with `DemoSaves.Surprises`.
-  In rows 4, 14 and so on somebody else also has the entry open.
-
-What package 4 leaves for 5 and 7:
-
-- `FieldText` is what a person has written in one field: its text, and `TryRead`, which gives the JSON for the call or the reason why it can't be read. It has no controls and knows no entry.
-- `FieldEditor` is the control over a `FieldText`, one for every kind. `EditorHelp` gives it the overlays and the entry picker, and says whether Enter saves, which languages the
-  value goes to, and whether the notes on a Markdown text show under it. Give a new entry's fields an empty base value, and put what `TryRead` gives into `fields`.
-- `Editing.MayAsync` makes sure that there is a changeset to write in, and opens `AgreeCard` only when somebody has to agree. A bulk edit has a review of its own, so on
-  production the name would be typed twice. Package 7 should ask for the changeset alone.
-- After a write, `ITable.Saved(EntryDetail)` puts one row right. After a bulk edit, refresh the table instead, since each entry would be read once more.
-- A bulk edit must leave out, or ask about, entries with text in `Editing`, since that text began from the value before.
+- Look at `EditTarget.Changeset` after each write. When it is another one, the window switches to it (`Editing.Took`).
+- After a write to one entry, `ITable.Saved(EntryDetail)` puts its row right. After a bulk edit the table is refreshed, since each entry would be read once more.
+- `ReviewedCall` is a review for a place with controls of its own. `Editing.ForReviewAsync` gives its changeset, and the name on production is typed once for both.
+- A run that throws a cancellation means that nothing was carried out.
+- 500 entries can be 1,000 reads for each check and run, and a host allows 1,200 a minute. So it can take a minute, and has a Stop.
+- An entry can leave the list by the edit itself, as with `status:published`. It is then no longer selected.
 - A click on a field counts from press to release, because a `Tap` acts on the press.
-- `Add language` in the drawer opens the operation's form. Package 5 can put its own there.
 - A key takes about 0.2 s in a text of 100,000 characters. Avalonia's text box lays out the whole text for each key.
-
-What package 7's host side leaves for its window:
-
-- Call `EditAsync` first, as for a save. `ManyEntries.WhyNot` says why the button is off.
-- `NothingToDo` turns the run off. Offer to take out the entries in `TakeOut`, and check again. The section `takeOut` has the reasons, `from` the old values and `entries` each entry.
-- `ReviewView` must draw `Destination.Makes`. Today it says "In the shared draft" for it.
-- After `Done`, look at `EditTarget.Changeset`, as after a save, and refresh the list. After `Stale`, check again.
-- Saves wait while the plan is sent. After an answer that was lost while the plan makes the changeset, they are refused for up to ten minutes, so offer Ask again.
-- 500 entries can be 1,000 reads for each check and run, and a host allows 1,200 a minute. So it can take a minute, and needs a Stop.
-- In the demo the articles in rows 9, 109 and so on are refused, those in rows 14, 114 and so on change before the first run, and the answer about those in rows 27, 127 and so on is lost once.
-  `DemoSaves.Surprises` turns that off. `RefuseEntry`, `Colleague` and `LoseNext` do it on purpose.
+- In the demo the first save of the articles in rows 4, 14 and so on is a conflict, and in rows 7, 17 and so on its answer is lost. In rows 4, 14 and so on somebody else also has the entry open.
+Entries for trying a bulk edit in the demo: the articles in rows 9, 109 and so on are refused, those in rows 14, 114 and so on change before the first run, and the answer about those in
+rows 27, 127 and so on is lost once. `DemoSaves.Surprises` turns that off. `RefuseEntry`, `Colleague` and `LoseNext` do it on purpose.
 
 ## What the review must try
 

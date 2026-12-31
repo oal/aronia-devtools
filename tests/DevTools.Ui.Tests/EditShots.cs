@@ -11,7 +11,7 @@ namespace Aronia.DevTools.Checks;
 /// <summary>Pictures of editing, in artifacts/editing.</summary>
 public class EditShots
 {
-    private static Task Run(string name, Func<Bed, Task> go, Uri? environment = null, int width = 1280, int height = 800, bool dark = false) => TestApp.Run(async bed =>
+    internal static Task Run(string name, Func<Bed, Task> go, Uri? environment = null, int width = 1280, int height = 800, bool dark = false) => TestApp.Run(async bed =>
     {
         await go(bed);
         bed.Window.MouseMove(new Avalonia.Point(1, 1));

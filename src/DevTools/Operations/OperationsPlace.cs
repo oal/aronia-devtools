@@ -450,6 +450,14 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         Turn(work, Stage.Sending);
         Outcome outcome;
         try { outcome = await Task.Run(() => workspace.RunAsync(review, typed, waiting.Token, steps)); }
+        catch (OperationCanceledException) when (!work.Doubt && !work.Moved && steps is not { Moved: true })
+        {
+            // It was stopped before anything was carried out, so the review still holds.
+            if (workspace != _workspace) { return; }
+            Turn(work, Stage.Review);
+            _frame.Say($"{review.Operation.Name} was stopped. Nothing was changed.");
+            return;
+        }
         // A failure is an outcome by the contract. One that comes otherwise says nothing of whether the call arrived.
         catch (Exception e) { outcome = new Outcome.Unknown(e is OperationCanceledException ? "The waiting stopped before the host answered." : e.Message); }
         if (workspace != _workspace) { return; }

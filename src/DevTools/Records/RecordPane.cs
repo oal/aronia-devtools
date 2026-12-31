@@ -178,13 +178,20 @@ public sealed class RecordPane : UserPanel
         var before = blocks.Count;
         var (first, rest) = Weighed ? (detail.Facts.Where(f => Needs(f.Value.Tone)).ToList(), detail.Facts.Where(f => !Needs(f.Value.Tone)).ToList()) : ([.. detail.Facts], []);
         blocks.AddRange(Facts(first));
-        foreach (var section in detail.Sections.Where(s => Weighed && Weighs(s)).OrderBy(s => s is ChangesSection or LinesSection)) { blocks.AddRange(Part(detail, section)); }
+        // Nobody scrolls past hundreds of changes to what sums them up.
+        var @long = detail.Sections.Where(s => Weighed && s is ChangesSection { Changes.Count: > Many }).ToList();
+        foreach (var section in detail.Sections.Where(s => Weighed && Weighs(s) && !@long.Contains(s)).OrderBy(s => s is ChangesSection or LinesSection)) { blocks.AddRange(Part(detail, section)); }
         blocks.AddRange(Facts(rest));
-        foreach (var section in Weighed ? detail.Sections.Where(s => !Weighs(s)) : detail.Sections) { blocks.AddRange(Part(detail, section)); }
+        foreach (var section in (Weighed ? detail.Sections.Where(s => !Weighs(s)) : detail.Sections).OrderBy(s => @long.Count > 0 && s is TextSection)) { if (section is TextSection) { Changes(); } blocks.AddRange(Part(detail, section)); }
+        Changes();
         if (blocks.Count == before) { blocks.Add(Words("The host says nothing more of this.", Ui.Ink3)); }
         blocks.Add(new(20, (_, _) => new Border { Height = 20 }));
         return blocks;
+        void Changes() { foreach (var section in @long) { blocks.AddRange(Part(detail, section)); } @long.Clear(); }
     }
+
+    /// <summary>More changes than this come after what sums them up.</summary>
+    private const int Many = 10;
 
     /// <summary>Warnings and changes. A list whose rows ask for attention is a warning, whatever it is called.</summary>
     private static bool Weighs(Section s) => s is ChangesSection or LinesSection || Loud(s);

@@ -39,6 +39,7 @@ public sealed class ReviewView : UserPanel
     private readonly Control _way;
     private readonly Tap _again;
     private readonly TextBox? _name;
+    private readonly Action? _takeOut;
 
     public Review Review { get; }
     public RecordPane Pane { get; }
@@ -55,47 +56,51 @@ public sealed class ReviewView : UserPanel
     /// <param name="edit">Goes back to the input, which ends the review.</param>
     /// <param name="again">Checks the same input again.</param>
     /// <param name="doubt">An earlier call of the operation had no answer, and this one would come on top of it.</param>
-    /// <param name="title">What a project's work is called, when it has a better name than that of its kind.</param>
+    /// <param name="title">What it is called in words, when that says more than the operation's name. The button has it too, unless it is a project's work.</param>
     /// <param name="plan">The plan that would be applied, as a path to show.</param>
-    public ReviewView(Review review, IWorkHelp help, bool doubt, Action<string?> agree, Action edit, Action again, string? title = null, string? plan = null)
+    /// <param name="takeOut">Takes the entries out that can't be part of it, and checks again.</param>
+    /// <param name="named">The person has typed the environment's name for this already, so a click is enough.</param>
+    public ReviewView(Review review, IWorkHelp help, bool doubt, Action<string?> agree, Action edit, Action again, string? title = null, string? plan = null, Action? takeOut = null, bool named = false)
     {
-        var name = title ?? NameOf(review);
-        (Review, _help) = (review, help);
+        var (name, words) = (title ?? NameOf(review), title is not null || review.Work is not null);
+        var does = review.Work is null && title is not null ? title : Does(review);
+        named &= review.Consent == Consent.Name;
+        (Review, _help, _takeOut) = (review, help, takeOut);
         _guard = new(() => help.KeyRepeats);
         var place = Danger.Of(review.EnvironmentKind, review.Environment);
-        Pane = new(help, help.Follow, tab => Pane!.Lay(tab), headed: false) { Weighed = true, Lead = [.. Lead(review, name, plan)] };
+        Pane = new(help, help.Follow, tab => Pane!.Lay(tab), headed: false) { Weighed = true, Lead = [.. Lead(review, name, plan, words)] };
         Pane.Show(new("", null, review.Operation.Name, With(review)), null, TimeSpan.Zero);
 
-        _agree = new(place.Production ? $"{Does(review)} in {review.Environment.Name}" : Does(review), _guard, review.Consent == Consent.Enter, place.Production, () => agree(_name?.Text), why => { Refused(why); if (!RanOut) { _name?.Focus(); } })
+        _agree = new(place.Production ? $"{does} in {review.Environment.Name}" : does, _guard, review.Consent == Consent.Enter, place.Production, () => agree(_name?.Text), why => { Refused(why); if (!RanOut) { _name?.Focus(); } })
         {
-            Missing = () => review.NothingToDo is { } nothing ? nothing : RanOut ? "The review ran out. Check again." : review.Consent == Consent.Name && !string.Equals(_name?.Text, review.Environment.Name, StringComparison.Ordinal) ? $"Type {review.Environment.Name} first, exactly as it is written." : null,
+            Missing = () => review.NothingToDo is { } nothing ? nothing : RanOut ? "The review ran out. Check again." : !named && review.Consent == Consent.Name && !string.Equals(_name?.Text, review.Environment.Name, StringComparison.Ordinal) ? $"Type {review.Environment.Name} first, exactly as it is written." : null,
         };
-        var back = Ui.Button(review.Work is null ? "Change the input" : "Back", edit, review.NothingToDo is not null);
+        var back = Ui.Button(review.Work is null ? "Change the input" : "Back", edit, review.NothingToDo is not null && takeOut is null);
         _again = Ui.Button("Check again", again, true);
         _again.IsVisible = false;
         AutomationProperties.SetLiveSetting(_why, AutomationLiveSetting.Assertive);
         _why.IsVisible = false;
 
         var foot = Ui.Down(8);
-        if (review.NotShown.Count > 0)
+        if (review.NotShown.Count > 0 && takeOut is null)
         {
             // The checks can't answer for this part, so it stands beside the way to agree and doesn't scroll away.
-            var words = Ui.Down(2, Ui.Text("What the check can't show", 12.5, Ui.Warn, FontWeight.SemiBold));
-            foreach (var sentence in review.NotShown) { words.Children.Add(Ui.Selectable(sentence, 13, Ui.Ink)); }
-            var scroll = Ui.Scroll(Ui.Cells("Auto,*", "Auto", Up(Ui.Icon(Ui.Warning, Ui.Warn, 15)).Margin(0, 1, 8).At(), words.At(1)), new(10, 7));
+            var gaps = Ui.Down(2, Ui.Text("What the check can't show", 12.5, Ui.Warn, FontWeight.SemiBold));
+            foreach (var sentence in review.NotShown) { gaps.Children.Add(Ui.Selectable(sentence, 13, Ui.Ink)); }
+            var scroll = Ui.Scroll(Ui.Cells("Auto,*", "Auto", Up(Ui.Icon(Ui.Warning, Ui.Warn, 15)).Margin(0, 1, 8).At(), gaps.At(1)), new(10, 7));
             scroll.MaxHeight = 110;
             foot.Children.Add(new Border { Child = scroll, Background = Ui.WarnSoft, CornerRadius = new(6) });
         }
         if (doubt)
         {
             foot.Children.Add(Ui.Cells("Auto,*", "Auto", Up(Ui.Icon(Ui.Warning, Ui.Warn, 14)).Margin(0, 2, 6).At(),
-                Ui.Selectable($"An earlier {(review.Work is null ? review.Operation.Name : $"\"{name}\"")} from here had no answer, and may have been carried out. This is a new call, so it could do the same work twice. Look at the content first.", 13, Ui.Warn).At(1)));
+                Ui.Selectable($"An earlier {(words ? $"\"{name}\"" : name)} from here had no answer, and may have been carried out. This is a new call, so it could do the same work twice. Look at the content first.", 13, Ui.Warn).At(1)));
         }
-        if (Loud(review.Preview) is > 0 and var loud)
+        if (takeOut is null && Loud(review.Preview) is > 0 and var loud)
         {
             foot.Children.Add(Ui.Across(6, Ui.Icon(Ui.Warning, Ui.Warn, 14), Ui.Text($"{(review.Work is null ? "The host warns" : "The check warns")} of {loud:N0} {(loud == 1 ? "thing" : "things")}. {(loud == 1 ? "It stands" : "They stand")} first in what changes.", 13, Ui.Warn, FontWeight.Medium, wrap: true)));
         }
-        if (review.Consent == Consent.Name && review.NothingToDo is null)
+        if (review.Consent == Consent.Name && !named && review.NothingToDo is null)
         {
             _name = Ui.Input($"Type {review.Environment.Name} to agree", "", mono: true, 14);
             _name.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) { Refused(null); _agree.Tell(); } };
@@ -106,9 +111,10 @@ public sealed class ReviewView : UserPanel
             foreach (var part in ask.Children) { part.VerticalAlignment = VerticalAlignment.Center; }
             foot.Children.Add(ask);
         }
-        var runs = review.Work is null ? "runs" : "does";
+        var runs = words ? "does" : "runs";
         _way = Ui.Text(review.Consent switch
         {
+            _ when named => $"You have typed the name for this. Only a click {runs} it.",
             Consent.Enter => $"Enter or a click {runs} it.", Consent.Click => $"Only a click {runs} it.", _ => $"Then click. No key {runs} it.",
         }, 12.5, Ui.Ink3);
         if (review.NothingToDo is { } none)
@@ -116,11 +122,11 @@ public sealed class ReviewView : UserPanel
             foot.Children.Add(Ui.Cells("Auto,*", "Auto", Up(Ui.Icon(Ui.Info, Ui.Ink2, 16)).Margin(0, 2, 8).At(), Ui.Selectable(none, 14.5, Ui.Ink).At(1)));
             (_agree.IsVisible, _way.IsVisible, _left.IsVisible) = (false, false, false);
         }
-        foot.Children.Add(new WrapPanel { ItemSpacing = 10, LineSpacing = 6, Children = { _agree, _again, back, Up(_way, VerticalAlignment.Center), Up(_left, VerticalAlignment.Center) } });
+        foot.Children.Add(new WrapPanel { ItemSpacing = 10, LineSpacing = 6, Children = { _agree, _again, Out(), back, Up(_way, VerticalAlignment.Center), Up(_left, VerticalAlignment.Center) } });
         foot.Children.Add(_why);
         Content = Ui.Cells("*", "Auto,*,Auto", place.Band(help.Actor, review.NothingToDo is null ? "Nothing is changed yet. This is what would happen." : "Nothing was changed.").At(),
             Pane.At(0, 1), Ui.Box(foot, Ui.Raised, new(16, 10), new(0, 1, 0, 0)).At(0, 2));
-        this.Named($"Review of {(review.Work is null ? review.Operation.Name : $"\"{name}\"")} in {review.Environment.Name}, {review.EnvironmentKind}");
+        this.Named($"Review of {(words ? $"\"{name}\"" : name)} in {review.Environment.Name}, {review.EnvironmentKind}");
 
         _second = new(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Tell());
         _second.Stop();
@@ -129,6 +135,13 @@ public sealed class ReviewView : UserPanel
         // A key that closed the palette or chose a place may still be on its way when the keyboard comes in here.
         // Going from one part of the review to another isn't coming in.
         AddHandler(GotFocusEvent, (_, e) => { if (e.NavigationMethod != NavigationMethod.Pointer && !(e.OldFocusedElement is Visual old && this.IsVisualAncestorOf(old))) { _guard.Start(); } });
+    }
+
+    /// <summary>The way on when some entries can't be part of it.</summary>
+    private Control Out()
+    {
+        if (_takeOut is not { } take) { return new Panel { IsVisible = false }; }
+        return Ui.Button(Review.TakeOut.Count == 1 ? "Take it out and check again" : $"Take the {Review.TakeOut.Count:N0} out and check again", take, true);
     }
 
     /// <summary>Starts at what changes, so that the arrow keys read it.</summary>
@@ -142,7 +155,8 @@ public sealed class ReviewView : UserPanel
         base.OnKeyDown(e);
         if (e.Handled || e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.None) { return; }
         e.Handled = true;
-        if (!_guard.Fresh || Review.NothingToDo is not null) { return; }
+        if (!_guard.Fresh) { return; }
+        if (Review.NothingToDo is not null) { _takeOut?.Invoke(); return; }
         if (Review.Consent != Consent.Enter) { Refused(Review.Consent == Consent.Name ? "No key agrees to this. Type the name and click the button." : "No key agrees to this. Click the button."); return; }
         if (_agree.Missing() is { } missing) { Refused(missing); return; }
         _agree.Agreed();
@@ -183,11 +197,12 @@ public sealed class ReviewView : UserPanel
         });
 
     /// <summary>What the operation does and where, which stand before what changes.</summary>
-    private static IEnumerable<Block> Lead(Review review, string name, string? plan)
+    private static IEnumerable<Block> Lead(Review review, string name, string? plan, bool words)
     {
         yield return new(90, (_, _) => Ui.Down(4,
-            Ui.Across(10, Ui.Text(name, 16, weight: FontWeight.SemiBold, mono: review.Work is null), Effects(review.Operation)),
-            Ui.Selectable(review.Operation.Summary, 13.5, Ui.Ink)).Margin(16, 8, 16, 6));
+            Ui.Across(10, Ui.Text(name, 16, weight: FontWeight.SemiBold, mono: !words), Effects(review.Operation)),
+            // The name says what it is, and the operation behind it is a means.
+            words && review.Work is null ? new Panel() : Ui.Selectable(review.Operation.Summary, 13.5, Ui.Ink)).Margin(16, 8, 16, 6));
         if (plan is not null) { yield return new(44, (_, _) => Ui.Down(2, Ui.Text("The plan", 12.5, Ui.Ink3), Ui.Selectable(plan, 13, Ui.Ink, mono: true)).Margin(16, 6, 16, 2)); }
         yield return new(44, (_, _) => Ui.Down(2, Ui.Text("Where it writes", 12.5, Ui.Ink3), Where(review)).Margin(16, 6, 16, 8));
         yield return new(30, (_, _) => Ui.Text("What changes", 14, weight: FontWeight.SemiBold).Margin(16, 10, 16, 4));
@@ -219,6 +234,7 @@ public sealed class ReviewView : UserPanel
         null when SyncPull.Is(review.Operation) => Ui.Selectable("In a changeset of its own, which is published at the end, or waits there for approval.", 13.5, Ui.Ink),
         null => Ui.Selectable("In no draft and no changeset. It takes effect on the host.", 13.5, Ui.Ink),
         { Changeset: { } id } d => Ui.Down(1, Ui.Selectable($"In the changeset \"{d.Title}\"", 13.5, Ui.Ink), Ui.Selectable(id.ToString(), 12, Ui.Ink3, mono: true)),
+        { Makes: true } d => Ui.Selectable($"In a new changeset, \"{d.Title}\", which is made with it", 13.5, Ui.Ink),
         _ => Ui.Selectable("In the shared draft, which everyone sees", 13.5, Ui.Ink),
     };
 

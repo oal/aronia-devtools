@@ -29,7 +29,12 @@ public sealed class FieldText
 
     /// <summary>Something else is written.</summary>
     public event Action? Changed;
-    private void Touch() { _changed = null; Changed?.Invoke(); }
+    private void Touch() { (_changed, Said) = (null, true); Changed?.Invoke(); }
+
+    /// <summary>Whether the person has given it any value, null included. Where there is no value to start from, one that wasn't touched says nothing.</summary>
+    public bool Said { get; private set; }
+    /// <summary>Goes back to where it began, as if nothing had been written.</summary>
+    public void Forget() { if (Listed) { _items = IsNull(Base.Raw) ? null : [.. FieldValues.ItemTexts(Field, Base.Raw)]; } else { _text = Shown(Base); } Touch(); Said = false; Changed?.Invoke(); }
 
     /// <param name="value">What the field has. Null when there is no value to start from, as in a form.</param>
     public FieldText(FieldInfo field, DetailField? value = null)
@@ -72,7 +77,7 @@ public sealed class FieldText
     public void SetIds(IEnumerable<string> ids) => Text = string.Join(", ", ids);
 
     public bool Null => Listed ? _items is null : _text is null;
-    public void SetNull() { if (Listed) { _items = null; Touch(); } else { Text = null; } }
+    public void SetNull() { if (Listed) { _items = null; } else { _text = null; } Touch(); }
 
     /// <summary>Whether it says something else than the value it started from.</summary>
     public bool IsChanged => _changed ??= _text is { Length: > Long } text ? text != (_started ??= Shown(Base)) : Differs(Base);
