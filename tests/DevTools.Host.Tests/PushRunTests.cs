@@ -25,6 +25,25 @@ public class PushRunTests
         Assert.Contains("Type the environment's name, main", refused, StringComparison.Ordinal);
     }
 
+    [Theory(Timeout = 20000)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task AWorkspaceThatIsClosedBetweenStepsSendsNoMoreAndTellsWhatWasDone(int after)
+    {
+        var rig = new PushRig();
+        rig.From.Add("One", "file one");
+        rig.From.Add("Two");
+        rig.From.Add("Three");
+        var review = await rig.CheckAsync();
+        var steps = 0;
+        rig.Told.Then = said => { if (said.Contains(" sent: ", StringComparison.Ordinal) && ++steps == after) { rig.Workspace.Dispose(); } };
+        var outcome = await rig.RunAsync(review);
+        Assert.Equal(after, rig.To.Real.Count);
+        Assert.Contains("step", Assert.IsType<Outcome.Refused>(outcome).Problem.Message, StringComparison.Ordinal);
+        rig.Dispose();
+    }
+
     [Fact(Timeout = 20000)]
     public async Task OneSignInIsNeverGivenToASecondHost()
     {

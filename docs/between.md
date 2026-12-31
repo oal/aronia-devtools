@@ -62,6 +62,7 @@ All six make sense in a window. `tree --drafts` is left out, since unpublished p
 - **Every step has a key of its own, and so has a page that is sent again after its files.** With the old key the host answers "files are missing" again from memory.
 - A page may be 64 MB, a file is sent at most twice for a page, and a run takes at most 10,000 pages.
 - A run ends after a step or a fetched file that took more than ten minutes, as other reviews do, and a new check goes on from there.
+- When the environment is closed between two steps, nothing more is sent, and the outcome says how many steps were done.
 - The outcome links to the changeset, or to the admin for approval, and has "Back to local".
 
 ## Applying a plan elsewhere

@@ -231,6 +231,11 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
                 // Stopped before this step was sent.
                 return steps.Stopped();
             }
+            catch (ObjectDisposedException) when (review.Step is not null)
+            {
+                // The environment was closed or another one opened. What was done before must still be told.
+                return steps.Ended(step.MayHaveRun ? Unknown(step, Closed().Message, "Look at what it changes before you check it again.") : new Outcome.Refused(Closed()));
+            }
             if (outcome is not Outcome.Done done)
             {
                 return steps.Ended(outcome);
@@ -260,6 +265,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             catch (DevToolsException e)
             {
                 return steps.Ended(new Outcome.Refused(e));
+            }
+            catch (ObjectDisposedException)
+            {
+                return steps.Ended(new Outcome.Refused(Closed()));
             }
             // What the next step needs may have taken long to read, or the machine slept meanwhile.
             if (ct.IsCancellationRequested || session.Now >= began.Now + ReviewLifetime || session.Elapsed - began.Elapsed >= ReviewLifetime)
@@ -535,6 +544,8 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             ? throw new DevToolsException(Failure.Refused, why) { NeedsAdmin = found.Operation.NeedsAdmin }
             : found;
     }
+
+    private DevToolsException Closed() => Refuse($"The connection to {environment.Name} was closed.");
 
     private static DevToolsException Refuse(string message) => new(Failure.Refused, message);
 
