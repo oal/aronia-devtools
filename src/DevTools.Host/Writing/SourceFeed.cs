@@ -245,7 +245,7 @@ internal sealed class SourceFeed : ISource
     }
 
     /// <summary>Lets nothing but a GET without a body through, and doesn't even open a connection for anything else.</summary>
-    private sealed class OnlyGet(HttpMessageHandler inner) : DelegatingHandler(inner)
+    internal sealed class OnlyGet(HttpMessageHandler inner) : DelegatingHandler(inner)
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             request.Method == HttpMethod.Get && request.Content is null ? base.SendAsync(request, cancellationToken)
@@ -389,7 +389,7 @@ internal sealed record PushPage(Guid Environment, string EnvironmentJson, string
                 line.Append('…');
                 break;
             }
-            var none = Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
+            var none = Rune.IsWhiteSpace(rune) || Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
             if (!none)
             {
                 line.Append(rune);
