@@ -44,7 +44,7 @@ public sealed class ContentPlace : IPlace, IEntries
     private string? _as;
     // Where the person was in the list before it was read through another changeset, until the same rows are there again.
     private Left? _left;
-    private sealed record Left(Guid Selected, Guid Top, double Past, double X, int Lane);
+    private sealed record Left(Guid Selected, Guid Top, double Past, double X, int Lane, bool Seen);
 
     /// <summary>The host said that the changeset with this id isn't there.</summary>
     public event Action<Guid>? ChangesetGone;
@@ -339,7 +339,7 @@ public sealed class ContentPlace : IPlace, IEntries
         if (Table is { } table && Grid is { Table: not null, SelectedEntry: >= 0 and var row } && _left is null)
         {
             var (top, past) = Grid.TopRow;
-            _left = new(table.Id(row), table.Id(top), past, Grid.ScrollX, Grid.SelectedLane);
+            _left = new(table.Id(row), table.Id(top), past, Grid.ScrollX, Grid.SelectedLane, Grid.InSight);
         }
         _ = ReadAsync(type, TimeSpan.Zero, again: true);
         _drawer.Reread(_editing.Moving);
@@ -354,7 +354,7 @@ public sealed class ContentPlace : IPlace, IEntries
     private void Return(bool complete)
     {
         if (_left is not { } left || Table is not { } table) { return; }
-        var found = Grid.Return(table.RowOf(left.Selected) ?? -1, table.RowOf(left.Top) ?? -1, left.Past, left.X, left.Lane, complete);
+        var found = Grid.Return(table.RowOf(left.Selected) ?? -1, table.RowOf(left.Top) ?? -1, left.Past, left.X, left.Lane, left.Seen, complete);
         if (!found && !complete) { return; }
         _left = null;
         // The entry isn't in this view, so the drawer follows the grid again.

@@ -223,13 +223,15 @@ public sealed class GridSurface : Control
     }
 
     /// <summary>Goes back to where another table was left. Gives whether the row that was selected is there.</summary>
+    /// <param name="seen">Whether the selected row was on the screen, and so stays there when the page is shorter now.</param>
     /// <param name="partly">Whether to go with what is found. Otherwise nothing happens until both rows are there.</param>
-    public bool Return(int selected, int top, double past, double x, int lane, bool partly)
+    public bool Return(int selected, int top, double past, double x, int lane, bool seen, bool partly)
     {
         var (at, first) = (selected < 0 ? -1 : Array.IndexOf(_rows, selected), top < 0 ? -1 : Array.IndexOf(_rows, top));
         if (!partly && (at < 0 || first < 0)) { return false; }
         if (at >= 0) { Select(at, lane); }
         if (first >= 0) { ScrollTo(x, first * RowSize + past); }
+        if (at >= 0 && seen) { KeepInSight(); }
         return at >= 0;
     }
 
@@ -411,14 +413,23 @@ public sealed class GridSurface : Control
             Place();
             ScrollTo(_x, _y);
             // A drawer that opens below must not cover the entry it shows.
-            var page = Bounds.Height - Head - End;
-            if (Selected >= 0 && page > RowSize && _seen && (Selected + 1) * RowSize > _y + page) { ScrollTo(_x, (Selected + 1) * RowSize - page); }
+            if (_seen) { KeepInSight(); }
         });
-        // Whether the selected row was on the screen before the size changed.
-        _seen = Selected >= 0 && Bounds.Height > 0 && Selected * RowSize >= _y && (Selected + 1) * RowSize <= _y + Bounds.Height - Head;
+        // Before the size changed.
+        _seen = InSight;
         return result;
     }
     private bool _seen;
+
+    /// <summary>Whether all of the selected row is on the screen.</summary>
+    public bool InSight => Selected >= 0 && Bounds.Height > 0 && Selected * RowSize >= _y && (Selected + 1) * RowSize <= _y + Bounds.Height - Head;
+
+    /// <summary>Scrolls down no further than it takes to show the selected row, after the page became shorter.</summary>
+    private void KeepInSight()
+    {
+        var page = Bounds.Height - Head - End;
+        if (Selected >= 0 && page > RowSize && (Selected + 1) * RowSize > _y + page) { ScrollTo(_x, (Selected + 1) * RowSize - page); }
+    }
 
     // Drawing.
 
