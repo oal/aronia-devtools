@@ -15,6 +15,7 @@ demo, which draws its answers with `Answers`. Change the contract on purpose, an
 - Tests never talk to a real host.
 - **The repository is public with its whole history.** No token, customer, real site, private project, real content or path from someone's machine goes
   into a file, a picture, a commit message, a branch name, an issue or a pull request. Use `example.com` and made-up content. A later commit doesn't take it out again.
-- No GitHub Actions, until the maintainer asks for them. Run the tests locally.
+- `.github/workflows/checks.yml` runs every test on Linux, macOS and Windows, and opens the native program there. It has no secrets and a token that only reads. Use only
+  GitHub's own actions, pinned to a commit.
 - UI is built in C#, without XAML. Warnings are errors.
 - The three layouts it was chosen from are on the branch `spike/gui`.
