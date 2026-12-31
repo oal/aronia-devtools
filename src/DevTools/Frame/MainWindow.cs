@@ -33,7 +33,7 @@ public sealed class MainWindow : Window, IProjectFrame
     private readonly Changesets _changesets;
     private readonly Editing _editing;
     private readonly Decorator _unsaved = new() { Margin = new(0, 0, 16, 0) };
-    private readonly Tap _back, _sideTap;
+    private readonly Tap _back, _sideTap, _uploadTap;
     // The lists that were opened in this environment, those places that know it, and where Back leads.
     private readonly Dictionary<string, ListingPlace> _lists = [];
     private readonly HashSet<IPlace> _entered = [];
@@ -110,6 +110,7 @@ public sealed class MainWindow : Window, IProjectFrame
             // In the project's place the same keys find in the log.
             FindEntryCommand.Create(ShowFindEntry, () => _workspace is not null && Place != _project),
             new("Window", "Pull content from another environment", null, PullContent, () => _workspace is not null && (_operations is not { All.Count: > 0 } read || read.NoPull is null)),
+            new("Window", "Upload a file", null, () => Upload(), () => _workspace is not null),
             new("Window", "Show or hide the sidebar", "Ctrl+B", () => { Settings.Sidebar = !Settings.Sidebar; Sidebar(); Settings.Touch(); }, () => _workspace is null || Place.Side is not null),
             new("Window", "Back to the place before", "Alt+Left", Back, () => _past.Count > 0 && !Place.CanGoBack),
             new("Window", "Light or dark theme", "F6", () => Choose(Ui.Dark ? ThemeChoice.Light : ThemeChoice.Dark)),
@@ -119,6 +120,7 @@ public sealed class MainWindow : Window, IProjectFrame
             new("Window", "Keyboard shortcuts", "F1, ?", ShowShortcuts),
         ];
 
+        _uploadTap = Ui.IconButton(Ui.Upload, "Upload a file", () => Upload());
         _sideTap = Ui.IconButton(Ui.Side, "Show or hide the sidebar", () => Run("Show or hide the sidebar"), "Ctrl+B");
         _back = Ui.IconButton(Ui.Left, "Back to the place before", Back, "Alt+Left");
         _placeBar = new(ChoosePlace);
@@ -126,6 +128,7 @@ public sealed class MainWindow : Window, IProjectFrame
         places.VerticalAlignment = VerticalAlignment.Center;
         var bar = Ui.Box(Ui.Cells("Auto,Auto,Auto,*,Auto", "Auto", _sideTap.At(), _chip.Margin(6).At(1), _through.At(2), places.Margin(14, 0, 8).At(3),
             Ui.Across(2,
+                _uploadTap,
                 Ui.IconButton(Ui.Search, "Run a command", ShowPalette, "Ctrl+P"),
                 Ui.IconButton(Ui.Half, "Light or dark theme", () => Run("Light or dark theme"), "F6"),
                 Ui.IconButton(Ui.Question, "Keyboard shortcuts", ShowShortcuts, "F1")).At(4)), Ui.Raised, new(8, 3), new(0, 0, 0, 1));
@@ -467,6 +470,46 @@ public sealed class MainWindow : Window, IProjectFrame
         Update();
     }
 
+    // Files.
+
+    /// <summary>How a person chooses a file, and where to save one. Checks answer it themselves.</summary>
+    public Func<Task<string?>>? PickFile { get; set; }
+    public Func<string, Task<string?>>? PickSave { get; set; }
+
+    public async Task<string?> PickFileAsync()
+    {
+        try
+        {
+            return PickFile is { } pick ? await pick() : (await StorageProvider.OpenFilePickerAsync(new() { Title = "Choose a file to upload", AllowMultiple = false })).FirstOrDefault()?.TryGetLocalPath();
+        }
+        catch (Exception e) { Say($"No file can be chosen: {e.Message}"); return null; }
+    }
+
+    public async Task<string?> PickSaveAsync(string name)
+    {
+        try
+        {
+            // Without a default extension: one that is added after the question would name a file that nobody was asked about.
+            return PickSave is { } pick ? await pick(name) : (await StorageProvider.SaveFilePickerAsync(new() { Title = "Save as", SuggestedFileName = name, ShowOverwritePrompt = true }))?.TryGetLocalPath();
+        }
+        catch (Exception e) { Say($"No place can be chosen: {e.Message}"); return null; }
+    }
+
+    public Guid? Changeset => _changesets.Current?.Id;
+
+    public async void Upload(string? path = null, FileUse? use = null)
+    {
+        if (_workspace is not { } workspace) { return; }
+        path ??= await PickFileAsync();
+        if (path is null || workspace != _workspace) { return; }
+        if (Place != _operations) { _past.Add((Place, FocusManager?.GetFocusedElement())); }
+        Show(Operations);
+        await Operations.UploadAsync(path, use);
+        Update();
+    }
+
+    public void Return() { if (Place == _operations) { Back(); } }
+
     public void Written() { _changesets.Check(TimeSpan.Zero); _old.UnionWith(_entered); if (_operations is not null) { _old.Remove(_operations); } if (Place != _operations && _old.Remove(Place)) { Place.Renew(); } }
 
     private void Back()
@@ -581,12 +624,25 @@ public sealed class MainWindow : Window, IProjectFrame
     private void OnDrop(object? sender, DragEventArgs e)
     {
         e.Handled = true;
-        var item = e.DataTransfer.TryGetFiles()?.FirstOrDefault();
+        var all = e.DataTransfer.TryGetFiles()?.Take(2).ToList() ?? [];
+        Drop(all.FirstOrDefault(), all.Count > 1);
+    }
+
+    /// <summary>A folder is a project to open, and a file is one to upload.</summary>
+    public void Drop(IStorageItem? item, bool more = false)
+    {
+        if (more) { Say("Drop one file or folder at a time"); return; }
         var path = item?.TryGetLocalPath();
         // The file that makes a folder a project means that folder.
         if (item is IStorageFile && Path.GetFileName(path) == "aronia.json") { path = Path.GetDirectoryName(path); }
-        else if (item is not IStorageFolder) { path = null; }
-        if (path is null) { Say("Drop a project's folder here to open it"); return; }
+        else if (item is IStorageFile && path is not null)
+        {
+            if (_workspace is null) { Say("Open an environment first, to upload a file to it"); }
+            else if (Overlays.Open) { Say("Close what is open first, and drop the file again"); }
+            else { Upload(path); }
+            return;
+        }
+        if (path is null) { Say("Drop a file here to upload it, or a project's folder to open it"); return; }
         OpenProject(path);
     }
 
@@ -788,6 +844,7 @@ public sealed class MainWindow : Window, IProjectFrame
         var places = _ways.Where(w => w.Group == "Places").Select(w => (w.Title["Go to ".Length..], w.Keys, w.Run!)).ToList();
         _placeBar.Show(places, Math.Max(0, places.FindIndex(p => p.Item1 == Place.Title)));
         _back.IsVisible = _past.Count > 0;
+        _uploadTap.IsVisible = _workspace is not null;
         if (_past.Count > 0) { ToolTip.SetTip(_back, Ui.Keys($"Back to {_past[^1].Place.Title} (Alt+Left)")); }
         var environment = _workspace is null ? _environment?.Name : _workspace.Environment.Name + (Production && _workspace.Environment.Name != "production" ? ", production" : "");
         Title = string.Join(" - ", new[] { Place.Subject, _changesets.CurrentName, environment, Product }.Where(t => !string.IsNullOrEmpty(t)));

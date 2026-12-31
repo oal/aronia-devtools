@@ -16,7 +16,11 @@ internal sealed class OperationCatalog(HostSession session)
     private const string NoRoute = "This operation has no HTTP route.";
     private const string UnknownEffect = "This operation has an effect this version doesn't know.";
     private const string NoDryRun = "This operation writes, but it has no dry run.";
-    private const string FilesLater = "This operation needs files, which come later.";
+    private const string NoFileThisWay = "This operation answers with a file in a way that this version doesn't know.";
+
+    /// <summary>The operation that gives an uploaded file. Older hosts don't say that it answers with one.</summary>
+    internal const string UploadedFile = "uploads.file";
+
     private const string BadPath = "This operation's address isn't in the Authoring API.";
     private const string NotAllowed = "You are not allowed to run this operation.";
     private const string NeedAdmin = "Sign in again with admin rights to run this operation.";
@@ -36,7 +40,8 @@ internal sealed class OperationCatalog(HostSession session)
         string Path,
         IReadOnlyList<Input> Inputs,
         Layer Layer,
-        IReadOnlyList<OperationExample> Examples);
+        IReadOnlyList<OperationExample> Examples,
+        bool GivesFile);
 
     private sealed record AccessInfo(IReadOnlySet<string> Operations, IReadOnlySet<string> Scopes);
 
@@ -210,6 +215,7 @@ internal sealed class OperationCatalog(HostSession session)
                 Destructive = item.Destructive,
                 Layer = item.Layer,
                 Examples = item.Examples,
+                GivesFile = item.GivesFile,
                 Blocked = BlockedReason(item, access, needsAdmin),
                 NeedsAdmin = needsAdmin,
             };
@@ -237,9 +243,9 @@ internal sealed class OperationCatalog(HostSession session)
         {
             return NoDryRun;
         }
-        if (item.Name is "uploads.create" or "uploads.file")
+        if (item.GivesFile && (item.Effect != Effect.Read || !item.Method.Equals("GET", StringComparison.OrdinalIgnoreCase)))
         {
-            return FilesLater;
+            return NoFileThisWay;
         }
         if (Below(item.Path) is null)
         {
@@ -276,7 +282,9 @@ internal sealed class OperationCatalog(HostSession session)
             "external" => Effect.External,
             _ => Effect.Unknown,
         };
-        var inputs = ReadInputs(item);
+        // The file isn't part of the input that the host describes, and its example is an empty one.
+        var upload = name == HostFiles.Upload;
+        var inputs = upload ? [new Input(HostFiles.Input, InputKind.File, true) { Description = "The file on this machine to upload." }] : ReadInputs(item);
         var method = "";
         var path = "";
         if (item.TryGetProperty("http", out var http) && http.ValueKind == JsonValueKind.Object)
@@ -304,7 +312,8 @@ internal sealed class OperationCatalog(HostSession session)
             path,
             inputs,
             layer,
-            ParseExamples(item));
+            upload ? [] : ParseExamples(item),
+            name == UploadedFile || JsonValues.Bool(item, "file"));
     }
 
     private static IReadOnlyList<OperationExample> ParseExamples(JsonElement item)

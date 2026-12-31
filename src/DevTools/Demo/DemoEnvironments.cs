@@ -5,12 +5,12 @@ namespace Aronia.DevTools.Demo;
 /// <summary>How slow the made-up hosts are. The checks replace it to decide when each answer comes.</summary>
 public class Pace
 {
-    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>changesets</c>, <c>changeset</c>, <c>save</c>, <c>check</c> or <c>run</c>.</param>
+    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>changesets</c>, <c>changeset</c>, <c>save</c>, <c>check</c>, <c>run</c>, <c>file</c> or <c>upload</c>.</param>
     /// <param name="about">The environment, type or id that is asked for, with <c>@2</c> after it when it is read through the third changeset.</param>
     public virtual Task Wait(string what, string about, CancellationToken ct) => Task.Delay(what switch
     {
         "list" => 10, "open" => 350, "signin" => 2500, "table" => 120, "refresh" => 400, "entry" => 70, "references" => 160, "history" => 110, "listing" => 180, "record" => 90, "more" => 150,
-        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "changesets" => 110, "changeset" => 60, "save" => 130, "check" => 140, "run" => 220, _ => 0,
+        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "changesets" => 110, "changeset" => 60, "save" => 130, "check" => 140, "run" => 220, "file" => 90, "upload" => 160, _ => 0,
     }, ct);
 
     /// <summary>Loads a table a bit at a time.</summary>
@@ -167,9 +167,14 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => Operations.ListAsync(ct);
     public Task<Operation> OperationAsync(OperationCall call, CancellationToken ct) => Operations.OperationAsync(call, ct);
     public Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct) => Operations.ReadAsync(call, ct);
+    private DemoUploads? _uploads;
+    public DemoUploads Uploads => LazyInitializer.EnsureInitialized(ref _uploads, () => new DemoUploads(this, Ask, now));
+    public Task<Review> CheckUploadAsync(string file, CancellationToken ct, IProgress<string>? progress = null) => Uploads.CheckAsync(file, ct, progress);
+    public Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => Uploads.LookAsync(call, ct);
+    public Task<FileAnswer> SaveFileAsync(OperationCall call, string path, bool replace, CancellationToken ct, IProgress<string>? progress = null) => Uploads.SaveAsync(path, replace, ct, progress);
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => Operations.CheckAsync(call, ct);
     public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) =>
-        Saves.RunAsync(review, typedName, ct) ?? Operations.RunAsync(review, typedName, ct, progress);
+        Uploads.RunAsync(review, typedName, ct, progress) ?? Saves.RunAsync(review, typedName, ct) ?? Operations.RunAsync(review, typedName, ct, progress);
 
     public void Dispose() => _closed.Cancel();
 }

@@ -25,6 +25,9 @@ public sealed class FormPage : UserPanel
     public FormView Fields { get; }
     public string Words => _words.Text ?? "";
     private bool Reads => _work.Operation.Effect == Core.Effect.Read;
+    private bool Saves => _work.Operation.GivesFile;
+    private bool Uploads => _work.Operation.Name == HostFiles.Upload;
+    private string Go => Saves ? "Save as" : Reads ? "Read" : "Check";
 
     /// <param name="stop">Ends the waiting for a check.</param>
     /// <param name="list">Goes back to the list, which has no room beside this page in a narrow window.</param>
@@ -54,8 +57,8 @@ public sealed class FormPage : UserPanel
         head.HorizontalAlignment = HorizontalAlignment.Left;
         _scroll = Ui.Scroll(Ui.Down(16, head, Fields), new(20, 14, 24, 24));
 
-        _go = Ui.Button(Reads ? "Read" : "Check", go, true);
-        ToolTip.SetTip(_go, Ui.Keys($"{(Reads ? "Read" : "Check")} (Ctrl+Enter)"));
+        _go = Ui.Button(Go, go, true);
+        ToolTip.SetTip(_go, Ui.Keys($"{Go} (Ctrl+Enter)"));
         _stop = Ui.Button("Stop", stop);
         AutomationProperties.SetLiveSetting(_words, AutomationLiveSetting.Polite);
         var foot = Ui.Down(8, _problem, Ui.Cells("Auto,Auto,*", "Auto", _go.At(), _stop.Margin(0).At(1), _words.Margin(12).At(2)));
@@ -97,8 +100,9 @@ public sealed class FormPage : UserPanel
         var checking = _work.Stage == Stage.Checking;
         (_go.IsVisible, _stop.IsVisible) = (!checking, checking);
         var wrong = _work.Draft.Tried ? _work.Draft.Errors.Count : 0;
-        _words.Text = checking ? Reads ? "Reading" : "Checking. The host tries it without changing anything."
+        _words.Text = checking ? _work.Progress is { } progress ? progress : Saves ? "Asking the host for the file" : Uploads ? "Reading the file" : Reads ? "Reading" : "Checking. The host tries it without changing anything."
             : wrong > 0 ? $"{wrong:N0} {(wrong == 1 ? "thing" : "things")} to correct."
+            : Saves ? "The host is asked for the file, and then you choose where to save it." : Uploads ? "The file is read here, and the host is asked whether it has it. You decide after that."
             : Reads ? "It only reads, and changes nothing." : "The host tries it without changing anything. You decide after that.";
         _words.Foreground = wrong > 0 && !checking ? Ui.Bad : Ui.Ink3;
         _back.IsVisible = _work.Draft.Before is not null;

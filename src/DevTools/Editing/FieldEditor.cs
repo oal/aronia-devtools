@@ -33,6 +33,12 @@ public sealed record EditorHelp(Overlays Overlays, Func<IReadOnlyList<string>, T
     /// <summary>Whether something of the model's own stands in the field when it is left out.</summary>
     public bool Starts { get; init; }
 
+    /// <summary>Lets the person choose a file for a field that has one. Null where that can't be done.</summary>
+    public Action? Replace { get; init; }
+
+    /// <summary>Uploads a file that the person chooses, for what waits for it.</summary>
+    public Action<FileUse>? Upload { get; init; }
+
     /// <summary>Whether the notes on a Markdown text show under it. The drawer has them beside its save button, where they are always in sight.</summary>
     public bool Notes { get; init; } = true;
 }
@@ -124,6 +130,7 @@ public sealed class FieldEditor : UserPanel
         _notes.IsVisible = Notes.Count > 0;
     }
 
+    private bool Files => _text.Field.Kind == "blob" && _help.Replace is not null;
     private bool Lines => _text.AsJson || _text.Field.Kind == "richText" || _text.Text?.Contains('\n') == true;
 
     private void Tell()
@@ -138,12 +145,13 @@ public sealed class FieldEditor : UserPanel
         _null.IsVisible = _help.Form ? _help.Starts && !(_text.Null && _text.Said) : !_text.Null || blank;
         var parts = new List<string>();
         if (_text.Field.Kind == "richText") { parts.Add(_text.AsJson ? "JSON" : "Markdown"); }
+        else if (Files) { }
         else if (_text.AsJson) { parts.Add("JSON"); }
         if (blank) { if (_help.Blank!.Length > 0) { parts.Add(_help.Blank); } } else if (_text.Null) { parts.Add("The value is null"); } else if (!_text.Listed && _text.Text is { Length: 0 }) { parts.Add(_text.References ? "An empty list" : "An empty text"); }
         if (_help.Reach is { } reach) { parts.Add(reach); }
         if (_help.Saves is { } saves)
         {
-            parts.Add(_text.References ? _text.IsChanged ? $"Enter {saves}. Space chooses another" : "Enter chooses" : Lines ? Ui.Keys($"Ctrl+S {saves}") : _text.Field.Kind == "text" ? $"Enter {saves}. Shift+Enter breaks the line" : $"Enter {saves}");
+            parts.Add(_text.References || Files ? _text.IsChanged ? $"Enter {saves}. Space chooses another" : "Enter chooses" : Lines ? Ui.Keys($"Ctrl+S {saves}") : _text.Field.Kind == "text" ? $"Enter {saves}. Shift+Enter breaks the line" : $"Enter {saves}");
             parts.Add(_help.Leaves);
         }
         _hint.Text = string.Join(". ", parts);
@@ -151,7 +159,7 @@ public sealed class FieldEditor : UserPanel
     }
 
     private void SetNull() { _text.SetNull(); Again(); }
-    private void Again() { if (_text.Listed || _text.References) { Make(); } _first?.Focus(NavigationMethod.Tab); }
+    private void Again() { if (_text.Listed || _text.References || Files) { Make(); } _first?.Focus(NavigationMethod.Tab); }
 
     private void OnKey(object? sender, KeyEventArgs e)
     {
@@ -166,7 +174,7 @@ public sealed class FieldEditor : UserPanel
             }
             else if (e.KeyModifiers == Ui.Command || (e.KeyModifiers == KeyModifiers.None && !Lines)) { e.Handled = true; Save?.Invoke(); }
         }
-        else if (e.KeyModifiers == KeyModifiers.None && e.Source is Tap tap && _chosen.Contains(tap) && (_text.References ? _text.IsChanged : tap.On)) { e.Handled = true; Save?.Invoke(); }
+        else if (e.KeyModifiers == KeyModifiers.None && e.Source is Tap tap && _chosen.Contains(tap) && (_text.References || Files ? _text.IsChanged : tap.On)) { e.Handled = true; Save?.Invoke(); }
     }
 
     // Controls by kind.
@@ -177,7 +185,7 @@ public sealed class FieldEditor : UserPanel
         var had = _body.IsKeyboardFocusWithin;
         _chosen.Clear();
         (_frame, _tell) = (null, () => { });
-        _body.Child = _text.Listed ? Items(focus) : _text.References ? References() : One(_text.Field, _text.Field.Kind, () => _text.Text, v => _text.Text = v, _text.Field.Key, out _first);
+        _body.Child = _text.Listed ? Items(focus) : _text.References ? References() : Files ? File() : One(_text.Field, _text.Field.Kind, () => _text.Text, v => _text.Text = v, _text.Field.Key, out _first);
         if (had) { _first?.Focus(NavigationMethod.Tab); }
         if (_first is not null) { AutomationProperties.SetName(_first, AutomationProperties.GetName(_first) is { Length: > 0 } own && own != _text.Field.Key ? own.StartsWith(_text.Field.Key + ":", StringComparison.Ordinal) ? own : $"{_text.Field.Key}: {own}" : _text.Field.Key); }
     }
@@ -343,6 +351,28 @@ public sealed class FieldEditor : UserPanel
         var frame = Framed(stack);
         frame.Padding = new(0, 2);
         return Ui.Down(5, frame, choose);
+    }
+
+    /// <summary>The file that a field has, and a way to choose another.</summary>
+    private Control File()
+    {
+        var stack = Ui.Down(1);
+        void Say()
+        {
+            stack.Children.Clear();
+            var (name, about) = HostFiles.Told(_text.Text);
+            stack.Children.Add(Ui.Text(name ?? "null", 13, name is null ? Ui.Ink3 : Ui.Ink, wrap: true));
+            if (about is not null) { stack.Children.Add(Ui.Text(about, 12, Ui.Ink3, wrap: true)); }
+        }
+        _tell = Say;
+        Say();
+        var replace = Ui.Button(_text.Null ? "Choose a file" : "Replace file", _help.Replace!);
+        replace.HorizontalAlignment = HorizontalAlignment.Left;
+        _chosen.Add(replace);
+        _first = replace;
+        var frame = Framed(stack);
+        frame.Padding = new(9, 4);
+        return Ui.Down(5, frame, replace);
     }
 
     private async void Pick()

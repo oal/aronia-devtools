@@ -599,7 +599,10 @@ public sealed class EntryPane : UserPanel
         var text = editing.Open(detail, _entries.Asked(detail.Id), field);
         if (Edit!.Conflicts.ContainsKey(key)) { Fields(null); return; }
         var reach = !field.Localized && detail.Locales.Count > 1 ? $"For all {detail.Locales.Count} languages" : null;
-        _editor = new(text, _entries.Help with { Reach = reach, Notes = false });
+        var kind = _entries.Type(detail.Type)?.AssetKind;
+        Action? replace = field.Kind != "blob" || _entries.Help.Upload is not { } upload ? null
+            : () => upload(new($"To replace the file of {detail.Title ?? "an entry"}. It becomes a draft when you save it there.", kind, file => Took(detail, field, file)));
+        _editor = new(text, _entries.Help with { Reach = reach, Notes = false, Replace = replace });
         _editor.Save += SaveNow;
         _editor.Noted += Bar_;
         _editor.Closed += () => Shut(true);
@@ -613,6 +616,20 @@ public sealed class EntryPane : UserPanel
         _editing.UpdateLayout();
         _editor.Enter(ask: true);
         _editing.BringIntoView();
+    }
+
+    /// <summary>The host has the file that a field waited for, wherever this pane has gone since. It is a text like any other, and saved as one.</summary>
+    /// <returns>Whether it is another file than the entry has.</returns>
+    private bool Took(EntryDetail asked, FieldInfo field, HostFile file)
+    {
+        var (editing, now) = (_entries.Editing, _detail is { } shown && shown.Id == asked.Id && shown.Locale == asked.Locale ? _detail : null);
+        var detail = now ?? editing.Of(asked.Id, asked.Locale)?.Read ?? asked;
+        var text = editing.Open(detail, _entries.Asked(detail.Id), field);
+        // The file that is there keeps its name and its focal point, which are part of the value.
+        var same = HostFiles.Is(text.Base.Raw, file);
+        if (!HostFiles.Is(text.Text, file)) { text.Text = same && JsonEdit.TryRead(text.Base.Raw!, out var there, out _) ? JsonEdit.Pretty(there) : file.Json; }
+        if (now is not null && _open != field.Key) { Open(field.Key); }
+        return !same;
     }
 
     private void Offer(string text, string? label = null, Action? run = null) { _offer = (text, label, run); Bar_(); _bar.BringIntoView(); }

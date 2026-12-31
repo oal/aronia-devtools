@@ -54,7 +54,7 @@ public sealed class ContentPlace : IPlace, IEntries
     private string? _as;
     // Where the person was in the list before it was read through another changeset, until the same rows are there again.
     private Left? _left;
-    private sealed record Left(Guid Selected, Guid Top, double Past, double X, int Lane);
+    private sealed record Left(Guid Selected, Guid Top, double Past, double X, int Lane, bool Seen);
     // The rows that were picked then, which come back as they are read.
     private IReadOnlyList<Guid>? _pickAgain;
     private int _pickedAgain;
@@ -106,7 +106,7 @@ public sealed class ContentPlace : IPlace, IEntries
     public ContentPlace(IFrame frame, Editing editing)
     {
         (_frame, _editing) = (frame, editing);
-        Help = new(frame.Overlays, types => _workspace is { } w ? FindEntry.PickOfAsync(_frame, w, types, CancellationToken.None) : Task.FromResult<FoundEntry?>(null));
+        Help = new(frame.Overlays, types => _workspace is { } w ? FindEntry.PickOfAsync(_frame, w, types, CancellationToken.None) : Task.FromResult<FoundEntry?>(null)) { Upload = use => _frame.Upload(use: use) };
         _editing.Changed += edit => _drawer!.Edited(edit);
         _call = new(frame, Cover, () => _bulk!.Tell());
         _bulk = new(frame, editing, Grid, Help, _call, () => CloseBulk(), Written, () => _pickAgain is null ? Task.CompletedTask : _picksBack.Task);
@@ -411,7 +411,7 @@ public sealed class ContentPlace : IPlace, IEntries
         if (Table is { } table && Grid is { Table: not null, SelectedEntry: >= 0 and var row } && _left is null)
         {
             var (top, past) = Grid.TopRow;
-            _left = new(table.Id(row), table.Id(top), past, Grid.ScrollX, Grid.SelectedLane);
+            _left = new(table.Id(row), table.Id(top), past, Grid.ScrollX, Grid.SelectedLane, Grid.InSight);
             if (Grid.Picks) { (_pickAgain, _pickedAgain, _picksBack) = ([.. Grid.Picked().Select(table.Id)], -1, new()); }
         }
         _ = ReadAsync(type, TimeSpan.Zero, again: true);
@@ -429,7 +429,7 @@ public sealed class ContentPlace : IPlace, IEntries
     private void Return(bool complete)
     {
         if (_left is not { } left || Table is not { } table) { return; }
-        var found = Grid.Return(table.RowOf(left.Selected) ?? -1, table.RowOf(left.Top) ?? -1, left.Past, left.X, left.Lane, complete);
+        var found = Grid.Return(table.RowOf(left.Selected) ?? -1, table.RowOf(left.Top) ?? -1, left.Past, left.X, left.Lane, left.Seen, complete);
         if (!found && !complete) { return; }
         _left = null;
         // The entry isn't in this view, so the drawer follows the grid again.
@@ -887,7 +887,7 @@ public sealed class ContentPlace : IPlace, IEntries
     {
         // The person went on to something else.
         if (_visit?.Entry.Id != made.Entry.Id) { _arriving = null; return; }
-        if (table.RowOf(made.Entry.Id) is { } row && Grid.Return(row, -1, 0, 0, Grid.SelectedLane, true))
+        if (table.RowOf(made.Entry.Id) is { } row && Grid.Return(row, -1, 0, 0, Grid.SelectedLane, seen: true, partly: true))
         {
             _arriving = null;
             // The drawer follows the list again, when that shows the same language.

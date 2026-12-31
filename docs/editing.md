@@ -60,7 +60,7 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 | Rich text | Markdown if it reads back as the same document, otherwise JSON, with the reason |
 | `json`, `object(s)`, `component(s)`, `link`, `geo` | JSON of the whole field |
 | `ref`, `refs`, `asset` | The entry picker, limited to the field's types |
-| `blob` | Read-only, with Replace file (package 6) |
+| `blob` | Its name, size and type, with Replace file |
 | Computed, retired, `url`, place, visibility, end time, text over 200,000 characters | Read-only |
 
 - Markdown leaves out underline, heading ids and table alignment (`src/Aronia.Core/Content/MarkdownWriter.cs:34-37`). The CLI has the same check (`src/Aronia.Cli/Plans/PlanValueMapper.cs:1264`).
@@ -73,7 +73,10 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 - **On this machine** the changeset is made when Review is pressed, since the host's check needs one. An empty one that is left behind is found again the next time.
 - A field that is left out gets the type's starting content, and an emptied one doesn't. So the form sends only what was filled in.
 - A new language takes only the fields that languages have of their own. The host gives none to an entry that only the shared draft has, so Review adds the entry to the changeset first. Elsewhere the person is asked for that.
-- **Upload** takes one file. The review shows name, size, host, and whether the host has the file (`uploads.get` by SHA-256). The file is hashed again while it is sent, and a difference stops it. Then the form for the asset entry opens, filled in. The host removes unused files after a day (`docs/spec/10-platform.md:479`). `uploads.file` becomes "Save as".
+- **Upload** takes one file, and its review is the file's name, size, type and SHA-256. A file that the host has isn't sent. The hash is checked again before the last block and the
+  end of the body go out, and the host keeps nothing of a body without its end. An idempotency key doesn't help: the host answers a repeated one with the first file, whatever is sent
+  now. So the answer's hash is compared, and Ask again asks for the file before it sends. A picture with a location is kept without it, and the host finds it by both hashes.
+- **Replace file** uploads for a field. The new file is then a text like any other. The file that is there already keeps its name and focal point. `uploads.file` and other operations that give a file have "Save as".
 
 ### 6. One field in many entries
 
@@ -123,7 +126,7 @@ The catalog decides, never a version number. Editing needs `changeset` and `base
 
 ## Packages
 
-Raw values are kept only for the entry in the drawer, so the table's memory doesn't grow. The contract is in Core's `Editing.cs` and `Fields.cs`. Package 6 adds `CheckUploadAsync`.
+Raw values are kept only for the entry in the drawer, so the table's memory doesn't grow. The contract is in Core's `Editing.cs`, `Fields.cs` and `Files.cs`.
 
 | # | What | Files | Tests | Needs | Who |
 |---|---|---|---|---|---|
@@ -132,10 +135,10 @@ Raw values are kept only for the entry in the drawer, so the table's memory does
 | 3 | **Field values:** schema, raw JSON, Markdown. *Built* | `Workspace`, new `FieldValues`, `copy-cli.sh` | Each kind there and back | 1 | Savant |
 | 4 | **Editing in the drawer.** *Built* | `EntryPane`, `Drawer`, new `Editing/` | UI checks, pictures, `--bench` | 2, 3 | Opus |
 | 5 | **New entry and language.** *Built* | `NewPage`, `NewEntries`, `DemoNew` | Errors at `/fields/x` | 3 | Opus |
-| 6 | **Files** | `Writer`, `HostSession`, `OperationCatalog` | A changed file, 100 MB unbuffered | 2, 5 | Opus |
+| 6 | **Files.** *Built* | `Uploads`, new `Files/`, `HostSession`, `DemoUploads` | A changed file, 100 MB unbuffered | 2, 5 | Opus |
 | 7 | **One field in many entries.** *Built* | `GridView`, `BulkPane`, `ReviewedCall`, `Fields`, `FieldPage`, `DemoFields` | 0, 500 and 501 entries | 2, 3 | Opus |
 
-Only 6 is left. Each package updates the demo and `docs/plan.md`. Someone else reviews 2, 6 and 7.
+All are built. Someone else reviews 2, 6 and 7.
 
 What was learnt on the way:
 

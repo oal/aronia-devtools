@@ -78,7 +78,7 @@ public sealed class OutcomeView : UserPanel
 
     // One for each outcome.
 
-    public static OutcomeView Done(IWorkHelp help, Review review, Outcome.Done done, DateTimeOffset at, Action edit, Action<Guid>? follow, Action<string> copy, Action<Uri> browse, string? title = null, Action? seed = null)
+    public static OutcomeView Done(IWorkHelp help, Review review, Outcome.Done done, DateTimeOffset at, Action edit, Action<Guid>? follow, Action<string> copy, Action<Uri> browse, string? title = null, Action? seed = null, IReadOnlyList<(string Label, Action Run)>? uses = null)
     {
         var name = review.Operation.Name;
         var where = $"{title ?? ReviewView.NameOf(review)} {(review.Work == ProjectWork.WriteSeed ? "from" : "in")} {review.Environment.Name}, at {at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)}.";
@@ -90,6 +90,7 @@ public sealed class OutcomeView : UserPanel
             { SeedNotApplied: true } => new OutcomeView(help, Tone.Bad, Gone, [where, done.Answer.State?.Text], done.Answer with { State = null }, known: name),
             // A pull tells in its state why the content isn't published.
             { Answer.State.Text: { } left } when SyncPull.Is(review.Operation) => new OutcomeView(help, Tone.Attention, "The pull isn't finished", [where, left], done.Answer with { State = null }, known: name),
+            { File: { } file } => new OutcomeView(help, Tone.Good, $"{review.Upload?.Name ?? file.Name} is uploaded", [where, uses is { Count: 0 } ? "This host has no type of asset that can have it." : "The host removes it after a day when no entry has it."], done.Answer, known: name),
             { Repeated: true } => new OutcomeView(help, Tone.Good, "It was already done", [where, "The host had carried out this call when it was asked again, and did nothing twice.", MakesSecret(review) ? "A secret that the call made is only shown the first time, so it isn't here. If you don't have it, make a new one." : null], done.Answer, known: name),
             _ when review.Work == ProjectWork.WriteSeed => new OutcomeView(help, Tone.Good, $"{review.Files:N0} {(review.Files == 1 ? "file was" : "files were")} written", [where, review.WritesTo, done.Answer.State?.Text], done.Answer with { State = null }, known: name),
             { Run: not null } => new OutcomeView(help, Tone.Good, "The host has started it", [where, "It goes on by itself on the host, and isn't finished yet. This page doesn't follow it."], done.Answer, known: name),
@@ -99,7 +100,8 @@ public sealed class OutcomeView : UserPanel
             done.SeedNotApplied && seed is not null ? Ui.Button("Apply the seed", seed, true) : null,
             done.Run is { } run && follow is not null ? Ui.Button("See how it goes", () => follow(run), true) : null,
             done.Answer.Actions.OfType<PageAction>().FirstOrDefault() is { } page ? Ui.Button(page.Label, () => browse(page.Page), true) : null,
-            Ui.Button(Back_(review.Work, "Back to the input"), () => { if (view.Leaves()) { edit(); } }));
+            uses is not { Count: > 0 } ? null : Ui.Across(10, [.. uses.Select((u, i) => Ui.Button(u.Label, u.Run, i == 0))]),
+            Ui.Button(review.Upload is null ? Back_(review.Work, "Back to the input") : "Upload another", () => { if (view.Leaves()) { edit(); } }));
     }
 
     private bool _copied, _warned;
@@ -117,9 +119,9 @@ public sealed class OutcomeView : UserPanel
 
     /// <param name="moved">Whether earlier steps of a pull were done, so that something was changed.</param>
     /// <param name="emptied">Whether a reset had deleted the content before it was refused.</param>
-    public static OutcomeView Refused(IWorkHelp help, Review review, DevToolsException problem, bool doubt, bool moved, Action edit, Action signIn, bool emptied = false, Action? seed = null) =>
-        new OutcomeView(help, Tone.Bad, emptied ? Gone : review.Work is not null ? doubt ? "It was refused this time" : "Nothing was changed" : moved ? "The pull stopped before the end" : doubt ? "The host refused it this time" : "The host refused, and nothing was changed", [problem.Message, Listed(problem.Errors), Hint(problem), doubt && !moved && !emptied ? Doubt : null], null)
-            .With(emptied && seed is not null ? Ui.Button("Apply the seed", seed, true) : null, problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, !emptied) : null, Ui.Button(Back_(review.Work, "Change the input"), edit, !problem.NeedsAdmin && !emptied));
+    public static OutcomeView Refused(IWorkHelp help, Review review, DevToolsException problem, bool doubt, bool moved, Action edit, Action signIn, bool emptied = false, Action? seed = null, Action? again = null) =>
+        new OutcomeView(help, Tone.Bad, review.Upload is { } file ? $"{file.Name} wasn't uploaded" : emptied ? Gone : review.Work is not null ? doubt ? "It was refused this time" : "Nothing was changed" : moved ? "The pull stopped before the end" : doubt ? "The host refused it this time" : "The host refused, and nothing was changed", [problem.Message, Listed(problem.Errors), Hint(problem), doubt && !moved && !emptied ? Doubt : null], null)
+            .With(emptied && seed is not null ? Ui.Button("Apply the seed", seed, true) : null, problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, !emptied) : null, again is null ? null : Ui.Button("Check again", again, !problem.NeedsAdmin), Ui.Button(review.Upload is null ? Back_(review.Work, "Change the input") : "Choose another file", edit, !problem.NeedsAdmin && !emptied && again is null));
 
     /// <param name="moved">As for <see cref="Refused(IWorkHelp, Review, DevToolsException, bool, bool, Action, Action, bool, Action)"/>.</param>
     public static OutcomeView Stale(IWorkHelp help, string message, bool doubt, bool moved, Action edit, Action again, ProjectWork? work = null)
@@ -132,9 +134,9 @@ public sealed class OutcomeView : UserPanel
     public static OutcomeView Unknown(IWorkHelp help, Review review, Outcome.Unknown unknown, Action edit, Action? again, string? title = null)
     {
         var place = Danger.Of(review.EnvironmentKind, review.Environment);
-        var view = new OutcomeView(help, Tone.Attention, "It may have been carried out",
+        var view = new OutcomeView(help, Tone.Attention, review.Upload is null ? "It may have been carried out" : $"{review.Upload.Name} may be uploaded",
             [$"{title ?? ReviewView.NameOf(review)} in {review.Environment.Name}: {unknown.Message}", unknown.Hint ?? (again is null ? "Look at the content before you do it again." : "Asking again sends the same call with the same key, so the host does nothing twice.")], null);
-        return view.With(again is null ? null : view.Sure($"Ask again in {review.Environment.Name}", review.Consent == Consent.Enter, place.Production, again), Ui.Button(Back_(review.Work, "Back to the input"), edit));
+        return view.With(again is null ? null : view.Sure($"Ask again in {review.Environment.Name}", review.Consent == Consent.Enter, place.Production, again), Ui.Button(review.Upload is null ? Back_(review.Work, "Back to the input") : "Choose another file", edit));
     }
 
     /// <summary>A check whose answer didn't say that it was one.</summary>
@@ -158,6 +160,10 @@ public sealed class OutcomeView : UserPanel
         var view = new OutcomeView(help, Tone.Plain, operation.Name, [], answer);
         return view.With(next is null ? null : Ui.Button("Next page", next, true), Ui.Button("Read again", again), Ui.Button("Change the input", edit));
     }
+
+    /// <summary>A file that an operation answered with is on this machine now.</summary>
+    public static OutcomeView Saved(IWorkHelp help, Operation operation, FileAnswer file, Action edit) =>
+        new OutcomeView(help, Tone.Good, $"{file.Name} is saved", [$"{operation.Name}{(file.Size is { } size ? $", {HostFiles.Size(size)}" : "")}."], null).With(Ui.Button("Back to the input", edit, true));
 
     // Secrets.
 

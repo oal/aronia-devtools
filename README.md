@@ -134,6 +134,12 @@ on the environment:
 When no answer comes, the call may have been carried out. "Ask again" sends the same call with the same key, so the host doesn't do it twice. A new review is a new
 call, and says so. A secret, such as a new token, is shown once, with a button that copies it.
 
+## Files
+
+The arrow in the top bar uploads a file, and so does dropping one on the window. The review shows its name, size and type, and whether the host has it already. Then the
+form of a new entry with the file opens. The host removes a file that no entry has after a day. "Replace file" in the drawer uploads one for the field it is in, and
+you save it like any other change. An operation that gives a file, such as `uploads.file`, has "Save as".
+
 ## What is read, and when
 
 A host that supports `select` on `entries.find` gives a page's fields with its list. Older hosts give the fields of one entry for each request, and allow a

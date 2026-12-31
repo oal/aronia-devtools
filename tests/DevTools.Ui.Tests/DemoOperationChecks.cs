@@ -72,7 +72,8 @@ public class DemoOperationChecks
         Assert.Contains(inputs, i => i.Kind == InputKind.Choice && i.Choices.Any(c => JsonDocument.Parse(c.Json).RootElement.ValueKind == JsonValueKind.Number));
         Assert.Contains(operations, o => o.Blocked is not null && !o.NeedsAdmin);
         Assert.Contains(operations, o => o.NeedsAdmin && o.Blocked is not null);
-        Assert.All(operations, operation =>
+        // An example can't name a file on this machine.
+        Assert.All(operations.Where(o => o.Name != HostFiles.Upload), operation =>
         {
             Assert.NotEmpty(operation.Examples);
             Assert.All(operation.Examples, example =>

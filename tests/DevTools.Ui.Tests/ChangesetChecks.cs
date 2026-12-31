@@ -234,14 +234,18 @@ public class ChangesetChecks
         await bed.Go("article words>300");
         bed.Grid.Select(500);
         await bed.Settle();
-        var before = (Selected(bed), bed.Grid.ScrollY, bed.Line.Text);
+        var (before, top) = ((Selected(bed), bed.Line.Text), bed.Grid.ScrollY);
+        Assert.True(bed.Grid.InSight);
         var refreshed = bed.Pace.Count("refresh");
         Demo(bed).Since[First] = state;
         await bed.Press(PhysicalKey.F5);
         await bed.Until(() => Changesets(bed).Current is null && !bed.Place.Busy && bed.Place.Table is not null, "the end");
         Assert.Equal($"Winter opening hours {said}, so content is shown without a changeset again.", Changesets(bed).Told);
         Assert.Contains(said, bed.Texts(bed.Window), StringComparison.Ordinal);
-        Assert.Equal(before, (Selected(bed), bed.Grid.ScrollY, bed.Line.Text));
+        Assert.Equal(before, (Selected(bed), bed.Line.Text));
+        // The message takes room above the list, whose last row is the selected one. It moves up by that much, and no further.
+        Assert.True(bed.Grid.InSight);
+        Assert.InRange(bed.Grid.ScrollY - top, 1, 2 * bed.Grid.RowHeight);
         Assert.NotNull(bed.Find("Changeset: none"));
         // It stays until the person closes it.
         await bed.Rest(200);

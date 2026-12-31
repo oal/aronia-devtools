@@ -1977,7 +1977,16 @@ public sealed class DemoOperations
                 ])
             {
                 Layer = Layer.None,
-                Examples = [Example("Upload a picture", """{ "file": "picture.jpg" }""")],
+            },
+            new("uploads.file",
+                "Download an uploaded file.",
+                Effect.Read,
+                [
+                    new("sha256", InputKind.Text, true) { Description = "The file's SHA-256." },
+                ])
+            {
+                Layer = Layer.None, GivesFile = true,
+                Examples = [Example("A picture", """{ "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }""")],
             },
             new("sync.sources",
                 "List the sources this environment pulls from, with where each pull has come to.",

@@ -148,6 +148,25 @@ public interface IWorkspace : IDisposable
     Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit, CancellationToken ct) =>
         throw new DevToolsException(Failure.Refused, "One field can't be set in many entries here.");
 
+    /// <summary>
+    /// Reads a file on this machine and asks whether the host has it. Nothing is sent, and there is no dry run, since that would send the file twice.
+    /// <see cref="RunAsync"/> sends it. While it is being sent, cancelling stops the call itself and throws: the host keeps nothing, and the review still holds.
+    /// Throws <see cref="DevToolsException"/> when it isn't an ordinary file that can be read. No text here has the file's path.
+    /// </summary>
+    /// <param name="progress">Gets a sentence now and then while a large file is read. Raised on any thread.</param>
+    Task<Review> CheckUploadAsync(string file, CancellationToken ct, IProgress<string>? progress = null) => throw new DevToolsException(Failure.Refused, "Files can't be uploaded here.");
+
+    /// <summary>What the file is that an operation answers with (<see cref="Operation.GivesFile"/>), without reading it. Its name is safe to suggest for a new file.</summary>
+    Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "Files can't be saved here.");
+
+    /// <summary>
+    /// Writes the file that an operation answers with to a path on this machine. It has its name only when all of it is there, and nothing is left behind
+    /// otherwise. Cancelling throws. Any other failure is a <see cref="DevToolsException"/>.
+    /// </summary>
+    /// <param name="replace">Whether the person has agreed to replace the file that is there. Without that, a file that is there is an error.</param>
+    Task<FileAnswer> SaveFileAsync(OperationCall call, string path, bool replace, CancellationToken ct, IProgress<string>? progress = null) =>
+        throw new DevToolsException(Failure.Refused, "Files can't be saved here.");
+
     /// <summary>How long the latest answers from the host took, and how many there were, for the status line.</summary>
     (int Requests, double LastMilliseconds) Traffic { get; }
 }
@@ -176,6 +195,9 @@ public sealed record TypeInfo(string Key, string Label, string Kind, string? Des
 {
     /// <summary>What a new entry of the type needs besides its fields.</summary>
     public NewEntry New { get; init; } = new([], []);
+
+    /// <summary>For an asset: <c>image</c>, <c>video</c>, <c>audio</c>, or <c>file</c>, which takes any. Null when the host doesn't say, and for every other type.</summary>
+    public string? AssetKind { get; init; }
 }
 
 /// <param name="Sites">The ids of the sites that it may belong to, of which it needs one. Empty when it needs none.</param>

@@ -19,6 +19,8 @@ public interface IFormHelp
     Task<IReadOnlyList<Suggested>> SuggestAsync(InputKind kind);
     /// <summary>Lets the person find an entry. Null when they choose none.</summary>
     Task<FoundEntry?> PickEntryAsync();
+    /// <summary>Lets the person choose a file on this machine to upload. Null when they choose none.</summary>
+    Task<string?> PickFileAsync() => Task.FromResult<string?>(null);
     /// <summary>Something in the input is another than it was.</summary>
     void Edited();
 }
@@ -328,11 +330,19 @@ public sealed class FormView : UserPanel
 
         Control inside = box;
         Tap? choose = null;
-        if (kind is InputKind.Entry or InputKind.Type or InputKind.Site or InputKind.Locale or InputKind.Changeset or InputKind.Time)
+        if (kind == InputKind.File)
+        {
+            choose = new Tap(Ui.Text("Choose a file", 12.5, Ui.Accent, FontWeight.Medium), async () => { if (await _help.PickFileAsync() is { } path) { box.Text = path; box.CaretIndex = path.Length; box.Focus(); } }, $"Choose a file for {name}", new(8, 3));
+            ToolTip.SetTip(choose, "Choose a file on this machine (Down)");
+        }
+        else if (kind is InputKind.Entry or InputKind.Type or InputKind.Site or InputKind.Locale or InputKind.Changeset or InputKind.Time)
         {
             var frameless = kind == InputKind.Entry ? Ui.Icon(Ui.Search, Ui.Ink3, 13) : Ui.Icon(Down, Ui.Ink3, 12);
             choose = new Tap(frameless, () => Choose(kind, pointer, box, choose!), kind == InputKind.Entry ? $"Find an entry for {name}" : $"Choose {name}", new(6, 5));
             ToolTip.SetTip(choose, kind == InputKind.Entry ? "Find an entry (Down)" : "Choose (Down)");
+        }
+        if (choose is not null)
+        {
             inside = Ui.Cells("*,Auto", "Auto", box.At(), choose.At(1));
             box.AddHandler(KeyDownEvent, (_, e) => { if (e is { Key: Key.Down, KeyModifiers: KeyModifiers.None }) { e.Handled = true; choose.Run(); } }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         }

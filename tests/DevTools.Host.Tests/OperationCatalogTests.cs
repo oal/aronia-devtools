@@ -231,8 +231,10 @@ public class OperationCatalogTests
         Assert.Null(byName["access.mine"].Blocked);
         Assert.Null(byName["entries.publish"].Blocked);
 
-        Assert.Contains("file", byName["uploads.create"].Blocked, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("file", byName["uploads.file"].Blocked, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(byName["uploads.create"].Blocked);
+        Assert.Equal((HostFiles.Input, InputKind.File, true), Assert.Single(byName["uploads.create"].Inputs) is var file ? (file.Key, file.Kind, file.Required) : default);
+        Assert.True(byName["uploads.file"] is { Blocked: null, GivesFile: true });
+        Assert.False(byName["access.mine"].GivesFile);
         Assert.False(byName["uploads.file"].NeedsAdmin);
 
         Assert.NotNull(byName["entries.delete"].Blocked);

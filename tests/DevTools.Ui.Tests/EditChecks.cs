@@ -458,9 +458,10 @@ public class EditChecks
         await bed.Until(() => bed.Window.Workspace is not null && !bed.Place.Busy, "the same host");
         Assert.NotNull(bed.Find("1 entry not saved"));
         bed.Window.Open(new("staging", DemoEnvironments.Staging, null, true));
-        await bed.Until(() => bed.Find("Save in") is not null, "the question");
-        // The drawer under the question has a Discard of its own once the entry is read.
-        await bed.Click(bed.Window.Overlays.GetVisualDescendants().OfType<Tap>().First(t => bed.Texts(t) == "Discard"));
+        // The drawer behind the card has a Save and a Discard of its own, and a click there means to stay.
+        Tap? Discard() => bed.Window.Overlays.GetVisualDescendants().OfType<Tap>().FirstOrDefault(t => Avalonia.Automation.AutomationProperties.GetName(t) == "Discard");
+        await bed.Until(() => Discard() is not null, "the question");
+        await bed.Click(Discard()!);
         await bed.Until(() => bed.Window.Workspace?.Environment.Name == "staging", "the other host");
         Assert.Null(bed.Find("1 entry not saved"));
     });

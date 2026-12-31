@@ -1,5 +1,6 @@
 using Aronia.DevTools.Core;
 using Aronia.DevTools.Demo;
+using Avalonia.Headless;
 using Avalonia.Input;
 using Xunit;
 
@@ -128,8 +129,12 @@ public class QueryChecks
     {
         await bed.Ready();
         await bed.Go("article kind:guide");
-        await bed.Replace(query);
-        Assert.Contains(problem, bed.Place.Summary);
+        await bed.Press(PhysicalKey.L, Bed.Ctrl);
+        await bed.Press(PhysicalKey.A, Bed.Ctrl);
+        // At once, as when it is pasted. Typed, the half of it before the operator is a search that may be answered first, and has no rows.
+        bed.Window.KeyTextInput(query);
+        // The query is answered on another thread.
+        await bed.Until(() => bed.Place.Summary.Contains(problem, StringComparison.Ordinal), "the problem");
         Assert.True(bed.Grid.Count > 0);
     });
 
