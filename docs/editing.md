@@ -36,7 +36,8 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 - **The base revision is from when the editor was opened**, also after a refresh. The host merges a save unless one of its fields changed since, and then refuses all of it (`E/UpdateEntryHandler.cs:797-827`). It doesn't protect against changes to different fields that disagree in meaning.
 - **Undo:** Ctrl+Z in the text. After a save, one Undo per entry, which sends the values in the host's `undo` as a normal save. Only values of fields that were saved are taken
   from it. There is no Undo when somebody saved the entry again before it was read.
-- **Unsaved text** is kept in memory per host, changeset, entry and language, and never on disk. Leaving the changeset, the environment or the window lists it, with Save, Discard and Stay.
+- **Unsaved text** is kept in memory per host, entry and language, and never on disk. Leaving the changeset, the environment or the window lists it, with Save, Discard and Stay.
+- **An entry that no longer fits the query** after a save stays in the drawer until the person goes on, and the drawer says so.
 - **Unreachable host:** the text stays. After a lost answer, the same call goes once more, then "It may have been saved" and Ask again with the same key. New text for that entry waits until this is settled.
   A refused connection, as while the host restarts, means that nothing was sent, so the person just saves again.
   A save that the host has no result of after ten minutes counts as not saved. A changeset or an added entry is then asked for again, since none of the text was sent. After 23 hours the host has forgotten the key, and the window says that it can't tell.
@@ -131,7 +132,7 @@ Raw values are kept only for the entry in the drawer, so the table's memory does
 | 1 | **Read content as a changeset has it.** *Built* | `Workspace`, `EntryTable`, `MainWindow`, new `ChangesetReading`, `Changesets` | `layer: "shared"`, a late answer after a switch | | Opus |
 | 2 | **Saving**, conflicts, lost answers. *Built* | new `Editing`, `Saving`, `DemoSaves`, `Writer` | Attacks 1 to 8 | 1 | Opus |
 | 3 | **Field values:** schema, raw JSON, Markdown. *Built* | `Workspace`, new `FieldValues`, `copy-cli.sh` | Each kind there and back | 1 | Savant |
-| 4 | **Editing in the drawer** | `EntryPane`, `Drawer`, new `FieldEditor`, `Unsaved` | UI checks, pictures, `--bench` | 2, 3 | Opus |
+| 4 | **Editing in the drawer.** *Built* | `EntryPane`, `Drawer`, new `Editing/` | UI checks, pictures, `--bench` | 2, 3 | Opus |
 | 5 | **New entry and language** | `Form`, `FormView` | Errors at `/fields/x` | 3 | Savant |
 | 6 | **Files** | `Writer`, `HostSession`, `OperationCatalog` | A changed file, 100 MB unbuffered | 2, 5 | Opus |
 | 7 | **One field in many entries** | `GridView`, `Writer`, new `BulkPane` | 0, 500 and 501 entries | 2, 3 | Opus |
@@ -144,17 +145,26 @@ What package 1 leaves for the others:
 - An entry with `FromSharedDraft` has the shared draft's revision. It is never a base revision in the changeset, so the entry is added first.
 - `EntryDetail` in a changeset offers no Publish. Its other buttons name the changeset, and a shared draft has no Update.
 
-What package 2 leaves for package 4:
+What package 2 leaves for package 7:
 
-- `DraftSave.Read` is the `EntryDetail` from when the editor opened. After a save it is `Saved.Entry`, and after a conflict it is `Conflict.Now`. Wait for the answer before the
-  next save of the same entry. If `Saved.Entry` is null, it was saved, and the entry must be read before the next edit.
+- `DraftSave.Read` is the `EntryDetail` from when the editor opened. After a save it is `Saved.Entry`, and after a conflict it is `Conflict.Now`.
 - Look at `EditTarget.Changeset` after each save. When it is another one, the window switches to it.
-- Elsewhere a new changeset is made by a reviewed `changesets.create`, and `EditAsync` then takes the name that was typed for it. So it stays one question. **Add to changeset** is a
-  reviewed `changesets.addEntry`.
-- `Closed` opens the card. The text stays after every outcome but `Saved`. `Refused` has its errors at `/set/key`.
-- A save without an answer is lost when the environment closes, so closing asks first.
-- In the demo the first save of the articles in rows 4, 14 and so on is a conflict, and in rows 7, 17 and so on its answer is lost. A check turns that off with `DemoSaves.Surprises`
-  and says itself what goes wrong. `Pace` has the kind `save`.
+- `Closed` opens the card. The text stays after every outcome but `Saved`.
+- In the demo the first save of the articles in rows 4, 14 and so on is a conflict, and in rows 7, 17 and so on its answer is lost. A check turns that off with `DemoSaves.Surprises`.
+  In rows 4, 14 and so on somebody else also has the entry open.
+
+What package 4 leaves for 5 and 7:
+
+- `FieldText` is what a person has written in one field: its text, and `TryRead`, which gives the JSON for the call or the reason why it can't be read. It has no controls and knows no entry.
+- `FieldEditor` is the control over a `FieldText`, one for every kind. `EditorHelp` gives it the overlays and the entry picker, and says whether Enter saves, which languages the
+  value goes to, and whether the notes on a Markdown text show under it. Give a new entry's fields an empty base value, and put what `TryRead` gives into `fields`.
+- `Editing.MayAsync` makes sure that there is a changeset to write in, and opens `AgreeCard` only when somebody has to agree. A bulk edit has a review of its own, so on
+  production the name would be typed twice. Package 7 should ask for the changeset alone.
+- After a write, `ITable.Saved(EntryDetail)` puts one row right. After a bulk edit, refresh the table instead, since each entry would be read once more.
+- A bulk edit must leave out, or ask about, entries with text in `Editing`, since that text began from the value before.
+- A click on a field counts from press to release, because a `Tap` acts on the press.
+- `Add language` in the drawer opens the operation's form. Package 5 can put its own there.
+- A key takes about 0.2 s in a text of 100,000 characters. Avalonia's text box lays out the whole text for each key.
 
 ## What the review must try
 

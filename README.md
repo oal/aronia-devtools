@@ -1,8 +1,8 @@
 # Aronia DevTools
 
 A desktop app for developers to look through an Aronia host: every type and entry, with its fields, JSON, references and history, and the
-host's changesets, schema, jobs, event handlers, webhooks and redirects. It also runs any of the host's operations from a form, and nothing is written before you have agreed to a
-review of it. It is written in C# with Avalonia, without XAML, and compiles to a native program.
+host's changesets, schema, jobs, event handlers, webhooks and redirects. It edits fields in a changeset, and runs any of the host's operations from a form after you have agreed to a
+review. It is written in C# with Avalonia, without XAML, and compiles to a native program.
 
 ```sh
 dotnet run -c Release --project src/DevTools                  # the environments the Aronia CLI knows
@@ -52,9 +52,30 @@ selected entry and the place in the list stay.
 | `unpublished here`, `deleted here` | is taken off the site, or deleted, when the changeset is published |
 | `shared draft` | was never published, and the changeset has no draft of it. The values are those of the shared draft |
 
-This only reads. When the changeset is published, closed or deleted meanwhile, a message says so and the window shows content without a changeset again. The state is read on a
+When the changeset is published, closed or deleted meanwhile, a message says so and the window shows content without a changeset again. The state is read on a
 refresh, and when the window gets the focus. A new window starts without a changeset, and suggests the last one and the one that `aronia cs use` chose.
 An entry's history and Ctrl+F are the same in and outside a changeset.
+
+### Editing a field
+
+Click a field in the drawer, or move to it and press Enter. Type, and press Enter again. F2 does the same from the grid, for the column you are in. The text is saved as a draft in a
+changeset and never published from here.
+
+| Key | |
+|---|---|
+| Enter | saves a short text, a number, a date or a choice |
+| Ctrl+S | saves everything you have changed in the entry, also Markdown and JSON |
+| Shift+Enter | breaks the line |
+| Escape | closes the editor and keeps the text, marked "Not saved" |
+
+On a development or test host on this machine nothing is asked. The first save goes into the changeset you used last, or into one called "DevTools edits", and the top bar names it.
+Anywhere else a card asks once which changeset to use. Agreeing takes a click, and on production also the environment's name.
+
+Rich text is edited as Markdown. When Markdown can't say all of it, it is JSON, with the reason. References and images are chosen from a list. What can't be edited says why.
+
+When someone else has changed the same field, you see the value from when you opened it, theirs and yours, and choose. Changes to other fields don't get in the way. After a save there is
+an Undo. When no answer comes, "Ask again" finds out whether the text was saved. Text that isn't saved is kept while the app is open, never on disk, and the status line counts it.
+Before you leave the changeset, the host or the app, it asks.
 
 F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd takes the place of Ctrl.
 
@@ -148,7 +169,7 @@ configuration folder. The demo has a `demo.json` of its own. A missing or broken
 
 - `src/DevTools.Core` has the contract between the app and a host, the queries and the facets.
 - `src/DevTools.Host` signs in, reads from a host and sends what a person agreed to.
-- `src/DevTools` is the app. `Frame` has the window, the environments, the commands and the overlays. `Content`, `Records`, `Operations` and `Project` are the places in it, and `Demo` the made-up content.
+- `src/DevTools` is the app. `Frame` has the window, the environments, the commands and the overlays. `Editing` has the editors and what isn't saved. `Content`, `Records`, `Operations` and `Project` are the places in it, and `Demo` the made-up content.
 - `tests/DevTools.Ui.Tests` drives the real window without a screen, and takes pictures of it.
 
 A new place implements `IPlace` and gives its commands. The shortcuts overlay and the command palette are drawn from those.
