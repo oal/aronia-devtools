@@ -83,8 +83,9 @@ public sealed class DemoPages(DemoContent content)
                 for (var j = 0; j < count; j++)
                 {
                     var childRow = (500 + i * 2 + j) % article.Count;
+                    var childStatus = childRow % 4 == 0 ? "unpublished" : childRow % 5 == 0 ? "changed" : "published";
                     pages.Add(new Page(article.Id(childRow), article.Title(childRow), article.Key,
-                        ChangesetOf(j == 0 && i == 0 ? "unpublished" : article.Status(childRow), changeset, i + j + 1), id, false));
+                        ChangesetOf(j == 0 && i == 0 ? "unpublished" : childStatus, changeset, i + j + 1), id, false));
                 }
             }
         }
