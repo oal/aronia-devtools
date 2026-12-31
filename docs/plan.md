@@ -133,6 +133,11 @@ missing or too old, only these actions are off, with the command that installs i
   SIGTERM on Linux and macOS, and isn't started on Windows.
 - The log is kept in memory only.
 
+## Before a macOS version
+
+- A plan that names a file in another case than the file's own finds it there. Such a file could be sent without being listed (`PlanCopy.KeepNamedAsync`). Only read in the
+  code, not tried.
+
 ## Not decided
 
 - Whether the repository is public, its licence, and how the tool is distributed and updated.
