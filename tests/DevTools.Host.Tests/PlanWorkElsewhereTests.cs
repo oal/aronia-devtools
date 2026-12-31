@@ -15,11 +15,11 @@ public sealed partial class PlanWorkTests
 
     private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
-    private void Who(string id = "p1", string name = "Kari (aronia-cli)", string kind = "production", string address = "https://example.com/", string file = "who") =>
-        Says(file, $$$"""{"ok":true,"data":{"actor":{"id":"{{{id}}}","name":"Kari"}},"meta":{"environment":{"name":"{{{address}}}","kind":"{{{kind}}}"},"actor":"{{{name}}}"}}""");
+    private void Who(string id = "p1", string name = "Kari (aronia-cli)", string kind = "production", string address = "https://example.com/", string file = "who", string agent = "false") =>
+        Says(file, $$$"""{"ok":true,"data":{"actor":{"id":"{{{id}}}","name":"Kari","agent":{{{agent}}}}},"meta":{"environment":{"name":"{{{address}}}","kind":"{{{kind}}}"},"actor":"{{{name}}}"}}""");
 
-    private void Tries(string kind = "production", string actor = "Kari (aronia-cli)", string name = "try", string token = "arc_1") =>
-        Says(name, "{\"ok\":true,\"data\":" + Changes + ",\"meta\":{\"environment\":{\"name\":\"x\",\"kind\":\"" + kind + "\"},\"actor\":\"" + actor + "\",\"confirmToken\":\"" + token + "\"}}");
+    private void Tries(string kind = "production", string actor = "Kari (aronia-cli)", string name = "try", string token = "arc_1", bool published = true) =>
+        Says(name, "{\"ok\":true,\"data\":" + (published ? Changes : Changes.Replace("\"published\":true", "\"published\":false", StringComparison.Ordinal)) + ",\"meta\":{\"environment\":{\"name\":\"x\",\"kind\":\"" + kind + "\"},\"actor\":\"" + actor + "\",\"confirmToken\":\"" + token + "\"}}");
 
     /// <summary>The open environment is another than the one on this machine, and the plan names two files and a text.</summary>
     private void GoLive(string kind = "production")
@@ -256,6 +256,8 @@ public sealed partial class PlanWorkTests
         Fails("apply.1", "refused", "approvalRequired", meta: "\"environment\":{\"name\":\"x\",\"kind\":\"production\"}");
         Assert.True(Assert.IsType<Outcome.Refused>(await RunAsAsync(await CheckAsync(ProjectWork.ApplyPlan), "live")).Problem.NeedsApproval);
 
+        Tries(published: false);
+        Tries(name: "apply", published: false);
         var plan = await _work.CheckAsync(_project, _host, ProjectWork.ApplyPlan, _seed, default, publish: false);
         Assert.Contains("Nothing is published, whatever the plan says. Its changeset stays open.", plan.NotShown);
         Assert.IsType<Outcome.Done>(await RunAsAsync(plan, "live"));

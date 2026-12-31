@@ -189,19 +189,25 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             mine.Busy = true;
         }
         Checked? made = null;
-        var left = false;
+        var (left, applied) = (false, false);
         try
         {
             made = await SendThenCheckAsync(mine, ct).ConfigureAwait(false);
+        }
+        catch (DevToolsException e) when (e.MayHaveRun)
+        {
+            // Another try could apply the plan once more.
+            applied = true;
+            throw;
         }
         finally
         {
             lock (mine.Lock)
             {
                 (mine.Busy, left) = (false, mine.Left);
-                mine.Over = made is not null && !left;
+                mine.Over = applied || (made is not null && !left);
             }
-            if (left)
+            if (left || applied)
             {
                 await Task.Run(mine.Copy.Delete, CancellationToken.None).ConfigureAwait(false);
             }
@@ -460,6 +466,11 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         {
             // The files may have taken longer than a review lives, and the plan was tried after them.
             made = At();
+        }
+        if (tried && !JsonValues.Bool(data, "dryRun"))
+        {
+            // The CLI only asks for a dry run, and doesn't look whether it got one.
+            throw new DevToolsException(Failure.Unexpected, "The host didn't say that this was a dry run, so the plan may have been applied.", "Look at the content before you try again.") { MayHaveRun = true };
         }
         // It goes with the real call, also when the plan was too large to try.
         var token = JsonValues.String(meta, "confirmToken") is { Length: > 0 } given ? given : null;

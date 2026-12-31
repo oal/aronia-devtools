@@ -267,7 +267,7 @@ public sealed partial class PlanWorkTests : IAsyncDisposable
     public async Task What_deletes_or_isn_t_known_stands_first_and_asks_for_attention()
     {
         var steps = new[] { "unchanged", "created", "deleted", "updated", "unpublished", "moved", "somethingNew" };
-        var review = await TriedAsync($$"""{"steps":[{{string.Join(",", steps.Select((o, i) => $$"""{"index":{{i}},"action":"set","entry":"e{{i}}","outcome":"{{o}}"}"""))}}],"published":true,"run":null,"warnings":[]}""");
+        var review = await TriedAsync($$"""{"steps":[{{string.Join(",", steps.Select((o, i) => $$"""{"index":{{i}},"action":"set","entry":"e{{i}}","outcome":"{{o}}"}"""))}}],"published":true,"dryRun":true,"run":null,"warnings":[]}""");
         var section = PlaceSample.Section<RecordsSection>(review.Preview, "steps");
         var at = section.Columns.ToList().FindIndex(c => c.Key == "outcome");
         Assert.Equal([("deleted", Tone.Attention), ("unpublished", Tone.Attention), ("somethingNew", Tone.Attention), ("created", Tone.Plain), ("updated", Tone.Plain), ("moved", Tone.Plain), ("unchanged", Tone.Quiet)],
@@ -277,7 +277,7 @@ public sealed partial class PlanWorkTests : IAsyncDisposable
     [Fact]
     public async Task A_step_shows_its_entrys_name_first_when_the_host_gives_it()
     {
-        var review = await TriedAsync("""{"steps":[{"index":0,"action":"create","entry":"e0","outcome":"unchanged","type":"author","key":null,"title":null},{"index":1,"action":"create","entry":"e1","outcome":"updated","type":"article","key":"hello","title":"Hello"}],"published":true,"run":null,"warnings":[]}""");
+        var review = await TriedAsync("""{"steps":[{"index":0,"action":"create","entry":"e0","outcome":"unchanged","type":"author","key":null,"title":null},{"index":1,"action":"create","entry":"e1","outcome":"updated","type":"article","key":"hello","title":"Hello"}],"published":true,"dryRun":true,"run":null,"warnings":[]}""");
         var section = PlaceSample.Section<RecordsSection>(review.Preview, "steps");
         Assert.Equal(["title", "outcome", "type", "key", "action", "entry", "index"], section.Columns.Select(c => c.Key));
         Assert.Equal(["Hello", "updated", "article", "hello", "create", "e1", "1"], section.Records[0].Cells.Select(c => c.Text));
