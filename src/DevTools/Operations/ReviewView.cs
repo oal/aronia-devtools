@@ -210,7 +210,7 @@ public sealed class ReviewView : UserPanel
             // The files must be in sight in a low window too.
             yield return new(34, (_, _) => Ui.Across(12, Ui.Text(name, 16, weight: FontWeight.SemiBold), plan is null ? new Panel() : Up(Ui.Selectable(plan, 13, Ui.Ink, mono: true), VerticalAlignment.Center)).Margin(16, 4, 16, 2));
             yield return new(44, (_, _) => Ui.Down(2, Ui.Text($"Trying the plan sends {Files(review)} to {review.Environment.Name} first", 14, weight: FontWeight.SemiBold, wrap: true),
-                Ui.Selectable($"{HostFiles.Size(review.Sends.Sum(f => f.Size))} in all. No page shows {(review.Sends.Count == 1 ? "it" : "them")} before the plan is applied.", 13.5, Ui.Ink)).Margin(16, 4, 16, 2));
+                Ui.Selectable($"{HostFiles.Size(review.Sends.Sum(f => f.Size))} in all. No page shows {(review.Sends.Count == 1 ? "it" : "them")} before the plan is applied. The plan itself and its texts are sent too.", 13.5, Ui.Ink)).Margin(16, 4, 16, 2));
             yield break;
         }
         yield return new(90, (_, _) => Ui.Down(4,

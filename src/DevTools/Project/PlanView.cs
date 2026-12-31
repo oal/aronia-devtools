@@ -172,7 +172,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
         if (!Inside(path, project.Folder))
         {
             Drop();
-            Turn(PlanStage.Outcome, OutcomeView.NotChecked(this, "That file can't be applied from here", new(Failure.Refused, $"A plan has to be in the project's folder, {project.Folder}.", "Move it there, or apply it in the terminal."), Back, null, _frame.SignInWithAdmin), into: true);
+            Turn(PlanStage.Outcome, OutcomeView.NotChecked(this, "That file can't be applied from here", new(Failure.Refused, $"A plan has to be in the project's folder, {project.Folder}.", _workspace is { Environment.Url.IsLoopback: true } ? "Move it there, or apply it in the terminal." : "Move it there."), Back, null, _frame.SignInWithAdmin), into: true);
             return;
         }
         Start(ProjectWork.ApplyPlan, path);
@@ -277,6 +277,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
     private void Failed(Job job, CancellationTokenSource mine, Exception e, Review? files, string? typed = null)
     {
         var problem = e as DevToolsException ?? new(Failure.Unexpected, e.Message);
+        if (Advice(job, problem.Hint) != problem.Hint) { problem = new(problem.Failure, problem.Message, null, problem) { Errors = problem.Errors, NeedsAdmin = problem.NeedsAdmin, NeedsApproval = problem.NeedsApproval, MayHaveRun = problem.MayHaveRun }; }
         if (problem.MayHaveRun)
         {
             // This must be told whatever the person has done since.
@@ -298,6 +299,9 @@ public sealed class PlanView : UserPanel, IWorkHelp
         Turn(PlanStage.Outcome, OutcomeView.NotChecked(this, what, problem, Back, () => Again(job), _frame.SignInWithAdmin, () => Again(job with { Publish = false }), Login(problem), files, same ? () => _ = SendAsync(job, files!, typed) : null));
         if (!IsEffectivelyVisible) { _frame.Say(what); }
     }
+
+    /// <summary>A hint, unless it says to run the work in a terminal somewhere that isn't this machine. There it would go around the review.</summary>
+    private static string? Advice(Job job, string? hint) => !job.Of.Environment.Url.IsLoopback && hint?.StartsWith("Run it in a terminal", StringComparison.Ordinal) == true ? null : hint;
 
     /// <summary>The command in a hint that signs the project's CLI in.</summary>
     private string? Login(DevToolsException problem) =>
@@ -338,13 +342,13 @@ public sealed class PlanView : UserPanel, IWorkHelp
             Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, run => { if (Same(job)) { _frame.Run(new("runs.get", $"{{\"run\":\"{run}\"}}")); } }, _ => { }, _frame.Browse, job.Title, Seed),
             Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, false, Back, SignIn, r.SeedNotApplied, Seed, unpublished: job.Work == ProjectWork.ApplyPlan ? () => Again(job with { Publish = false }) : null, command: Login(r.Problem)),
             Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, false, Back, () => Again(job), job.Work),
-            Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, _review is null ? null : () => _ = RunAsync(job, typed), job.Title),
+            Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u with { Hint = Advice(job, u.Hint) }, Back, _review is null ? null : () => _ = RunAsync(job, typed), job.Title),
             _ => throw new InvalidOperationException(),
         });
         if (!IsEffectivelyVisible) { _frame.Say($"{job.Title}: {Outcome?.Heading}"); }
         _frame.Update();
-        // Only what is done whole lets the window close by itself.
-        ended.SetResult(outcome is Core.Outcome.Done { SeedNotApplied: false });
+        // Only what is done whole, and as the review said, lets the window close by itself.
+        ended.SetResult(outcome is Core.Outcome.Done { SeedNotApplied: false, Answer.State: not { Tone: Tone.Bad } });
         // The host no longer knows the person, and what came of the reset is seen first.
         if (outcome is Core.Outcome.Refused { SeedNotApplied: false, Problem: { Failure: Failure.NotSignedIn } lost } && Same(job)) { Lost(lost); }
     }

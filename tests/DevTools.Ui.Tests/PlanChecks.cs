@@ -35,16 +35,28 @@ public class PlanChecks
         public async Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct, bool publish = true)
         {
             lock (Plans) { Plans.Add(plan); }
+            Fail();
             // As a host side that has its answer when the person stops: the review was made all the same.
             var review = await inner.CheckAsync(project, workspace, work, plan, CancellationToken.None, publish);
             lock (Plans) { Made.Add(review); }
             return review;
         }
-        public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<WorkStep>? progress = null) { lock (Plans) { Ran.Add(review); } return inner.RunAsync(review, typedName, ct, progress); }
+        public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<WorkStep>? progress = null)
+        {
+            lock (Plans) { Ran.Add(review); }
+            var outcome = await inner.RunAsync(review, typedName, ct, progress);
+            return Answers?.Invoke(outcome) ?? outcome;
+        }
         public List<string?> Sent { get; } = [];
+        /// <summary>What the next check or sending ends with, instead of its answer.</summary>
+        public DevToolsException? Fails { get; set; }
+        private void Fail() { if (Fails is { } e) { Fails = null; throw e; } }
+        /// <summary>What a run answers instead.</summary>
+        public Func<Outcome, Outcome>? Answers { get; init; }
         public async Task<Review> SendFilesAsync(Review review, string? typedName, CancellationToken ct)
         {
             lock (Plans) { Sent.Add(typedName); }
+            Fail();
             var plan = await inner.SendFilesAsync(review, typedName, ct);
             lock (Plans) { Made.Add(plan); }
             return plan;
@@ -90,10 +102,10 @@ public class PlanChecks
 
     internal static Task Ended(Bed bed) => bed.Until(() => Plans(bed).Outcome is not null, "the outcome");
 
-    private static Task Run(string folder, Func<Bed, Counting, Task> check, HeldPace? pace = null, Settings? settings = null, Uri? environment = null, (int, int)? size = null, bool onlyLocal = false)
+    private static Task Run(string folder, Func<Bed, Counting, Task> check, HeldPace? pace = null, Settings? settings = null, Uri? environment = null, (int, int)? size = null, bool onlyLocal = false, Func<Outcome, Outcome>? answers = null)
     {
         pace ??= new();
-        var projects = new Counting(new DemoProjects(pace)) { OnlyLocal = onlyLocal };
+        var projects = new Counting(new DemoProjects(pace)) { OnlyLocal = onlyLocal, Answers = answers };
         return TestApp.Run(async bed => { bed.Window.PickPlan = f => Task.FromResult<string?>(f + "/plans/spring.yaml"); await Open(bed, folder); await check(bed, projects); }, pace, settings ?? ProjectChecks.Trusting(folder), environment, size, projects: projects);
     }
 
@@ -260,7 +272,7 @@ public class PlanChecks
         await Reviewed(bed, Other);
         var (page, files) = (Plans(bed).Review!, Plans(bed).Review!.Review);
         var text = bed.Texts(page);
-        foreach (var told in (string[])["Nothing is sent yet.", "plans/spring.yaml", $"Trying the plan sends 3 files to {name} first", "24 MB in all.", "If you don't go on, the host removes them after a day.", "The plan has a review of its own after that."]) { Assert.Contains(told, text); }
+        foreach (var told in (string[])["Nothing is sent yet.", "plans/spring.yaml", $"Trying the plan sends 3 files to {name} first", "24 MB in all.", "The plan itself and its texts are sent too.", "If you don't go on, the host removes them after a day.", "The plan has a review of its own after that."]) { Assert.Contains(told, text); }
         var rows = Assert.IsType<RecordsSection>(Assert.Single(page.Pane.Detail!.Sections)).Records;
         Assert.Equal(["4.8 MB", "18.2 MB", "962 kB"], rows.Select(r => r.Cells[1].Text));
         Assert.Equal($"Send 3 files to {name} and try the plan", AutomationProperties.GetName(page.Agree));
@@ -417,6 +429,49 @@ public class PlanChecks
         Assert.Equal("Done", Plans(bed).Outcome!.Heading);
         projects.Balanced(late ? 3 : 2);
     });
+
+    [Theory, InlineData("The plan was published all the same."), InlineData("The plan was applied as Jon Sample, and not as Ines Moe.")]
+    public Task What_was_done_against_the_review_is_no_plain_success(string says) => Run("example", async (bed, projects) =>
+    {
+        var closed = false;
+        bed.Window.Closed += (_, _) => closed = true;
+        await Reviewed(bed, Other);
+        bed.Pace.Hold.Add("run:plan");
+        await Agree(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the plan");
+        bed.Window.Close();
+        bed.Pace.Release();
+        await Ended(bed);
+        await bed.Settle();
+        // The window stays, or nobody would learn of it.
+        Assert.False(closed);
+        Assert.Equal("It was done, but not as the review said", Plans(bed).Outcome!.Heading);
+        Assert.StartsWith(says, Plans(bed).Outcome!.Said);
+        await bed.Shot("against-staging-1280", "plans");
+        projects.Balanced(1);
+    }, environment: DemoEnvironments.Staging, answers: o => o is Outcome.Done d ? d with { Answer = d.Answer with { State = new(says, Tone: Tone.Bad) } } : o);
+
+    [Theory, InlineData(false), InlineData(true)]
+    public Task A_dry_run_that_was_none_is_told_and_leaves_nothing_to_send_again(bool sending) => Elsewhere(sending ? "files-missing" : "example", DemoEnvironments.Staging, async (bed, projects) =>
+    {
+        DevToolsException real = new(Failure.Unexpected, "The host didn't say that this was a dry run, so the plan may have been applied.", "Look at the content before you try again.") { MayHaveRun = true };
+        if (sending) { await Reviewed(bed, Other); projects.Fails = real; await Agree(bed); } else { projects.Fails = real; await bed.Click(bed.Button(Other)); }
+        await Ended(bed);
+        Assert.Equal("The check may itself have been carried out", Plans(bed).Outcome!.Heading);
+        Assert.DoesNotContain("Nothing", Plans(bed).Outcome!.Said);
+        Assert.Null(Plans(bed).Outcome!.Again);
+        projects.Balanced(sending ? 1 : 0);
+    });
+
+    [Theory, InlineData("local"), InlineData("staging")]
+    public Task Only_on_this_machine_a_terminal_is_the_advice(string name) => Run("example", async (bed, projects) =>
+    {
+        projects.Fails = new(Failure.Unexpected, "aronia apply took too long, so it was ended.", "Run it in a terminal to see where it stops.");
+        await bed.Click(bed.Button(Seed));
+        await Ended(bed);
+        Assert.Contains("took too long", Plans(bed).Outcome!.Said);
+        Assert.Equal(name == "local", Plans(bed).Outcome!.Said.Contains("terminal", StringComparison.Ordinal));
+    }, environment: name == "local" ? DemoEnvironments.Local : DemoEnvironments.Staging);
 
     [Fact]
     public Task Another_person_in_the_cli_is_told_with_the_command_to_copy() => Elsewhere("other-person", DemoEnvironments.Staging, async (bed, projects) =>

@@ -88,6 +88,8 @@ public sealed class OutcomeView : UserPanel
         {
             // This comes before everything else there is to say of it.
             { SeedNotApplied: true } => new OutcomeView(help, Tone.Bad, Gone, [where, done.Answer.State?.Text], done.Answer with { State = null }, known: name),
+            // It was done, and not as the person agreed to.
+            { Answer.State: { Tone: Tone.Bad, Text: var wrong } } when review.Work is not null => new OutcomeView(help, Tone.Bad, "It was done, but not as the review said", [wrong, where, "Look at the content now."], done.Answer with { State = null }, known: name),
             // Its state tells why the content isn't published, or which files aren't here.
             { Answer.State.Text: { } left } when Stepped.Is(review.Operation) => new OutcomeView(help, Tone.Attention, Unfinished(review.Operation), [where, left], done.Answer with { State = null }, known: name),
             { File: { } file } => new OutcomeView(help, Tone.Good, $"{review.Upload?.Name ?? file.Name} is uploaded", [where, uses is { Count: 0 } ? "This host has no type of asset that can have it." : "The host removes it after a day when no entry has it."], done.Answer, known: name),
