@@ -55,6 +55,10 @@ internal sealed partial class Writer
         internal required Guid? Changeset;
         internal required IReadOnlyList<string> Locales;
         internal required IReadOnlyDictionary<string, string> Fields;
+
+        /// <summary>The fields that are the shared draft's, since the changeset lacks the part they are in. <see cref="Revision"/> says nothing of them.</summary>
+        internal required IReadOnlySet<string> Shared;
+        internal bool Has(Guid changeset, IEnumerable<FieldEdit> edits) => Changeset == changeset && !edits.Any(e => Shared.Contains(e.Key));
     }
 
     /// <summary>One save, with what was sent of it last. <see cref="Call"/> is kept while its answer is unknown.</summary>
@@ -101,7 +105,8 @@ internal sealed partial class Writer
 
     /// <summary>What is kept of an answer to entries.get, for a save on top of it. Null when it has no revision.</summary>
     /// <param name="changeset">The changeset whose values these are, or null for the shared draft.</param>
-    internal static EntryReading? Read(HostSession session, Guid id, string type, Guid? changeset, JsonElement root)
+    /// <param name="shared">The fields whose values are the shared draft's all the same.</param>
+    internal static EntryReading? Read(HostSession session, Guid id, string type, Guid? changeset, IReadOnlySet<string> shared, JsonElement root)
     {
         if (!root.TryGetProperty("sys", out var sys) || RecordReader.Long(sys, "revision") is not { } revision
             || !root.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Object)
@@ -116,7 +121,7 @@ internal sealed partial class Writer
         return new Reading
         {
             Session = session, Id = id, Type = type, Locale = JsonValues.String(root, "locale"), Revision = revision, Changeset = changeset,
-            Locales = RecordReader.Strings(sys, "locales"), Fields = values,
+            Locales = RecordReader.Strings(sys, "locales"), Fields = values, Shared = shared,
         };
     }
 
@@ -394,7 +399,7 @@ internal sealed partial class Writer
         var changeset = leave.Chosen!.Id;
         if (saving.Base?.Changeset != changeset)
         {
-            saving.Base = read.Changeset == changeset && saving.Problem is null ? (changeset, read.Revision) : null;
+            saving.Base = read.Has(changeset, saving.Edits) && saving.Problem is null ? (changeset, read.Revision) : null;
         }
         if (saving.Base is null)
         {
@@ -404,7 +409,7 @@ internal sealed partial class Writer
             {
                 return new SaveOutcome.Refused(Refuse("The host's answer about the entry has no revision, so nothing was sent."));
             }
-            if (here.Changeset != changeset)
+            if (!here.Has(changeset, saving.Edits))
             {
                 if (!Here)
                 {
@@ -414,13 +419,14 @@ internal sealed partial class Writer
                 {
                     w.WriteString("changeset", changeset);
                     w.WriteString("entry", read.Id);
-                    if (read.Locale is not null)
+                    // The host refuses a language that the entry lacks, and any language for a type without them.
+                    w.WriteStartArray("parts");
+                    w.WriteStringValue("invariant");
+                    if (read.Locale is { } locale && here.Locales.Contains(locale))
                     {
-                        w.WriteStartArray("parts");
-                        w.WriteStringValue("invariant");
-                        w.WriteStringValue(read.Locale);
-                        w.WriteEndArray();
+                        w.WriteStringValue(locale);
                     }
+                    w.WriteEndArray();
                 }), ct).ConfigureAwait(false));
                 return null;
             }
