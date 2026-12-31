@@ -725,6 +725,11 @@ public sealed class Workspace : IWorkspace
 
     public Task<Review> CheckUploadAsync(string file, CancellationToken ct, IProgress<string>? progress = null) => _writer.CheckUploadAsync(file, ct, progress);
 
+    public Task<Review> CheckPushAsync(ISource source, PushChoice choice, CancellationToken ct, IProgress<string>? progress = null) => _writer.CheckPushAsync(source, choice, ct, progress);
+
+    /// <summary>The field that titles the entries of a type here. Null when this environment doesn't have the type.</summary>
+    internal string? TitleFieldOf(string type) => _schemaTypes.TryGetValue(type, out var known) ? known.TitleField : null;
+
     public Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => _files.LookAsync(call, ct);
 
     public Task<FileAnswer> SaveFileAsync(OperationCall call, string path, bool replace, CancellationToken ct, IProgress<string>? progress = null) =>

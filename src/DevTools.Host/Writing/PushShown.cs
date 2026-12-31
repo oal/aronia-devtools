@@ -1,0 +1,196 @@
+using System.Text.Json;
+using Aronia.DevTools.Core;
+
+namespace Aronia.DevTools.Host;
+
+/// <summary>An entry that the target didn't take, and why.</summary>
+internal sealed record PushLeft(Guid Id, string Type, string? Title, string Reason, string? Detail);
+
+/// <summary>What the check of a push shows. What a host calls something is only ever in a cell or a fact, cleaned by <see cref="PushPage.Shown"/>, and never in a sentence.</summary>
+internal sealed class PushShown
+{
+    private readonly SourceFeed _feed;
+    private readonly Identity _source;
+    private readonly PushChoice _choice;
+    private readonly bool _readAll, _ending, _publishes, _waits, _pending, _nothingNew;
+    private readonly List<PushLeft> _left;
+    private readonly List<PushFile> _missing;
+    private readonly Dictionary<Guid, (string? Outcome, string? Title)> _tried;
+    private readonly Uri? _approval;
+
+    public PushShown(SourceFeed feed, Identity source, string targetKind, PushChoice choice, IReadOnlyList<PushPage> pages, bool readAll, bool ending, JsonElement answer, Guid? pending,
+        bool waits, bool hasCursor, Uri baseUrl)
+    {
+        (_feed, _source, _choice, _readAll, _ending, _publishes, _pending) = (feed, source, choice, readAll, ending, targetKind == "development", pending is not null);
+        Pages = ending ? [] : pages;
+        var step = Stepping.Text(answer, "step");
+        _waits = step == "awaitingApproval" && (waits || !ending);
+        _left = [.. Left(answer, pages[0].Items)];
+        _missing = step == "missingBlobs" && !ending ? Missing(answer, pages[0]) is { Count: > 0 } files ? files : throw Unknown() : [];
+        if (!ending && step is not ("pushed" or "missingBlobs" or "awaitingApproval"))
+        {
+            throw Unknown();
+        }
+        _tried = Stepping.Items(answer, "applied").Where(a => JsonValues.GuidOf(a, "entry") is not null).GroupBy(a => JsonValues.GuidOf(a, "entry")!.Value)
+            .ToDictionary(g => g.Key, g => (PushPage.Shown(Stepping.Text(g.Last(), "outcome")), PushPage.Shown(Stepping.Text(g.Last(), "title"))));
+        _approval = _waits ? Stepping.PageAt(baseUrl, Stepping.Text(answer, "approvalPath")) : null;
+        _nothingNew = ending && !_waits && pending is null;
+        var from = feed.Environment.Name;
+        NothingToDo = _waits ? "An earlier push waits for approval here, so nothing more can be sent before someone has approved or abandoned it."
+            : _nothingNew ? hasCursor && !choice.Reset ? $"{from} has published nothing since the last push." : $"{from} has no published content to send."
+            : !ending && !_pending && readAll && pages.Count == 1 && _left.Count > 0 && Sent().Count == 0 ? $"Everything that is new in {from} is left out, so there is nothing to send." : null;
+        Told = new PushReview(feed.Environment, source.Kind, choice)
+        {
+            Read = Pages.Sum(p => p.Items.Count),
+            ReadAll = readAll,
+            NotSent = _left.Count,
+            MissingFiles = _missing.Count,
+            MissingBytes = _missing.Sum(f => f.Size),
+            Publishes = _publishes,
+            Waits = _waits,
+            CanTakeTheirs = !choice.Theirs && !ending && _left.Exists(l => l.Reason == "changedHere"),
+            CanSendAll = _nothingNew && hasCursor && !choice.Reset,
+        };
+    }
+
+    public PushReview Told { get; }
+    public string? NothingToDo { get; }
+
+    /// <summary>The pages that are sent, as far as they were read.</summary>
+    public IReadOnlyList<PushPage> Pages { get; }
+
+    private List<PushItem> Sent()
+    {
+        var left = _left.Select(l => l.Id).ToHashSet();
+        return [.. Pages.SelectMany((p, at) => at == 0 ? p.Items.Where(i => !left.Contains(i.Id)) : p.Items)];
+    }
+
+    public RecordDetail Preview()
+    {
+        var facts = new List<Fact>
+        {
+            new("From", new Value(_feed.Environment.Name)), new("Address", new Value(_feed.Environment.Url.GetLeftPart(UriPartial.Path))),
+            new("Calls itself", new Value(_source.Name)), new("Kind", new Value(_source.Kind)),
+        };
+        var sections = new List<Section>();
+        if (_left.Count > 0)
+        {
+            sections.Add(LeftOut(_left, _left.Count));
+        }
+        if (Sent() is { Count: > 0 } sent)
+        {
+            sections.Add(new RecordsSection(PushReview.Entries, "Entries to send", [new("title", ColumnKind.Text), new("type", ColumnKind.Text), new("at the source", ColumnKind.Text), new("here", ColumnKind.Text)],
+                [.. sent.Select(i =>
+                {
+                    var (outcome, title) = _tried.GetValueOrDefault(i.Id);
+                    var name = i.Title ?? title ?? i.Id.ToString();
+                    return new Record(null, [new(name, Target: outcome is "updated" or "unchanged" ? new EntryTarget(new EntryRef(i.Id, i.Type, name)) : null), new(i.Type),
+                        new(i.State, Tone: i.State == "published" ? Tone.Plain : Tone.Attention), new(outcome)]);
+                })]));
+        }
+        if (_missing.Count > 0)
+        {
+            sections.Add(new RecordsSection(PushReview.Files, "Files that are missing here", [new("name", ColumnKind.Text), new("size", ColumnKind.Number), new("sha256", ColumnKind.Text)],
+                [.. _missing.Select(f => new Record(null, [new(f.Name), new(HostFiles.Size(f.Size), f.Size), new(f.Sha256)]))]));
+        }
+        var json = Stepping.Write(w =>
+        {
+            w.WriteString("from", _feed.Environment.Name);
+            w.WriteNumber("entriesRead", Told.Read);
+            w.WriteBoolean("readAll", _readAll);
+            w.WriteNumber("leftOut", _left.Count);
+            w.WriteNumber("missingFiles", _missing.Count);
+            w.WriteBoolean("theirs", _choice.Theirs);
+            w.WriteBoolean("reset", _choice.Reset);
+        });
+        return new RecordDetail("", SyncPush.Name, null, facts, sections, JsonEdit.TryRead(json, out var read, out _) ? JsonValues.Pretty(read) : json)
+        {
+            Actions = _approval is null ? [] : [new PageAction("Approve in admin", _approval)],
+        };
+    }
+
+    public IReadOnlyList<string> NotShown()
+    {
+        var from = _feed.Environment.Name;
+        if (NothingToDo is not null)
+        {
+            return [];
+        }
+        if (_ending)
+        {
+            return [(_publishes ? "This publishes the changeset that an earlier push left here." : "This asks for approval of the changeset that an earlier push left here.") + " What is in it isn't shown: look at the changeset first."];
+        }
+        var said = new List<string>();
+        var later = Pages.Skip(1).SelectMany(p => p.Files.Values).DistinctBy(f => f.Sha256).ToList();
+        if (_missing.Count > 0)
+        {
+            said.Add("No entry was tried, because the files have to be here first. What is wrong with one is only known when it is sent.");
+        }
+        else if (Pages.Count > 1 || !_readAll)
+        {
+            said.Add(Stepping.Said($"Only the first {Pushing.Entries(Pages[0].Items.Count)} could be tried. Of the rest, those that were changed here are left out when it is their turn."));
+        }
+        if (!_readAll)
+        {
+            said.Add(Stepping.Said($"Only {Pushing.Entries(Told.Read)} of {from} were read. The rest is read and sent under this review."));
+        }
+        if (later.Count > 0)
+        {
+            said.Add(Stepping.Said($"The entries after the first page name {Stepping.Count(later.Count, "file")}, {HostFiles.Size(later.Sum(f => f.Size))}. Those that aren't here are sent too."));
+        }
+        if (_left.Count > 0)
+        {
+            said.Add($"An entry that is left out now isn't sent by the next push either, unless it changes again in {from} or everything is sent again.");
+        }
+        if (Pages.Any(p => p.Scrubbed))
+        {
+            said.Add($"{from} hides personal data in what it gives, so placeholders are sent in its place.");
+        }
+        if (_choice.Reset && _pending)
+        {
+            said.Add("An earlier push left a changeset here. This one makes another, and that one stays as it is.");
+        }
+        said.Add((_publishes ? "When all of it is sent, it is published at once" : "When all of it is sent, it waits until someone approves it")
+            + (_pending && !_choice.Reset ? ", together with what an earlier push left in the same changeset." : "."));
+        return said;
+    }
+
+    public static Guid? Changeset(JsonElement answer) => answer.ValueKind == JsonValueKind.Object ? JsonValues.GuidOf(answer, "changeset") : null;
+
+    /// <summary>The files that the target asks for, as the page has them. Null when it asks for one that the page doesn't name.</summary>
+    public static List<PushFile>? Missing(JsonElement answer, PushPage page)
+    {
+        var files = new List<PushFile>();
+        foreach (var asked in Stepping.Items(answer, "missingBlobs").Select(b => Stepping.Text(b, "sha256")).Distinct())
+        {
+            if (asked is null || !page.Files.TryGetValue(asked, out var file))
+            {
+                return null;
+            }
+            files.Add(file);
+        }
+        return files;
+    }
+
+    public static IEnumerable<PushLeft> Left(JsonElement answer, IReadOnlyList<PushItem> items) =>
+        Stepping.Items(answer, "conflicts").Where(c => JsonValues.GuidOf(c, "entry") is not null).Select(c =>
+        {
+            var id = JsonValues.GuidOf(c, "entry")!.Value;
+            var item = items.FirstOrDefault(i => i.Id == id);
+            return new PushLeft(id, item?.Type ?? PushPage.Shown(Stepping.Text(c, "type")) ?? "", item?.Title, PushPage.Shown(Stepping.Text(c, "reason")) ?? "", PushPage.Shown(Stepping.Text(c, "detail"), 1_000));
+        });
+
+    /// <param name="count">How many there were, of which these are kept.</param>
+    public static RecordsSection LeftOut(IReadOnlyList<PushLeft> left, int count) =>
+        new(PushReview.LeftOut, "Left out", [new("title", ColumnKind.Text), new("type", ColumnKind.Text), new("why", ColumnKind.Text), new("detail", ColumnKind.Text)],
+            [.. left.Select(l => new Record(null, [new(l.Title ?? l.Id.ToString(), Target: l.Reason == "changedHere" ? new EntryTarget(new EntryRef(l.Id, l.Type, l.Title)) : null), new(l.Type),
+                new(l.Reason switch
+                {
+                    "changedHere" => "changed here", "missingReference" => "refers to something that isn't here", "unknownType" => "its type isn't here", "invalid" => "can't be published here", var other => other,
+                }, Tone: Tone.Attention), new(l.Detail)]))])
+        {
+            Total = count, Note = count > left.Count ? Stepping.Said($"Only the first {left.Count:N0} of {count:N0} are kept here.") : null,
+        };
+
+    private static DevToolsException Unknown() => new(Failure.Unexpected, "The host gave an answer to the page that this version doesn't know. Nothing was sent.");
+}

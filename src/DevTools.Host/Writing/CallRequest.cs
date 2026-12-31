@@ -31,8 +31,14 @@ internal sealed class CallRequest
     /// <summary>Makes the body of an upload, a new one for each sending. Null for every other call.</summary>
     public Func<UploadBody>? File { get; private init; }
 
+    /// <summary>The body as bytes that are sent as they are, instead of <see cref="Body"/>. A page of a push may have many megabytes.</summary>
+    public byte[]? Bytes { get; private init; }
+
     /// <summary>The same call with a file as its body.</summary>
     public CallRequest With(Func<UploadBody> file) => new(Method, Url, null) { File = file };
+
+    /// <summary>The same call with this JSON as its body, which is neither read nor copied.</summary>
+    public CallRequest With(byte[] json) => new(Method, Url, null) { Bytes = json };
 
     /// <summary>The call's JSON, which must be an object without a property given twice: the host might go by the other one.</summary>
     public static JsonDocument Input(OperationCall call)

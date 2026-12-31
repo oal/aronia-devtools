@@ -173,6 +173,9 @@ public abstract class Review
 
     /// <summary>The file as the host has it already. <see cref="NothingToDo"/> says so then.</summary>
     public HostFile? Known { get; init; }
+
+    /// <summary>Of <see cref="IWorkspace.CheckPushAsync"/>: where it comes from and what it does. <see cref="Call"/> isn't what is sent, so it isn't shown.</summary>
+    public PushReview? Push { get; init; }
 }
 
 /// <summary>

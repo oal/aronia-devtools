@@ -140,6 +140,15 @@ public sealed class Environments : IEnvironments
         }
     }
 
+    public async Task<ISource> SourceAsync(EnvironmentRef environment, CancellationToken ct)
+    {
+        // Its own token and session: a sign-in that is refreshed for one host never reaches the other.
+        var agent = Agent;
+        var tokens = new TokenSource(_context, environment.Url, agent, environment.Name);
+        var token = await tokens.AcquireAsync(ct).ConfigureAwait(false);
+        return new SourceFeed(environment, token, agent, _context.CreateHttpHandler(), tokens.RefreshAsync, timeout: _context.HttpTimeout);
+    }
+
     /// <summary>Signs a person in through the browser (or the local developer on loopback) and stores the user's token as the CLI does.</summary>
     public async Task SignInAsync(EnvironmentRef environment, bool admin, CancellationToken ct)
     {

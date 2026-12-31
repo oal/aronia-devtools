@@ -76,7 +76,7 @@ internal sealed class WriteCall
     private WriteCall(CallRequest request, bool dryRun, string? key, string? confirmToken)
     {
         (Method, Url, Body) = (request.Method, dryRun ? request.DryRunUrl : request.Url, request.Body);
-        (DryRun, _key, _confirmToken) = (dryRun, key, confirmToken);
+        (Bytes, DryRun, _key, _confirmToken) = (request.Bytes, dryRun, key, confirmToken);
         File = request.File is not { } file ? null : dryRun ? throw new InvalidOperationException("An upload has no dry run.") : file();
     }
 
@@ -87,6 +87,9 @@ internal sealed class WriteCall
     public HttpMethod Method { get; }
     public Uri Url { get; }
     public string? Body { get; }
+
+    /// <summary>The JSON it sends instead of a <see cref="Body"/>.</summary>
+    public byte[]? Bytes { get; }
     public bool DryRun { get; }
 
     /// <summary>The file it sends instead of a <see cref="Body"/>.</summary>
@@ -395,7 +398,7 @@ public sealed class HostSession : IDisposable
             {
                 Version = HttpVersion.Version20,
                 VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
-                Content = file is not null ? file : body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"),
+                Content = file is not null ? file : write?.Bytes is { } bytes ? new ByteArrayContent(bytes) { Headers = { ContentType = new("application/json", "utf-8") } } : body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"),
             };
             if (!string.IsNullOrEmpty(token))
             {
