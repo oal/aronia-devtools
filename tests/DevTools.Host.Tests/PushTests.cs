@@ -163,7 +163,7 @@ public class PushTests
         using var stop = new CancellationTokenSource();
         rig.Told.Then = said => { if (said.StartsWith("2 pages", StringComparison.Ordinal)) { stop.Cancel(); } };
         var stopped = Assert.IsType<Outcome.Done>(await rig.RunAsync(await rig.CheckAsync(), ct: stop.Token));
-        Assert.Equal("Stopped before the end, so nothing of it is published. Push again to go on.", stopped.Answer.State!.Text);
+        Assert.Equal("Stopped before the end, so this push has published nothing. Push again to go on.", stopped.Answer.State!.Text);
         Assert.Equal(PushTo.Change, Fact(stopped.Answer, "Changeset"));
         Assert.Empty(rig.To.Published);
 

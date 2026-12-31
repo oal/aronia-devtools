@@ -306,8 +306,11 @@ internal sealed class Pushing : Stepping
     // Pages are counted by themselves, and each file belongs to one.
     private protected override int Most => int.MaxValue;
     private protected override bool MayRepeat => _stage != Stage.Finish;
-    private protected override string CheckAgain => $"What was sent is in a changeset in {_target}, and isn't published. Check again to go on.";
-    private protected override string AfterFailure => $"What was sent stays in a changeset in {_target}, and isn't published. Push again to go on.";
+    private protected override string CheckAgain => _changeset is null ? $"{SoFar} Check again to go on." : $"What was sent is in a changeset in {_target}, and isn't published. Check again to go on.";
+    private protected override string AfterFailure => _changeset is null ? $"{SoFar} Push again to go on." : $"What was sent stays in a changeset in {_target}, and isn't published. Push again to go on.";
+
+    /// <summary>What was done when there is no changeset.</summary>
+    private string SoFar => _sent == 0 ? $"No entry was written in {_target}." : $"No entry was written in {_target}. {(_sent == 1 ? "The file that was sent stays" : "The files that were sent stay")} there.";
 
     /// <summary>Makes the next call ready. Reads the source when that takes it.</summary>
     public async Task<PushStep> NextAsync(IProgress<string>? progress, CancellationToken ct)
@@ -376,7 +379,7 @@ internal sealed class Pushing : Stepping
             case "upToDate" or "awaitingApproval":
                 // Everything was the same there and nothing is left of an earlier push, or that one waits for someone now.
                 _pages += step == "upToDate" ? 1 : 0;
-                return Ending(step);
+                return step == "upToDate" ? Ending(step) : Done(step, $"The changeset of the push waits for approval in {_target}, so {(_pages == 0 ? "this push" : "the rest")} wasn't sent. Push again when someone has approved or abandoned it.");
             default:
                 return Failed($"{_target} gave an answer to a page that this version doesn't know.");
         }
@@ -404,17 +407,19 @@ internal sealed class Pushing : Stepping
         "published" => null,
         "awaitingApproval" => $"The content is in a changeset in {_target}, and isn't published before someone approves it.",
         "abandoned" => $"The changeset of the push was abandoned in {_target}, so nothing of it was published. Its changes only come again when they change at the source, or when everything is sent again.",
+        "upToDate" when _written.Count > 0 => $"Nothing was left to publish here. Someone else has published, emptied or abandoned the changeset in {_target} meanwhile.",
         "upToDate" => _leftOut.Count > 0 ? "Nothing was published, because everything was left out." : "There was nothing to publish.",
         _ => $"{_target} didn't say whether it is published. Look at the changeset.",
     });
 
-    public override Outcome.Done Stopped() => Done(null, "Stopped before the end, so nothing of it is published. Push again to go on.");
+    public override Outcome.Done Stopped() => Done(null, "Stopped before the end, so this push has published nothing. Push again to go on.");
 
     public override Outcome Ended(Outcome step)
     {
         if (step is Outcome.Refused { Problem: { InnerException: HostStatusException { Reason: "revisionMismatch" } } })
         {
-            return new Outcome.Stale(Said($"Someone else has pushed from {_feed.Environment.Name} meanwhile, so the page no longer fits.{(Number > 0 ? " " + CheckAgain : " Nothing was sent. Check again.")}"));
+            return new Outcome.Stale(Said($"Someone else has pushed from {_feed.Environment.Name} meanwhile, so the page no longer fits. {(Number == 0 ? "Nothing was sent. Check again."
+                : _changeset is null ? CheckAgain : $"What was sent is in a changeset in {_target}, which the other push may have published. Check again to go on.")}"));
         }
         if (step is Outcome.Refused { Problem: { InnerException: HostStatusException { Reason: "syncSourceChanged" } } changed })
         {

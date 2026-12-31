@@ -25,6 +25,53 @@ public class PushRunTests
         Assert.Contains("Type the environment's name, main", refused, StringComparison.Ordinal);
     }
 
+    [Theory(Timeout = 20000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFailureAfterOnlyFilesDoesNotSpeakOfAChangeset(bool taken)
+    {
+        using var rig = new PushRig();
+        rig.From.Add("One", "file one");
+        rig.To.First = (sent, number) =>
+        {
+            if (sent.DryRun || sent.Path != "sync/push" || number != 3) { return null; }
+            return taken ? Reply.Json(UploadHost.Problem("conflict", "revisionMismatch", 409, "The page doesn't go on from here."), 409)
+                : Reply.Json(UploadHost.Problem("refused", "missingPermission", 403, "You may not."), 403);
+        };
+        var outcome = await rig.PushAsync();
+        Assert.Single(rig.To.Uploads);
+        Assert.Empty(rig.To.Written);
+        var said = outcome is Outcome.Stale stale ? stale.Message : Assert.IsType<Outcome.Refused>(outcome).Problem is var p ? $"{p.Message} {p.Hint}" : "";
+        Assert.DoesNotContain("in a changeset in main", said, StringComparison.Ordinal);
+        Assert.Contains("file", said, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task TheRestThatWasNotTakenIsToldWhenSomeoneSendsTheChangesetToReview()
+    {
+        using var rig = new PushRig();
+        foreach (var i in Enumerable.Range(0, 6)) { rig.From.Add($"Entry {i}"); }
+        rig.Told.Then = said => { if (said.StartsWith("1 page sent", StringComparison.Ordinal)) { rig.To.Pending = "in_review"; } };
+        var done = await rig.PushAsync();
+        Assert.Equal("2", Fact(done, "Entries written"));
+        Assert.Contains("rest", State(done), StringComparison.Ordinal);
+        Assert.Contains("wasn't sent", State(done), StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task WhatSomeoneElsePublishedMeanwhileIsNotCalledNothing()
+    {
+        using var rig = new PushRig();
+        rig.From.Add("One");
+        rig.From.Add("Two");
+        rig.To.Same.Add(rig.From.Add("Three"));
+        // Someone publishes the changeset between the two pages, and the last page has nothing new.
+        rig.Told.Then = said => { if (said.StartsWith("1 page sent", StringComparison.Ordinal)) { rig.To.Published.AddRange(rig.To.Written); rig.To.Written.Clear(); rig.To.Pending = null; } };
+        var done = await rig.PushAsync();
+        Assert.Equal("2", Fact(done, "Entries written"));
+        Assert.Contains("someone else", State(done), StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact(Timeout = 20000)]
     public async Task AnEntryOnTwoPagesCountsOnce()
     {
@@ -82,6 +129,33 @@ public class PushRunTests
         Assert.Equal(after, rig.To.Real.Count);
         Assert.Contains("step", Assert.IsType<Outcome.Refused>(outcome).Problem.Message, StringComparison.Ordinal);
         rig.Dispose();
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AStopAfterAnyStepSendsNoMoreAndTheNextPushFinishes()
+    {
+        for (var at = 1; at <= 5; at++)
+        {
+            using var rig = new PushRig();
+            rig.From.Add("One", "file one");
+            rig.From.Add("Two");
+            rig.From.Add("Three");
+            using var stop = new CancellationTokenSource();
+            var steps = 0;
+            var review = await rig.CheckAsync();
+            rig.Told.Then = said => { if (said.Contains(" sent: ", StringComparison.Ordinal) && ++steps == at) { stop.Cancel(); } };
+            var stopped = await rig.RunAsync(review, ct: stop.Token);
+            Assert.Equal(at, rig.To.Real.Count);
+            Assert.Equal(at == 5 ? 3 : 0, rig.To.Published.Count);
+            if (at < 5)
+            {
+                Assert.Contains("Stopped before the end", State(stopped), StringComparison.Ordinal);
+                rig.Told.Then = null;
+                Assert.IsType<Outcome.Done>(await rig.PushAsync());
+            }
+            Assert.Equal(3, rig.To.Published.Distinct().Count());
+            Assert.Equal(3, rig.To.Published.Count);
+        }
     }
 
     [Fact(Timeout = 20000)]

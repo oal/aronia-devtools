@@ -468,13 +468,13 @@ public class PushAttackTests
         rig.To.Cursor = null;
         rig.Told.Then = said => { if (said.StartsWith("1 page sent", StringComparison.Ordinal)) { rig.To.Cursor = "1.4"; } };
         stale = Assert.IsType<Outcome.Stale>(await rig.RunAsync(await rig.CheckAsync()));
-        Assert.Contains("What was sent is in a changeset in main, and isn't published. Check again to go on.", stale.Message, StringComparison.Ordinal);
+        Assert.Contains("What was sent is in a changeset in main, which the other push may have published. Check again to go on.", stale.Message, StringComparison.Ordinal);
         Assert.Empty(rig.To.Published);
     }
 
     [Theory(Timeout = 20000)]
     [InlineData("in_review", "isn't published before someone approves it")]
-    [InlineData(null, "There was nothing to publish.")]
+    [InlineData(null, "Someone else has published, emptied or abandoned the changeset in main meanwhile.")]
     public async Task AChangesetThatSomeoneElseTookIsTold(string? state, string says)
     {
         using var rig = new PushRig();
