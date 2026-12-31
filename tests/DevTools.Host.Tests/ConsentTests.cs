@@ -29,7 +29,20 @@ public sealed class ConsentTests
         Assert.Equal(Consent.Click, Consents.For("development", here, Write with { Effect = Effect.Publish, Destructive = true }));
         Assert.Equal(Consent.Click, Consents.For("development", here, Write with { Effect = Effect.Destructive }));
         Assert.Equal(Consent.Enter, Consents.For("development", here, Write with { Effect = Effect.Publish }));
-        Assert.Equal(Consent.Click, Consents.For("development", here, Write with { Name = SyncPull.Name }));
+    }
+
+    [Theory]
+    [InlineData("sync.pull", Consent.Click)]
+    [InlineData("sync.push", Consent.Click)]
+    [InlineData("environment.adopt", Consent.Click)]
+    [InlineData("sync.fetchFiles", Consent.Enter)]
+    public void Enter_agrees_to_fetching_files_and_not_to_a_sync_or_an_adoption(string name, Consent here)
+    {
+        var operation = Write with { Name = name };
+        Assert.Equal(here, Consents.For("development", new Uri("http://localhost:5180/"), operation));
+        Assert.Equal(here, Consents.For("test", new Uri("http://127.0.0.1:5180/"), operation));
+        Assert.Equal(Consent.Click, Consents.For("staging", new Uri("https://staging.example.com/"), operation));
+        Assert.Equal(Consent.Name, Consents.For("production", new Uri("https://admin.example.com/"), operation));
     }
 
     [Theory]

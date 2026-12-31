@@ -583,7 +583,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         var waiting = work.Waiting = new();
         work.Typed = typed;
         var upload = review.Upload is not null;
-        var steps = work.Steps = upload || SyncPull.Is(review.Operation) ? new Steps(waiting, upload) : null;
+        var steps = work.Steps = upload || Stepped.Is(review.Operation) ? new Steps(waiting, upload) : null;
         Turn(work, Stage.Sending);
         Outcome outcome;
         try { outcome = await Task.Run(() => workspace.RunAsync(review, typed, waiting.Token, steps)); }
@@ -607,7 +607,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         catch (Exception e) { outcome = new Outcome.Unknown(e is OperationCanceledException ? "The waiting stopped before the host answered." : e.Message); }
         if (workspace != _workspace) { if (upload) { _frame.Say(Became(review, outcome)); } return outcome; }
         work.Moved |= !upload && steps is { Moved: true };
-        if (work.Moved && outcome is not Core.Outcome.Done { Answer.State: null }) { GoOn(work); }
+        if (work.Moved && SyncPull.Is(work.Operation) && outcome is not Core.Outcome.Done { Answer.State: null }) { GoOn(work); }
         var doubt = work.Doubt;
         // The host has a file once, so a second sending does no harm.
         work.Doubt = !upload && outcome is Core.Outcome.Unknown || (doubt && outcome is not Core.Outcome.Done);
@@ -622,7 +622,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         {
             Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, Follower(workspace, review.Operation), secret => Copy(secret, "the secret"), _frame.Browse, uses: d.File is { } made && work.Use is null ? Uses(made) : null),
             Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, work.Moved, Back, _frame.SignInWithAdmin, again: upload ? CheckAgain : null),
-            Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, work.Moved, Back, CheckAgain),
+            Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, work.Moved, Back, CheckAgain, of: review.Operation),
             Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, () => Send(work, work.Typed)),
             _ => throw new InvalidOperationException(),
         });
