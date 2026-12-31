@@ -241,6 +241,10 @@ public class SyncListingTests
             Source("waiting", "pull", Environment(DatabaseId, "production", "production"), pending: PendingId, caughtUp: true),
             Source("changeset", "pull", Environment(DatabaseId, "production", "production"), pending: PendingId, caughtUp: false),
             Source("unfinished", "pull", Environment(DatabaseId, "production", "production"), pending: null, caughtUp: false),
+            // An earlier pull was published, and the changeset of the latest was abandoned.
+            Source("abandoned", "pull", Environment(DatabaseId, "production", "production"), pending: null, caughtUp: false, lastPublishedAt: "2026-01-01T10:00:00Z"),
+            // Aronia forgets that it was caught up when the changeset is published.
+            Source("published", "push", Environment(DatabaseId, "production", "production"), pending: null, caughtUp: false, lastPublishedAt: "2026-01-02T10:00:01Z"),
             Source("never", "pull", Environment(DatabaseId, "production", "production"), pending: null, caughtUp: false, lastSyncedAt: null),
             Source("done", "pull", Environment(DatabaseId, "production", "production"), pending: null, caughtUp: true)
         ));
@@ -248,13 +252,16 @@ public class SyncListingTests
         using var workspace = await Sample.OpenWorkspaceAsync(host.Handler);
         var list = await workspace.ListAsync("sync", null, CancellationToken.None);
         Assert.Equal(
-            ["waits for approval", "in a changeset", "not finished", "never", "up to date"],
-            Enumerable.Range(0, 5).Select(i => PlaceSample.Cell(list, i, "state").Text));
+            ["waits for approval", "in a changeset", "not finished", "not finished", "published", "never", "up to date"],
+            Enumerable.Range(0, 7).Select(i => PlaceSample.Cell(list, i, "state").Text));
         Assert.Equal(Tone.Attention, PlaceSample.Cell(list, 0, "state").Tone);
         Assert.Equal(Tone.Attention, PlaceSample.Cell(list, 1, "state").Tone);
         Assert.Equal(Tone.Attention, PlaceSample.Cell(list, 2, "state").Tone);
-        Assert.Equal(Tone.Quiet, PlaceSample.Cell(list, 3, "state").Tone);
+        Assert.Equal(Tone.Attention, PlaceSample.Cell(list, 3, "state").Tone);
         Assert.Equal(Tone.Good, PlaceSample.Cell(list, 4, "state").Tone);
+        Assert.Equal(Tone.Quiet, PlaceSample.Cell(list, 5, "state").Tone);
+        Assert.Equal(Tone.Good, PlaceSample.Cell(list, 6, "state").Tone);
+        Assert.Equal("published", (await workspace.RecordAsync("sync", "published", CancellationToken.None)).State?.Text);
     }
 
     [Fact(Timeout = 20000)]

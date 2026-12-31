@@ -23,6 +23,8 @@ internal sealed class PushFrom
     public bool Scrubbed { get; set; }
     public List<string> Items { get; } = [];
     public int PageSize { get; set; } = 2;
+    /// <summary>Gives a first page without entries, as Aronia does when all of them come again later.</summary>
+    public bool EmptyFirst { get; set; }
     public Dictionary<string, byte[]> Files { get; } = [];
     public string Bearer { get; set; } = "source-token";
     /// <summary>Changes a page's JSON. Gets the cursor it was asked for.</summary>
@@ -62,7 +64,7 @@ internal sealed class PushFrom
         var since = UrlQuery.Value(request.RequestUri, "since");
         var at = since is null ? 0 : int.Parse(since.Split('.')[1], System.Globalization.CultureInfo.InvariantCulture);
         if (at > Items.Count) { return Reply.Json(UploadHost.Problem("usage", "badCursor", 400, "No such cursor."), 400); }
-        var next = Math.Min(Items.Count, at + PageSize);
+        var next = EmptyFirst && since is null ? at : Math.Min(Items.Count, at + PageSize);
         return Reply.Json(Page(since, $$"""{"environment":{"id":{{(Database is { } id ? $"\"{id}\"" : "null")}},"name":{{JsonEdit.Text(Name).GetRawText()}},"kind":"staging"},"schema":"{{Schema}}","since":{{Sample.Json(since)}},"items":[{{string.Join(",", Items[at..next])}}],"next":"1.{{next}}","more":{{(next < Items.Count ? "true" : "false")}},"scrubbed":{{(Scrubbed ? "true" : "false")}}}"""));
     }
 }

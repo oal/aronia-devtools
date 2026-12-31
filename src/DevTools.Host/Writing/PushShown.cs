@@ -110,6 +110,8 @@ internal sealed class PushShown
         return [.. Pages.SelectMany(p => p.Items).Where(i => !left.Contains(i.Id)).DistinctBy(i => i.Id)];
     }
 
+    private int Rank(PushItem item) => _tried.GetValueOrDefault(item.Id).Outcome switch { null => 1, "unchanged" => 2, _ => 0 };
+
     public RecordDetail Preview()
     {
         var facts = new List<Fact>
@@ -126,9 +128,10 @@ internal sealed class PushShown
         {
             // Only when an entry says that it isn't for everyone.
             var limited = sent.Exists(i => i.VisibleTo is not null);
-            sections.Add(new RecordsSection(PushReview.Entries, "Entries to send",
+            sections.Add(new RecordsSection(PushReview.Entries, sent.TrueForAll(i => Rank(i) == 2) ? "The same here" : "Entries to send",
                 [new("title", ColumnKind.Text), new("type", ColumnKind.Text), new("at the source", ColumnKind.Text), new("here", ColumnKind.Text), .. limited ? [new RecordColumn("visible to", ColumnKind.Text)] : (RecordColumn[])[]],
-                [.. sent.Select(i =>
+                // What is replaced here must not be hidden below what stays as it is.
+                [.. sent.OrderBy(Rank).Select(i =>
                 {
                     var (outcome, title) = _tried.GetValueOrDefault(i.Id);
                     var name = i.Title ?? title ?? i.Id.ToString();
@@ -176,7 +179,8 @@ internal sealed class PushShown
         }
         else if (Pages.Count > 1 || !_readAll)
         {
-            said.Add(Stepping.Said($"Only the first {Pushing.Entries(Pages[0].Items.Count)} could be tried. Of the rest, those that were changed here are left out when it is their turn."));
+            said.Add(Pages[0].Items.Count == 0 ? "No entry was tried, because the first page has none. Those that were changed here are left out when it is their turn."
+                : Stepping.Said($"Only the first {Pushing.Entries(Pages[0].Items.Count)} could be tried. Of the rest, those that were changed here are left out when it is their turn."));
         }
         if (!_readAll)
         {
