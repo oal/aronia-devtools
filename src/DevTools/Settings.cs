@@ -38,6 +38,8 @@ public sealed class HostSettings
     public Dictionary<string, List<ColumnSetup>> Columns { get; set; } = [];
     /// <summary>The id of the changeset that content was read through last. It is only suggested.</summary>
     public string? Changeset { get; set; }
+    /// <summary>Whether the sidebar shows the pages and not the types.</summary>
+    public bool Pages { get; set; }
 }
 
 /// <summary>What the app remembers between two starts. A file that is missing or can't be read gives the defaults.</summary>

@@ -78,6 +78,8 @@ An action in Sync and in the palette goes straight to its review. Only a pull wi
 
 Sites are the top rows. A branch is read when it is opened, 200 pages a time, with a row to read more. It follows the window's changeset. A click opens the entry in the drawer.
 
+The tree is read only while it is shown. With one site, that site is open from the start. The keyboard stays in the tree when a page opens, and Enter once more goes into the page. A refresh reads each open branch again as far as it was read. After a save the row is changed without a request. From the seventh level each step in is 3 pixels, so that titles keep some room.
+
 ## When something goes wrong
 
 | What | What happens |

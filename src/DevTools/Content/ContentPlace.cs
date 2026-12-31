@@ -17,6 +17,9 @@ public sealed class ContentPlace : IPlace, IEntries
     private readonly GridView _view = new();
     private readonly QueryLine _line;
     private readonly TypeList _types;
+    private readonly PageList _pages = new();
+    private readonly Grid _side;
+    private readonly Tap _typesTab, _pagesTab;
     private readonly Drawer _drawer;
     private readonly Runner _runner;
     private readonly TextBlock _count = Ui.Text("", 13, Ui.Ink, FontWeight.SemiBold), _more = Ui.Text("", 13, Ui.Ink2), _columnsLabel = Ui.Text("Columns", 12.5, Ui.Ink2), _localeLabel = Ui.Text("", 12.5, Ui.Ink2);
@@ -86,12 +89,13 @@ public sealed class ContentPlace : IPlace, IEntries
     public string Icon => Ui.Entry;
     public bool NeedsEnvironment => true;
     public Control View { get; }
-    public Control? Side => _types;
+    public Control? Side => _side;
     public string? Subject => _type?.Key;
     public GridSurface Grid => _view.Surface;
     public QueryLine Line => _line;
     public Drawer Drawer => _drawer;
     public TypeList Types => _types;
+    public PageList Pages => _pages;
     public Runner Runner => _runner;
     public ITable? Table { get; private set; }
     public bool Busy => _runner.Busy || _reading || _refreshing;
@@ -115,7 +119,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _making = new(frame, page => Cover(page, _making), () => _new?.Tell());
         _editing.Learned += Learn;
         // The refresh reads it, and the drawer with it.
-        _editing.Unread += edit => { _known.Remove(edit.Id); Refresh(); };
+        _editing.Unread += edit => { _known.Remove(edit.Id); RefreshAll(); };
         _editing.Wrote += () => { _outdated.UnionWith(_read); if (_type is not null) { _outdated.Remove((_type.Key, _locale, _through?.Id)); } };
         _runner = new(OnAnswer);
         _line = new((text, caret) => _workspace is null ? [] : Suggest.For(_workspace.Types, FirstWord(text).Equals(_type?.Key, StringComparison.OrdinalIgnoreCase) ? Table : null, text, caret));
@@ -129,6 +133,22 @@ public sealed class ContentPlace : IPlace, IEntries
             new("Add a language", (_, d) => AddLanguage(d!, null), (_, d) => d is not null && _editing.Off is null && Lacks(d).Count > 0),
             new("Open its page", (_, d) => _frame.Browse(new Uri(d!.Url!)), (_, d) => Uri.TryCreate(d?.Url, UriKind.Absolute, out var page) && page.Scheme is "http" or "https"),
         ], Turn, CloseDrawer, actions => Actions.Button(_frame, actions));
+
+        (_typesTab, _pagesTab) = (TabOf("Types", false), TabOf("Pages", true));
+        var tabs = Ui.Across(2, _typesTab, _pagesTab).Margin(9, 7, 8, 0);
+        tabs.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.KeyModifiers != KeyModifiers.None) { return; }
+            if (e.Key is Key.Left or Key.Right) { ShowPages(!_host.Pages); (_host.Pages ? _pagesTab : _typesTab).Focus(NavigationMethod.Directional); e.Handled = true; }
+            else if (e.Key == Key.Down && _host.Pages) { _pages.Surface.Focus(NavigationMethod.Directional); e.Handled = true; }
+        });
+        _side = Ui.Cells("*", "Auto,*", tabs.At(), _types.At(0, 1), _pages.At(0, 1));
+        _pages.Opened += OpenPage;
+        _pages.Left += () => Grid.Focus();
+        _pages.Answered += () => _frame.Update();
+        _pages.SignedOut += e => _frame.SignedOut(e);
+        _pages.ChangesetGone += id => ChangesetGone?.Invoke(id);
+        _drawer.Moved += () => _pages.Mark(DrawerOpen ? _drawer.Current?.Id : null);
 
         _line.Changed += OnLine;
         _line.Left += () => { Remember(); Grid.Focus(); };
@@ -165,7 +185,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _newTap = new Tap(Ui.Across(5, Ui.Icon("M8,3.5 L8,12.5 M3.5,8 L12.5,8", Ui.Accent, 13), Ui.Text("New", 12.5, Ui.Accent, FontWeight.SemiBold)), NewEntry, "New entry of this type", new(7, 2));
         ToolTip.SetTip(_newTap, Ui.Keys("New entry of this type (Ctrl+N)"));
         var picked = Ui.Across(4, _setTap, _clearTap);
-        var bar = Ui.Cells("Auto,Auto,*,Auto", "Auto", _count.At(), picked.Margin(10).At(1), _more.At(2), Ui.Across(2, _newTap, _localeTap, _columnsTap, Ui.IconButton(Ui.Refresh, "Refresh", Refresh, "F5"), Ui.IconButton(Ui.Below, "Show or hide the entry", () => { if (DrawerOpen) { CloseDrawer(); } else { OpenDrawer(); } }, "Space")).At(3));
+        var bar = Ui.Cells("Auto,Auto,*,Auto", "Auto", _count.At(), picked.Margin(10).At(1), _more.At(2), Ui.Across(2, _newTap, _localeTap, _columnsTap, Ui.IconButton(Ui.Refresh, "Refresh", RefreshAll, "F5"), Ui.IconButton(Ui.Below, "Show or hide the entry", () => { if (DrawerOpen) { CloseDrawer(); } else { OpenDrawer(); } }, "Space")).At(3));
         AutomationProperties.SetLiveSetting(_more, AutomationLiveSetting.Polite);
         _summary = new Panel { Children = { Ui.Box(bar, Ui.Raised, new(16, 1, 8, 1), new(0, 0, 0, 1)), _progress } };
         _over.Background = Ui.Surface;
@@ -191,9 +211,15 @@ public sealed class ContentPlace : IPlace, IEntries
             new("Query", "Complete a suggestion", "Tab", null),
             new("Query", "Choose among the suggestions, or an earlier query", "Up, Down", null),
             new("Query", "Back to the grid", "Escape", null),
-            new("Query", "Refresh", "F5, Ctrl+R", Refresh, Open),
+            new("Query", "Refresh", "F5, Ctrl+R", RefreshAll, Open),
             new("Query", "Clear the filters", null, () => { if (_type is not null) { Go(_type.Key); } }, HasTable),
             new("Query", "Choose the locale", null, ChooseLocale, () => HasTable() && _workspace!.Locales.Count > 1),
+            new("Pages", "Go to the pages", "Ctrl+Shift+P", () => GoToSide(true), Open),
+            new("Pages", "Go to the types", null, () => GoToSide(false), Open),
+            new("Pages", "Open a branch, or go into it", "Right", null),
+            new("Pages", "Close a branch, or go to the page above", "Left", null),
+            new("Pages", "Open the page, and then go into it", "Enter, Space", null),
+            new("Pages", "First or last row", "Home, End", null),
             new("Grid", "Move between cells", "Arrows, PageUp, PageDown", null),
             new("Grid", "First or last column", "Home, End", null),
             new("Grid", "First or last row", "Ctrl+Home, Ctrl+End", null),
@@ -260,10 +286,12 @@ public sealed class ContentPlace : IPlace, IEntries
         _outdated.Clear();
         (_workspace, _type, _locale, _problem) = (workspace, null, null, null);
         _drawer.Clear();
-        if (workspace is null) { _host = new(); _line.Set(""); _types.Show([]); Say(); return; }
+        if (workspace is null) { _host = new(); _line.Set(""); _types.Show([]); _pages.Enter([], null); ShowPages(false, false); Say(); return; }
         _host = _frame.Settings.Host(workspace.Environment.Url);
         _line.SetRecent(_host.Recent);
         _types.Show(workspace.Types);
+        _pages.Enter(workspace.Sites, workspace.PagesAsync, _through?.Id);
+        ShowPages(_host.Pages, false);
         // Where the person was last time, or the first type that has something to show.
         var last = _host.Recent.FirstOrDefault(r => TypeOf(r) is not null);
         var first = workspace.Types.OrderBy(t => t.Kind switch { "page" => 0, "asset" => 2, _ => 1 }).ThenBy(t => t.Count == 0).FirstOrDefault();
@@ -276,6 +304,42 @@ public sealed class ContentPlace : IPlace, IEntries
         if (_cover is not null && Reviewing.Focus()) { return; }
         if (_new is { } form) { form.Enter(); return; }
         (Table is null && !_reading ? (Action)_line.Take : () => Grid.Focus())();
+    }
+
+    // The sidebar.
+
+    private Tap TabOf(string name, bool pages)
+    {
+        var tab = new Tap(Ui.Text(name, 13, weight: FontWeight.Medium), () => ShowPages(pages), name, new(9, 3));
+        AutomationProperties.SetControlTypeOverride(tab, Avalonia.Automation.Peers.AutomationControlType.TabItem);
+        return tab;
+    }
+
+    /// <param name="keep">Whether the person chose it, for this host and the next time too.</param>
+    private void ShowPages(bool pages, bool keep = true)
+    {
+        (_types.IsVisible, _pages.IsVisible, _typesTab.On, _pagesTab.On) = (!pages, pages, !pages, pages);
+        _pages.Active = pages;
+        if (keep && _host.Pages != pages) { _host.Pages = pages; _frame.Settings.Touch(); }
+    }
+
+    private void GoToSide(bool pages)
+    {
+        ShowPages(pages);
+        if (!_frame.Settings.Sidebar) { _frame.Settings.Sidebar = true; _frame.Settings.Touch(); _frame.Update(); }
+        _side.UpdateLayout();
+        if (pages) { _pages.Surface.Focus(NavigationMethod.Directional); } else { (_type is { } t && _types.Row(t.Key) is { } row ? row : _typesTab).Focus(NavigationMethod.Directional); }
+    }
+
+    /// <summary>Shows a page in the drawer. The keyboard stays in the tree, and Enter once more goes into the page.</summary>
+    private void OpenPage(PageNode page, bool key)
+    {
+        if (DrawerOpen && _new is null && _cover is null && _drawer is { Trail.Count: 1, Current: { } step } && step.Id == page.Id) { if (key) { _drawer.Pane?.Enter(); } return; }
+        if (Reviewing.Stage == Stage.Sending) { _frame.Say("Something is still being sent. Wait for it, or stop it."); return; }
+        CloseNew(false);
+        _call.Leave();
+        Visit(new(new(page.Id, page.Type, page.Title), page.Locale), "the pages", enter: false);
+        _pages.Surface.Focus(key ? NavigationMethod.Directional : NavigationMethod.Pointer);
     }
 
     // The query line.
@@ -384,6 +448,7 @@ public sealed class ContentPlace : IPlace, IEntries
     public void Renew()
     {
         _outdated.UnionWith(_read);
+        _pages.Refresh();
         if (_type is null || Table is null) { return; }
         _outdated.Remove((_type.Key, _locale, _through?.Id));
         Refresh();
@@ -409,6 +474,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _known.Clear();
         _oldest.Clear();
         if (_workspace is null) { return; }
+        _pages.Through(changeset?.Id);
         if (_type is not { } type) { _drawer.Reread(_editing.Moving); return; }
         if (Table is { } table && Grid is { Table: not null, SelectedEntry: >= 0 and var row } && _left is null)
         {
@@ -546,6 +612,9 @@ public sealed class ContentPlace : IPlace, IEntries
         _over.IsVisible = true;
         Say();
     }
+
+    /// <summary>Everything that is shown, as a person asks for it.</summary>
+    private void RefreshAll() { _pages.Refresh(); Refresh(); }
 
     public async void Refresh()
     {
@@ -697,7 +766,8 @@ public sealed class ContentPlace : IPlace, IEntries
     private void Turn() { _frame.Settings.DrawerRight = !_frame.Settings.DrawerRight; if (_dock.Bulk) { _frame.Settings.Touch(); _work.Lay(); return; } SetDrawer(true); if (_drawer.Current is null) { ShowSelected(); } }
 
     /// <summary>Shows an entry that another place refers to. The query and the grid stay as they are.</summary>
-    public void Visit(EntryTarget target, string from)
+    /// <param name="enter">Whether the keyboard goes into it.</param>
+    public void Visit(EntryTarget target, string from, bool enter = true)
     {
         Leave();
         _visit = target;
@@ -707,7 +777,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _drawer.Clear();
         _drawer.Heading = target.Changeset is not null && ChangesetOf(target.Entry.Id) != _through?.Id ? $"Entry, opened from {from} as the changeset has it" : $"Entry, opened from {from}";
         _drawer.Show(new(target.Entry.Id, target.Entry.Type, target.Entry.Title), null, -1, now: true);
-        Dispatcher.UIThread.Post(() => { if (_visit == target) { _drawer.Pane?.Enter(); } }, DispatcherPriority.Background);
+        if (enter) { Dispatcher.UIThread.Post(() => { if (_visit == target) { _drawer.Pane?.Enter(); } }, DispatcherPriority.Background); }
     }
 
     /// <summary>Ends a visit: the drawer follows the grid again.</summary>
@@ -797,6 +867,7 @@ public sealed class ContentPlace : IPlace, IEntries
     private void Written(ChangesetChoice? changeset)
     {
         if (_editing.Took(changeset)) { return; }
+        _pages.Refresh();
         // What is being read now may have begun before it.
         if (_reading || _refreshing) { _again = true; } else { Refresh(); }
     }
@@ -971,6 +1042,7 @@ public sealed class ContentPlace : IPlace, IEntries
         if (LocaleOf(edit.Id) == edit.Asked) { if (!_known.ContainsKey(edit.Id)) { _oldest.Enqueue(edit.Id); } _known[edit.Id] = now; }
         if (saved && Table is { } table && table.Locale == edit.Asked) { table.Saved(now); }
         _drawer.Learn(now);
+        _pages.Learn(now);
         _frame.Update();
     }
 

@@ -44,6 +44,8 @@ public sealed class Drawer : UserPanel
     /// <summary>What a trail of one says of its entry.</summary>
     public string Heading { get => _heading; set { if (_heading != value) { _heading = value; Trail_(); } } }
     public IEnumerable<Control> Actions => _acts.Children;
+    /// <summary>Another entry may be the current one.</summary>
+    public event Action? Moved;
 
     /// <param name="offer">Makes the button for what the host lets the person do with an entry.</param>
     public Drawer(IEntries entries, IReadOnlyList<EntryAction> actions, Action turn, Action close, Func<IReadOnlyList<DetailAction>, Tap?> offer)
@@ -187,6 +189,7 @@ public sealed class Drawer : UserPanel
             _crumbs.Children.Add(crumb);
             if (on) { Avalonia.Threading.Dispatcher.UIThread.Post(() => crumb.BringIntoView()); }
         }
+        Moved?.Invoke();
         _acts.Children.Clear();
         if (Current is not { } step) { return; }
         var detail = Pane?.Detail;
