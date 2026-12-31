@@ -18,6 +18,8 @@ internal sealed class SourceFeed : ISource
     private const int MostStatusBytes = 4 * 1024 * 1024;
     private const int MostErrorBytes = 1024 * 1024;
     private const int EntriesPerPage = 100;
+    private const string FolderName = "aronia-devtools-push-";
+    private static readonly TimeSpan LeftOver = TimeSpan.FromDays(1);
 
     private readonly HostSession _session;
     private readonly int _mostPageBytes;
@@ -143,6 +145,29 @@ internal sealed class SourceFeed : ISource
         }
     }
 
+    /// <summary>Deletes the files that a crash left, by the name of their folder and only when it is older than a day.</summary>
+    public static void DeleteLeftOvers(string root, DateTime now)
+    {
+        try
+        {
+            foreach (var folder in new DirectoryInfo(root).EnumerateDirectories(FolderName + "*").Where(f => f.LinkTarget is null && now - f.LastWriteTimeUtc > LeftOver))
+            {
+                try
+                {
+                    folder.Delete(recursive: true);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // Someone else's, or gone meanwhile.
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The next push tries again.
+        }
+    }
+
     private DevToolsException Another(PushFile file) => new(Failure.Unexpected, $"The file {file.Sha256[..12]} isn't the one that the content names: its size or its SHA-256 is another.");
 
     private DevToolsException NotAPage(string why) => new(Failure.NotAronia, $"Reading from {Environment.Name}: the answer isn't a page of changes that this version can send on. {why}") { AtSource = true };
@@ -153,7 +178,7 @@ internal sealed class SourceFeed : ISource
         {
             ObjectDisposedException.ThrowIf(_closed, this);
             // Only this person can open it.
-            return _folder ??= SavedFile.Local(() => Directory.CreateTempSubdirectory("aronia-devtools-push-").FullName);
+            return _folder ??= SavedFile.Local(() => Directory.CreateTempSubdirectory(FolderName).FullName);
         }
     }
 

@@ -57,7 +57,7 @@ All six make sense in a window. `tree --drafts` is left out, since unpublished p
 
 **What was reviewed is what is sent.** The pages are kept in memory as bytes and sent as they are. Past 5,000 entries, 32 MB or 200 pages the review says how far it read, and the rest goes on under the same review, as a pull does.
 
-**The run** sends a page, sends the files it lacks, sends the page again, and ends with `finish` until the host has no more. A file is first fetched whole to a private temporary folder, where its hash and length are checked while it comes, and only then sent. The folder goes when the source is closed.
+**The run** sends a page, sends the files it lacks, sends the page again, and ends with `finish` until the host has no more. A file is first fetched whole to a private temporary folder, where its hash and length are checked while it comes, and only then sent. The folder goes when the source is closed. One that a crash left goes when a source is opened a day or more later.
 
 - **Every step has a key of its own, and so has a page that is sent again after its files.** With the old key the host answers "files are missing" again from memory.
 - A page may be 64 MB, a file is sent at most twice for a page, and a run takes at most 10,000 pages.

@@ -148,6 +148,7 @@ public sealed class Environments : IEnvironments
             throw new DevToolsException(Failure.Refused, $"ARONIA_TOKEN is set, which is one sign-in for every environment, so {environment.Name} and the one that is open would get each other's. Nothing was sent.",
                 "Start this program without ARONIA_TOKEN, and sign in to both.");
         }
+        _ = Task.Run(() => SourceFeed.DeleteLeftOvers(Path.GetTempPath(), DateTime.UtcNow), CancellationToken.None);
         // Its own token and session: a sign-in that is refreshed for one host never reaches the other.
         var agent = Agent;
         var tokens = new TokenSource(_context, environment.Url, agent, environment.Name);

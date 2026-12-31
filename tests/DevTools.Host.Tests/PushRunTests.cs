@@ -186,4 +186,22 @@ public class PushRunTests
         Assert.Contains("ARONIA_TOKEN", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("env-token", error.ToString(), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void OnlyAnOldFolderOfAPushIsLeftOver()
+    {
+        using var temp = new TempDirectory();
+        var now = DateTime.UtcNow;
+        string Made(string name, double days)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(temp.Path, name)).FullName;
+            File.WriteAllText(Path.Combine(folder, "file"), "made up");
+            Directory.SetLastWriteTimeUtc(folder, now.AddDays(-days));
+            return folder;
+        }
+        var (old, recent, other) = (Made("aronia-devtools-push-old", 2), Made("aronia-devtools-push-new", 0.5), Made("something else", 2));
+        SourceFeed.DeleteLeftOvers(temp.Path, now);
+        Assert.Equal((false, true, true), (Directory.Exists(old), Directory.Exists(recent), Directory.Exists(other)));
+        SourceFeed.DeleteLeftOvers(Path.Combine(temp.Path, "gone"), now);
+    }
 }
