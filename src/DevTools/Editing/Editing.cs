@@ -101,10 +101,10 @@ public sealed class Editing
 
     /// <summary>
     /// What a reviewed call that writes drafts is made with: the changeset as for a save. On this machine nothing is asked. Elsewhere the person agrees to a changeset
-    /// when they haven't, and has then typed the name for this call too. Null when they don't.
+    /// when they haven't. The review still asks for the name on production, since only that shows what is written. Null when they don't.
     /// </summary>
     /// <param name="again">Asks although they have agreed to one, for a host that wants them to.</param>
-    public async Task<Agreement?> ForReviewAsync(bool again = false)
+    public async Task<EditTarget?> ForReviewAsync(bool again = false)
     {
         if (_workspace is not { } workspace) { return null; }
         if (Here)
@@ -113,11 +113,11 @@ public sealed class Editing
             var found = await FoundAsync(workspace);
             if (workspace != _workspace) { return null; }
             Move(found);
-            return new(await TargetAsync(), null);
+            return await TargetAsync();
         }
-        if (!again && _target is { } held) { return new(held, null); }
+        if (!again && _target is { } held) { return held; }
         (_target, _learning, _typed) = (null, null, null);
-        return await AgreeAsync(null) ? new(_target!, _typed) : null;
+        return await AgreeAsync(null) ? _target : null;
     }
 
     // The changeset that is being made, whose answer was lost.
@@ -126,16 +126,16 @@ public sealed class Editing
     private (IWorkspace For, Task<ChangesetChoice?> Way)? _finding;
 
     /// <summary>
-    /// The changeset that something new is checked in, with the environment's name when the person typed it for this. On this machine nothing is asked: it is the one
+    /// The changeset that something new is checked in. On this machine nothing is asked: it is the one
     /// that a save would go to, and it is made when there is none, since a check needs one. An empty one that is left is found again. Null when the person doesn't agree.
     /// </summary>
     /// <param name="again">Asks although they have agreed to one.</param>
-    public async Task<(ChangesetChoice Changeset, string? Typed)?> ForNewAsync(bool again = false)
+    public async Task<ChangesetChoice?> ForNewAsync(bool again = false)
     {
         if (_workspace is not { } workspace) { return null; }
-        if (!Here) { return await ForReviewAsync(again) is { Target.Changeset: { } agreed, Typed: var typed } ? (agreed, typed) : null; }
+        if (!Here) { return (await ForReviewAsync(again))?.Changeset; }
         if (_finding is not { Way.IsCompleted: false } finding || finding.For != workspace) { _finding = finding = (workspace, FindOrMakeAsync(workspace)); }
-        return await finding.Way is { } changeset && workspace == _workspace ? (changeset, null) : null;
+        return await finding.Way is { } changeset && workspace == _workspace ? changeset : null;
     }
 
     private async Task<ChangesetChoice?> FindOrMakeAsync(IWorkspace workspace)

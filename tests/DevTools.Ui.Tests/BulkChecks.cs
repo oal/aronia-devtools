@@ -47,6 +47,7 @@ public class BulkChecks
         await bed.Press(PhysicalKey.Enter);
         await Done(bed);
         await bed.Until(() => !bed.Place.Busy && !bed.Grid.Picks, "the list");
+        Assert.Contains("3 of the 3 picked entries aren't in this list now", bed.Texts(bed.Window));
         // The row that the grid is on now was never chosen for this.
         Assert.Null(bed.Find("Review the change"));
         Assert.Contains("words is set in 3 entries", bed.Texts(Bulk(bed)));
@@ -347,7 +348,7 @@ public class BulkChecks
     });
 
     [Fact]
-    public Task On_production_the_name_is_typed_once() => TestApp.Run(async bed =>
+    public Task On_production_every_review_asks_for_the_name() => TestApp.Run(async bed =>
     {
         await List(bed);
         var last = Last(bed);
@@ -358,10 +359,15 @@ public class BulkChecks
         await bed.Until(() => Card(bed)?.Chosen is not null, "the card");
         await bed.Type("production");
         await Agree(bed);
-        await Agreed(bed);
+        await Reviewed(bed);
         Assert.Equal(last.Id, bed.Window.Changesets.Current?.Id);
-        // The name was typed for this, and still no key agrees to it.
-        Assert.Null(Call(bed).Review!.Name_);
+        // The name on the card was for the changeset. Nobody had seen the entries then.
+        Assert.NotNull(Call(bed).Review!.Name_);
+        Assert.False(Call(bed).Review!.Agree.Allowed);
+        Call(bed).Review!.Name_!.Focus();
+        await bed.Type("production");
+        await Agreed(bed);
+        // No key agrees to it.
         await bed.Press(PhysicalKey.Enter);
         Assert.Equal(Stage.Review, Call(bed).Stage);
         await bed.Click(Call(bed).Review!.Agree);
@@ -369,7 +375,7 @@ public class BulkChecks
         await bed.Until(() => !bed.Place.Busy && bed.Grid.PickedCount == 3, "the list");
         Assert.All(ids, id => Assert.Equal("7", Cell(bed, id, "words")));
 
-        // The next one has no card, so its review asks for the name.
+        // The next one has no card, and its review asks too.
         await Over(bed, "8");
         await bed.Press(PhysicalKey.Enter);
         await Reviewed(bed);

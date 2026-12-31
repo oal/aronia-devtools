@@ -301,7 +301,7 @@ public class NewChecks
     });
 
     [Fact]
-    public Task On_production_the_name_is_typed_once() => TestApp.Run(async bed =>
+    public Task On_production_the_review_asks_for_the_name_too() => TestApp.Run(async bed =>
     {
         await List(bed);
         Last(bed);
@@ -311,8 +311,10 @@ public class NewChecks
         await bed.Until(() => Card(bed)?.Chosen is not null, "the card");
         await bed.Type("production");
         await Agree(bed);
+        await bed.Until(() => Call(bed).Review?.Name_ is not null, "the review");
+        Call(bed).Review!.Name_!.Focus();
+        await bed.Type("production");
         await Agreed(bed);
-        Assert.Null(Call(bed).Review!.Name_);
         // No key does it here.
         await bed.Press(PhysicalKey.Enter);
         Assert.Equal(0, bed.Pace.Asked.Count(a => a == "run:entries.create"));

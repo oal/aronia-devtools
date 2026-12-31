@@ -501,7 +501,8 @@ public sealed class ContentPlace : IPlace, IEntries
         {
             // Until the person picks others.
             if (coming || _pickedAgain.SetEquals(Grid.Picked())) { Grid.Pick(picked.Select(id => q.Table.RowOf(id) ?? -1)); _pickedAgain = [.. Grid.Picked()]; }
-            else { whole = true; }
+            else { (whole, picked) = (true, []); }
+            if (whole && picked.Except(Grid.Picked().Select(q.Table.Id)).Count() is > 0 and var gone) { _frame.Say($"{gone:N0} of the {picked.Count:N0} picked entries {(gone == 1 ? "isn't" : "aren't")} in this list now, and {(gone == 1 ? "isn't" : "aren't")} picked any more"); }
             if (whole || Grid.PickedCount == picked.Count) { NoPicks(); }
         }
         if (_dock.Bulk && _left is null && _pickAgain is null) { _bulk.Picked(); }

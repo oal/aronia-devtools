@@ -230,6 +230,9 @@ public class ReviewedChecks
         await bed.Until(() => Card(bed)?.Chosen is not null, "the card");
         await bed.Type("production");
         await Agree(bed);
+        await BulkChecks.Reviewed(bed);
+        Call(bed).Review!.Name_!.Focus();
+        await bed.Type("production");
         await BulkChecks.Agreed(bed);
         Saves(bed).Colleague(last.Id, changed, "words", "555");
         await bed.Click(Call(bed).Review!.Agree);

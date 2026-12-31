@@ -302,7 +302,6 @@ public sealed class NewPage : UserPanel
         var round = ++_round;
         Tell();
         ChangesetChoice changeset;
-        string? typed;
         try
         {
             var agreed = await _editing.ForNewAsync(again);
@@ -311,15 +310,15 @@ public sealed class NewPage : UserPanel
             string? why = null;
             if (agreed is { } to && _entry is { } of)
             {
-                missing = await _editing.MissingAsync(of.Id, CopiedFrom ?? of.Locale, to.Changeset);
+                missing = await _editing.MissingAsync(of.Id, CopiedFrom ?? of.Locale, to);
                 if (round != _round) { return; }
-                if (missing is not null && (_editing.Here || add)) { why = await _editing.AddAsync(missing, to.Changeset); if (round != _round) { return; } (missing, add) = (null, false); }
+                if (missing is not null && (_editing.Here || add)) { why = await _editing.AddAsync(missing, to); if (round != _round) { return; } (missing, add) = (null, false); }
             }
             (_starting, _finding) = (false, false);
             if (why is not null) { Say(why, Tone.Bad); return; }
             if (missing is not null) { Say($"{_editing.Where} hasn't got this entry yet, and only the shared draft has it.", Tone.Attention, ("Add it and review", () => _ = CheckAsync(false, true))); _foot.Enter(); return; }
             if (agreed is null) { Tell(); if (IsEffectivelyVisible) { Enter(); } return; }
-            (changeset, typed) = agreed.Value;
+            changeset = agreed;
         }
         catch (Exception e) { if (round != _round) { return; } (_starting, _finding) = (false, false); if (!_call.Lost(e)) { Failed(e as DevToolsException ?? new(Failure.Unexpected, e.Message)); } return; }
         input["changeset"] = changeset.Id.ToString();
@@ -328,7 +327,7 @@ public sealed class NewPage : UserPanel
         var call = new OperationCall(operation, input.ToJsonString());
         await _call.CheckAsync(new()
         {
-            Operation = operation, Typed = typed,
+            Operation = operation,
             Check = (workspace, ct) => workspace.CheckAsync(call, ct),
             Title = _ => _entry is null ? $"Create {_type.Key}" : $"Add {language}",
             Sending = "The host makes it as a draft.",

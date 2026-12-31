@@ -23,8 +23,6 @@ public sealed class Wish
     public Action<DevToolsException>? Refused { get; init; }
     /// <summary>Takes these entries out and checks again. Null when it isn't about many entries.</summary>
     public Action<IReadOnlyList<Guid>>? TakeOut { get; init; }
-    /// <summary>The environment's name, once the person has typed it for this. It isn't asked for a second time, unless this is checked again and may show something else.</summary>
-    public string? Typed { get; set; }
 }
 
 /// <summary>
@@ -41,7 +39,7 @@ public sealed class ReviewedCall(IFrame frame, Action<Control?> show, Action cha
     // An earlier call had no answer, so that a refusal now doesn't mean that nothing was changed.
     private bool _doubt;
     // That call, as long as it can be asked about. What is reviewed after it is another one.
-    private (Wish Wish, Review Review)? _lost;
+    private (Wish Wish, Review Review, string? Typed)? _lost;
     // The host that had such a call when it was left.
     private Uri? _doubted;
 
@@ -50,7 +48,7 @@ public sealed class ReviewedCall(IFrame frame, Action<Control?> show, Action cha
     public OutcomeView? Outcome => _page as OutcomeView;
     public Notice? Sending => _page as Notice;
     /// <summary>What was sent without an answer, when the person left its page. Asking again never does it twice.</summary>
-    public string? Unanswered => Stage == Stage.Input && _lost is var (wish, review) ? wish.Title(review) : null;
+    public string? Unanswered => Stage == Stage.Input && _lost is var (wish, review, _) ? wish.Title(review) : null;
 
     public void Enter(IWorkspace? workspace)
     {
@@ -143,25 +141,21 @@ public sealed class ReviewedCall(IFrame frame, Action<Control?> show, Action cha
     }
 
     private ReviewView Page(Wish wish, Review review) =>
-        new(review, this, _doubt, typed => _ = RunAsync(wish, review, typed), Back, () => Again(wish), wish.Title(review), takeOut: wish.TakeOut is { } take && review.TakeOut.Count > 0 ? () => take(review.TakeOut) : null, named: wish.Typed is not null);
-
-    /// <summary>Checks the same once more. A name that was typed was for the review before it.</summary>
-    private void Again(Wish wish) { wish.Typed = null; _ = CheckAsync(wish); }
+        new(review, this, _doubt, typed => _ = RunAsync(wish, review, typed), Back, () => _ = CheckAsync(wish), wish.Title(review), takeOut: wish.TakeOut is { } take && review.TakeOut.Count > 0 ? () => take(review.TakeOut) : null);
 
     /// <summary>Sends the call that had no answer once more, with the same key.</summary>
-    public void AskAgain() { if (_lost is var (wish, review)) { _ = RunAsync(wish, review, null); } }
+    public void AskAgain() { if (_lost is var (wish, review, typed)) { _ = RunAsync(wish, review, typed); } }
 
     private async Task RunAsync(Wish wish, Review review, string? typed)
     {
         if (_workspace is not { } workspace || Stage is Stage.Checking or Stage.Sending) { return; }
         var stop = _stop = new();
         (_wish, _review) = (wish, review);
-        wish.Typed ??= typed;
         var asks = _lost?.Review == review;
         var title = wish.Title(review);
         Turn(Stage.Sending, new Notice($"{title} in {review.Environment.Name}", wish.Sending, Ui.Button("Stop", stop.Cancel)));
         Outcome outcome;
-        try { outcome = await Task.Run(() => workspace.RunAsync(review, wish.Typed, stop.Token)); }
+        try { outcome = await Task.Run(() => workspace.RunAsync(review, typed, stop.Token)); }
         catch (OperationCanceledException) when (!asks)
         {
             // It was stopped before anything was carried out, so the review still holds.
@@ -175,7 +169,7 @@ public sealed class ReviewedCall(IFrame frame, Action<Control?> show, Action cha
         if (workspace != _workspace) { return; }
         var doubt = _doubt;
         _doubt = outcome is Core.Outcome.Unknown || (doubt && outcome is not Core.Outcome.Done);
-        if (outcome is Core.Outcome.Unknown) { _lost = (wish, review); } else { _review = null; if (asks || outcome is Core.Outcome.Done) { _lost = null; } }
+        if (outcome is Core.Outcome.Unknown) { _lost = (wish, review, typed); } else { _review = null; if (asks || outcome is Core.Outcome.Done) { _lost = null; } }
         switch (outcome)
         {
             case Core.Outcome.Done done:
@@ -186,7 +180,7 @@ public sealed class ReviewedCall(IFrame frame, Action<Control?> show, Action cha
             case Core.Outcome.Refused { Problem: var problem }:
                 Turn(Stage.Outcome, OutcomeView.Refused(this, review, problem, doubt, false, () => { Back(); wish.Refused?.Invoke(problem); }, frame.SignInWithAdmin));
                 break;
-            case Core.Outcome.Stale stale: Turn(Stage.Outcome, OutcomeView.Stale(this, stale.Message, doubt, false, Back, () => Again(wish))); break;
+            case Core.Outcome.Stale stale: Turn(Stage.Outcome, OutcomeView.Stale(this, stale.Message, doubt, false, Back, () => _ = CheckAsync(wish))); break;
             case Core.Outcome.Unknown unknown:
                 Turn(Stage.Outcome, OutcomeView.Unknown(this, review, unknown, Back, AskAgain, title));
                 // Something may have been written.

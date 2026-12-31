@@ -59,13 +59,11 @@ public sealed class ReviewView : UserPanel
     /// <param name="title">What it is called in words, when that says more than the operation's name. The button has it too, unless it is a project's work.</param>
     /// <param name="plan">The plan that would be applied, as a path to show.</param>
     /// <param name="takeOut">Takes the entries out that can't be part of it, and checks again.</param>
-    /// <param name="named">The person has typed the environment's name for this already, so a click is enough.</param>
     /// <param name="known">What to do with a file that the host has already.</param>
-    public ReviewView(Review review, IWorkHelp help, bool doubt, Action<string?> agree, Action edit, Action again, string? title = null, string? plan = null, Action? takeOut = null, bool named = false, (string Label, Action Run)? known = null)
+    public ReviewView(Review review, IWorkHelp help, bool doubt, Action<string?> agree, Action edit, Action again, string? title = null, string? plan = null, Action? takeOut = null, (string Label, Action Run)? known = null)
     {
         var (name, words) = (title ?? NameOf(review), title is not null || review.Work is not null);
         var does = review.Work is null && title is not null ? title : Does(review);
-        named &= review.Consent == Consent.Name;
         (Review, _help, _takeOut) = (review, help, takeOut);
         _guard = new(() => help.KeyRepeats);
         var place = Danger.Of(review.EnvironmentKind, review.Environment);
@@ -74,7 +72,7 @@ public sealed class ReviewView : UserPanel
 
         _agree = new(place.Production ? $"{does} in {review.Environment.Name}" : does, _guard, review.Consent == Consent.Enter, place.Production, () => agree(_name?.Text), why => { Refused(why); if (!RanOut) { _name?.Focus(); } })
         {
-            Missing = () => review.NothingToDo is { } nothing ? nothing : RanOut ? "The review ran out. Check again." : !named && review.Consent == Consent.Name && !string.Equals(_name?.Text, review.Environment.Name, StringComparison.Ordinal) ? $"Type {review.Environment.Name} first, exactly as it is written." : null,
+            Missing = () => review.NothingToDo is { } nothing ? nothing : RanOut ? "The review ran out. Check again." : review.Consent == Consent.Name && !string.Equals(_name?.Text, review.Environment.Name, StringComparison.Ordinal) ? $"Type {review.Environment.Name} first, exactly as it is written." : null,
         };
         var back = Ui.Button(review.Upload is not null ? "Choose another file" : review.Work is null ? "Change the input" : "Back", edit, review.NothingToDo is not null && takeOut is null && known is null);
         _again = Ui.Button("Check again", again, true);
@@ -101,7 +99,7 @@ public sealed class ReviewView : UserPanel
         {
             foot.Children.Add(Ui.Across(6, Ui.Icon(Ui.Warning, Ui.Warn, 14), Ui.Text($"{(review.Work is null ? "The host warns" : "The check warns")} of {loud:N0} {(loud == 1 ? "thing" : "things")}. {(loud == 1 ? "It" : "They")} {(review.Preview.Ordered ? loud == 1 ? "is marked" : "are marked" : loud == 1 ? "stands first" : "stand first")} in what changes.", 13, Ui.Warn, FontWeight.Medium, wrap: true)));
         }
-        if (review.Consent == Consent.Name && !named && review.NothingToDo is null)
+        if (review.Consent == Consent.Name && review.NothingToDo is null)
         {
             _name = Ui.Input($"Type {review.Environment.Name} to agree", "", mono: true, 14);
             _name.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) { Refused(null); _agree.Tell(); } };
@@ -115,7 +113,6 @@ public sealed class ReviewView : UserPanel
         var runs = words || review.Upload is not null ? "does" : "runs";
         _way = Ui.Text(review.Consent switch
         {
-            _ when named => $"You have typed the name for this. Only a click {runs} it.",
             Consent.Enter => $"Enter or a click {runs} it.", Consent.Click => $"Only a click {runs} it.", _ => $"Then click. No key {runs} it.",
         }, 12.5, Ui.Ink3);
         if (review.NothingToDo is { } none)

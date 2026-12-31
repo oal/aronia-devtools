@@ -175,11 +175,10 @@ public sealed class BulkPane : UserPanel
 
     private void Stop() { if (!_starting) { _call.Stop(); return; } (_starting, _round) = (false, _round + 1); Failed(null); }
 
-    public void Check() => _ = CheckAsync(false, null);
+    public void Check() => _ = CheckAsync(false);
 
     /// <param name="again">Asks for the changeset once more.</param>
-    /// <param name="typed">The environment's name, when the person has typed it for this already.</param>
-    private async Task CheckAsync(bool again, string? typed)
+    private async Task CheckAsync(bool again)
     {
         if (_table is not { } table || _starting || _call.Stage is Stage.Checking or Stage.Sending) { return; }
         if (_field is not { } field || _text is not { } text) { Choose(); return; }
@@ -200,7 +199,7 @@ public sealed class BulkPane : UserPanel
         _said = null;
         var round = ++_round;
         Tell();
-        Agreement? agreed;
+        EditTarget? agreed;
         try
         {
             agreed = await _editing.ForReviewAsync(again);
@@ -210,11 +209,10 @@ public sealed class BulkPane : UserPanel
         catch (Exception e) { if (round != _round) { return; } _starting = false; if (!_call.Lost(e)) { Failed(e as DevToolsException ?? new(Failure.Unexpected, e.Message)); } return; }
         if (round != _round) { return; }
         _starting = false;
-        typed = agreed?.Typed ?? typed;
         if (agreed is not null && !_checked.SetEquals(_grid.Picks ? _grid.Picked().Select(_table!.Id) : []))
         {
             Say($"{_editing.Where} has {(Count == 0 ? "none" : $"{Count:N0}")} of the {_checked.Count:N0} entries in this list. The others don't fit the query there.", Tone.Attention,
-                Count == 0 ? [] : [("Go on with these", () => _ = CheckAsync(false, typed))]);
+                Count == 0 ? [] : [("Go on with these", () => _ = CheckAsync(false))]);
             Enter();
             return;
         }
@@ -224,21 +222,21 @@ public sealed class BulkPane : UserPanel
         var reviewed = "";
         await _call.CheckAsync(new()
         {
-            Operation = "plans.apply", Typed = typed,
-            Check = (workspace, ct) => workspace.CheckFieldAsync(agreed.Target, now, ids, edit, ct),
+            Operation = "plans.apply",
+            Check = (workspace, ct) => workspace.CheckFieldAsync(agreed, now, ids, edit, ct),
             Title = review => review.NothingToDo is null || review.TakeOut.Count > 0 ? review.Preview.Title : $"Set {field.Key} in {Entries(ids.Count)}",
             Sending = "The entries are read once more, and then all are changed in one call. Until that is sent, Stop changes nothing.",
             Failed = Failed, Refused = Failed,
             Done = _ =>
             {
-                Say($"{field.Key} is set in {reviewed}{(agreed.Target.Changeset is { } c ? $", in {Changesets.Name(c.Title)}" : "")}.", Tone.Good, ("Close", _close));
-                _written(agreed.Target.Changeset);
+                Say($"{field.Key} is set in {reviewed}{(agreed.Changeset is { } c ? $", in {Changesets.Name(c.Title)}" : "")}.", Tone.Good, ("Close", _close));
+                _written(agreed.Changeset);
             },
             TakeOut = out_ =>
             {
                 if (!Without(out_)) { _call.Back(); Say("None of the chosen entries can be changed this way.", Tone.Attention); return; }
                 _call.Back();
-                _ = CheckAsync(false, typed);
+                _ = CheckAsync(false);
             },
             Reviewed = review => reviewed = review.Preview.Title.Split(" in ", 2)[^1],
         });
@@ -261,7 +259,7 @@ public sealed class BulkPane : UserPanel
         {
             var text = problem.Hint is { } hint && hint != problem.Message ? $"{problem.Message} {hint}" : problem.Message;
             // Elsewhere the agreement ends by itself, and only the person can give a new one.
-            if (_editing.Here) { Say(text, Tone.Bad); } else { Say(text, Tone.Bad, ("Review the change", Check), ("Choose the changeset again", () => _ = CheckAsync(true, null))); }
+            if (_editing.Here) { Say(text, Tone.Bad); } else { Say(text, Tone.Bad, ("Review the change", Check), ("Choose the changeset again", () => _ = CheckAsync(true))); }
         }
         if (IsEffectivelyVisible) { Enter(); }
     }
