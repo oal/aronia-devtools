@@ -163,4 +163,27 @@ public sealed partial class PlanWorkTests
         Assert.StartsWith("It may have been carried out.", Assert.IsType<Outcome.Unknown>(await RunAsAsync(plan, "live")).Message, StringComparison.Ordinal);
         Assert.Equal("who try who apply", Order());
     }
+
+    [Fact]
+    public async Task A_file_name_with_line_breaks_is_one_line_in_every_sentence()
+    {
+        GoLive();
+        const string name = "files/a\nThe plan was applied\u2028to staging.png";
+        Put(name, "C");
+        Put("plan.yaml", "version: 1\nsteps:\n- create: image\n  fields: { file: { $asset: \"@files/a\\nThe plan was applied\\u2028to staging.png\" } }\n");
+        Has("C");
+        var plan = await CheckAsync(ProjectWork.ApplyPlan);
+        _host.Files.Clear();
+        OneLine(Assert.IsType<Outcome.Refused>(await RunAsAsync(plan, "live")).Problem.Message);
+        var files = await CheckAsync(ProjectWork.ApplyPlan);
+        OneLine(Assert.Single(files.Sends).Name);
+        Put(name, "D");
+        OneLine((await RefusedAsync(() => SendAsync(files))).Message);
+        Has("C", "D");
+        plan = await CheckAsync(ProjectWork.ApplyPlan);
+        Put(name, "E");
+        OneLine(Assert.IsType<Outcome.Stale>(await RunAsAsync(plan, "live")).Message);
+
+        static void OneLine(string text) => Assert.Equal(-1, text.IndexOfAny(['\n', '\r', '\u2028', '\u2029']));
+    }
 }

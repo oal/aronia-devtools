@@ -398,7 +398,12 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     private static partial Regex SimpleName();
 
     /// <summary>A name from a project or a host inside a sentence. A line break in it could make it read as a sentence of this window's.</summary>
-    private static string OneLine(string text) => string.Join(' ', ProjectReader.Name(text).Split((char[])['\n', '\r', '\t', '\u2028', '\u2029', '\u0085'], StringSplitOptions.RemoveEmptyEntries));
+    private static string OneLine(string text) => Joined(ProjectReader.Name(text));
+
+    /// <summary>The same for a file, whose whole path is shown.</summary>
+    private static string FileLine(string name) => Joined(ProjectReader.Safe(name));
+
+    private static string Joined(string text) => string.Join(' ', text.Split((char[])['\n', '\r', '\t', '\u2028', '\u2029', '\u0085'], StringSplitOptions.RemoveEmptyEntries));
 
     private async Task<Review> CheckElsewhereAsync(Project project, IWorkspace workspace, PlanCopy copy, bool publish, CancellationToken ct)
     {
@@ -429,18 +434,16 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             EnvironmentKind = workspace.EnvironmentKind,
             Operation = operation,
             Call = new OperationCall(operation.Name, "{}"),
-            Sends = [.. missing.Select(f => new PlanFile(OneLineName(f.Name), f.Size))],
+            Sends = [.. missing.Select(f => new PlanFile(FileLine(f.Name), f.Size))],
             Preview = new RecordDetail("", operation.Name, null, [new("files", new(missing.Count.ToString(CultureInfo.InvariantCulture), missing.Count)), new("bytes", new(bytes.ToString(CultureInfo.InvariantCulture), bytes))],
             [
                 new RecordsSection("files", "Files", [new("file", ColumnKind.Text), new("bytes", ColumnKind.Number)],
-                    [.. missing.Select(f => new Record(null, [new Value(OneLineName(f.Name)), new Value(f.Size.ToString(CultureInfo.InvariantCulture), f.Size)]))]) { Total = missing.Count },
+                    [.. missing.Select(f => new Record(null, [new Value(FileLine(f.Name)), new Value(f.Size.ToString(CultureInfo.InvariantCulture), f.Size)]))]) { Total = missing.Count },
             ], "{}"),
             Consent = Consents.For(workspace.EnvironmentKind, workspace.Environment.Url, operation),
             Until = made.Now + ReviewLifetime,
             NotShown = ["The plan can't be tried before the host has these files. The plan has a review of its own after that.", "The host removes files that nothing uses after a day."],
         };
-
-        static string OneLineName(string name) => string.Join(' ', ProjectReader.Safe(name).Split('\n', '\t', '\r'));
     }
 
     /// <summary>The files that the host doesn't have, in the order they were given.</summary>
@@ -457,7 +460,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         var (project, workspace, copy) = (review.Project, review.Workspace, review.Copy);
         if (await Task.Run(() => copy.Changed(ct), CancellationToken.None).ConfigureAwait(false) is { } changed)
         {
-            throw Refuse($"{FilesChanged}: {ProjectReader.Safe(changed)}. {review.Nothing} Check again.");
+            throw Refuse($"{FilesChanged}: {FileLine(changed)}. {review.Nothing} Check again.");
         }
         if (Age(review.Made) >= ReviewLifetime || Now() >= review.Until)
         {
@@ -491,7 +494,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     {
         var missing = await MissingAsync(workspace, named, ct).ConfigureAwait(false);
         return missing.FirstOrDefault(f => !agreed.Contains(f.Hash)) is { } other
-            ? throw Refuse($"The host no longer has {ProjectReader.Safe(other.Name)}, and nobody has agreed to send it. Check again.") : missing;
+            ? throw Refuse($"The host no longer has {FileLine(other.Name)}, and nobody has agreed to send it. Check again.") : missing;
     }
 
     /// <param name="who">As the CLI's answers name the person in the window. Null on this machine, where another person is only said.</param>
@@ -841,7 +844,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
 
     /// <summary>Why an answer isn't from the host that is open, or null. A command that failed before it asked the host says no kind.</summary>
     private static string? OtherKind(IWorkspace workspace, Said said) => said.Kind is { } kind && kind != workspace.EnvironmentKind
-        ? $"Another host answers at {ProjectReader.Safe(workspace.Environment.Url.Authority)} now: it says that it is {ProjectReader.Name(kind)}, and the one that is open is {ProjectReader.Name(workspace.EnvironmentKind)}. Open the environment again."
+        ? $"Another host answers at {ProjectReader.Safe(workspace.Environment.Url.Authority)} now: it says that it is {OneLine(kind)}, and the one that is open is {ProjectReader.Name(workspace.EnvironmentKind)}. Open the environment again."
         : null;
 
     private static DevToolsException NoAnswer(CliAnswer answer, PlanCopy? copy)
@@ -902,7 +905,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         static Outcome Stopped() => new Outcome.Refused(Refuse("Stopped. Nothing was changed."));
     }
 
-    private static Outcome.Stale Stale(string file) => new($"{FilesChanged}: {ProjectReader.Safe(file)}. Nothing was changed. Check again.");
+    private static Outcome.Stale Stale(string file) => new($"{FilesChanged}: {FileLine(file)}. Nothing was changed. Check again.");
 
     private Task<Outcome> ApplyAsync(Checked review, IProgress<WorkStep>? progress, CancellationToken ct)
     {
