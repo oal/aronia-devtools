@@ -85,7 +85,7 @@ public class DevRunTests
         public readonly LineLog Log = new();
         public readonly DevRun Run;
 
-        public Rig(string words, bool windows = false, bool trust = true, string? folder = null, ToolSource source = ToolSource.DotnetTool, string? version = "1.0.0")
+        public Rig(string words, bool? windows = null, bool trust = true, string? folder = null, ToolSource source = ToolSource.DotnetTool, string? version = "1.0.0")
         {
             Fake = new FakeProject(words, windows: windows, folder: folder, source: source, version: version);
             if (trust)
@@ -127,6 +127,10 @@ public class DevRunTests
         }
     }
 
+    /// <summary>An older CLI is only stopped with SIGTERM.</summary>
+    private static void NotOnWindows(string words) => Assert.SkipWhen(OperatingSystem.IsWindows() && words.Split(',').Contains("old"),
+        $"An older CLI is stopped with SIGTERM, which Windows doesn't have. What happens there is in {nameof(AnOlderCliIsNotStartedOnWindows)}.");
+
     [Theory]
     [InlineData("wait,child", true)]
     [InlineData("wait,child,outer", true)]
@@ -134,6 +138,7 @@ public class DevRunTests
     [InlineData("wait,child,old,outer", false)]
     public async Task ItTellsEachStateAndCleansUp(string words, bool safe)
     {
+        NotOnWindows(words);
         await using var rig = new Rig(words);
         Assert.Equal(new DevState(DevPhase.NotStarted), rig.State);
         await rig.Run.StartAsync();
@@ -227,6 +232,7 @@ public class DevRunTests
     [InlineData("unbegun,old")]
     public async Task AStopWhileItStarts(string words)
     {
+        NotOnWindows(words);
         await using var rig = new Rig(words);
         rig.Fake.Go("cleanup");
         await rig.Run.StartAsync();
@@ -240,6 +246,7 @@ public class DevRunTests
     [InlineData("old")]
     public async Task AStopRightAfterTheStart(string words)
     {
+        NotOnWindows(words);
         await using var rig = new Rig(words);
         var start = rig.Run.StartAsync();
         await Rig.SoonAsync(rig.Run.StopAsync());
@@ -250,6 +257,7 @@ public class DevRunTests
     [Fact]
     public async Task ASigtermBeforeItListensIsAStop()
     {
+        NotOnWindows("early,old");
         await using var rig = new Rig("early,old");
         await rig.Run.StartAsync();
         await rig.Fake.UntilAsync(() => rig.Fake.Has("at-never"));
@@ -286,7 +294,8 @@ public class DevRunTests
     [InlineData("wait,child,outer", true)]
     public async Task AbandonedItEndsAtOnceAndSaysWhatIsLeft(string words, bool windows)
     {
-        await using var rig = new Rig(words, windows);
+        NotOnWindows(words);
+        await using var rig = new Rig(words, windows ? true : null);
         rig.Fake.Go("host", "running");
         await rig.Run.StartAsync();
         await rig.UntilAsync(DevPhase.Running);
@@ -347,7 +356,7 @@ public class DevRunTests
         await using var rig = new Rig("outer,child");
         await rig.Run.StartAsync();
         await rig.UntilAsync(DevPhase.Running);
-        var outer = int.Parse(await File.ReadAllTextAsync(Directory.GetFiles(rig.Fake.Folder, "outer-*.lock").Single()), System.Globalization.CultureInfo.InvariantCulture);
+        var outer = FakeProject.IdIn(Directory.GetFiles(rig.Fake.Folder, "outer-*.lock").Single());
         using (var process = Process.GetProcessById(outer))
         {
             process.Kill();

@@ -28,6 +28,10 @@ using System.Text.Json;
 //   seen-<name>        gets the plan as the command read it
 //   files-<name>       gets the names of the files that are beside the plan then, one on each line
 
+// UTF-8 whatever the console has. On Windows .NET writes in the console's own encoding, which is what this window doesn't read.
+Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
+Console.SetError(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
+
 var words = args[0].Split(',');
 var folder = args[1];
 bool Is(string word) => words.Contains(word);
@@ -75,7 +79,7 @@ int Plan()
     {
         File.Copy(plan, Path.Combine(folder, "seen-" + name), overwrite: true);
         var beside = Path.GetDirectoryName(plan)!;
-        File.WriteAllLines(Path.Combine(folder, "files-" + name), Directory.GetFiles(beside, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(beside, f)).Order(StringComparer.Ordinal));
+        File.WriteAllLines(Path.Combine(folder, "files-" + name), Directory.GetFiles(beside, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(beside, f).Replace(Path.DirectorySeparatorChar, '/')).Order(StringComparer.Ordinal));
     }
     if (File.Exists(Path.Combine(folder, "hold-" + name)))
     {
@@ -356,9 +360,9 @@ static Process Self(string[] arguments, bool input)
 
 FileStream Hold(string name)
 {
-    // Written under another name first, so that nobody finds one that isn't locked yet.
+    // Written under another name first, so that nobody finds one that isn't locked yet. Others may read it, but not open it alone.
     var path = Path.Combine(folder, $"{name}-{Guid.NewGuid():N}");
-    var file = new FileStream(path + ".new", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete);
+    var file = new FileStream(path + ".new", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete);
     file.Write(Encoding.ASCII.GetBytes(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     file.Flush();
     File.Move(path + ".new", path + ".lock");

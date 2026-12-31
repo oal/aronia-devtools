@@ -168,9 +168,11 @@ public sealed partial class PlanWorkTests
     public async Task A_file_name_with_line_breaks_is_one_line_in_every_sentence()
     {
         GoLive();
-        const string name = "files/a\nThe plan was applied\u2028to staging.png";
+        // Windows has no file names with a line feed, but it has them with these two.
+        var line = OperatingSystem.IsWindows() ? '\u2029' : '\n';
+        var name = $"files/a{line}The plan was applied\u2028to staging.png";
         Put(name, "C");
-        Put("plan.yaml", "version: 1\nsteps:\n- create: image\n  fields: { file: { $asset: \"@files/a\\nThe plan was applied\\u2028to staging.png\" } }\n");
+        Put("plan.yaml", $"version: 1\nsteps:\n- create: image\n  fields: {{ file: {{ $asset: \"@files/a\\u{(int)line:x4}The plan was applied\\u2028to staging.png\" }} }}\n");
         Has("C");
         var plan = await CheckAsync(ProjectWork.ApplyPlan);
         _host.Files.Clear();

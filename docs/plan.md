@@ -150,11 +150,6 @@ The window writes only to the environment that is open. The other one in a push 
 
 **A restored database** is told of in every place. Pull and Fetch files are listed and say why they are off. Only a production host keeps its jobs, webhooks and email on.
 
-## Before a macOS version
-
-- A plan that names a file in another case than the file's own finds it there. Such a file could be sent without being listed (`PlanCopy.KeepNamedAsync`). Only read in the
-  code, not tried.
-
 ## Not decided
 
 - How the tool is distributed and updated. The repository is public, under MPL-2.0 like Aronia, and has no downloads.

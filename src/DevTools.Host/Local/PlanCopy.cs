@@ -356,8 +356,20 @@ internal sealed class PlanCopy
 
         string? NameOf(string path)
         {
-            var name = Path.GetRelativePath(Folder, Path.GetFullPath(Path.Combine(Folder, path))).Replace(Path.DirectorySeparatorChar, '/');
-            return _originals.ContainsKey(name) ? name : OperatingSystem.IsWindows() ? _originals.Keys.FirstOrDefault(n => string.Equals(n, name, Paths)) : null;
+            var full = Path.GetFullPath(Path.Combine(Folder, path));
+            var name = Path.GetRelativePath(Folder, full).Replace(Path.DirectorySeparatorChar, '/');
+            if (_originals.ContainsKey(name))
+            {
+                return name;
+            }
+            // The file system may find it all the same, in another case. That is asked of the copy itself, since a disk of either system may be the other way.
+            if (!Inside(full, Folder) || !File.Exists(full))
+            {
+                return null;
+            }
+            // Or in another way that can't be told here, such as a short name of Windows or an accent written apart on macOS.
+            return _originals.Keys.FirstOrDefault(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase))
+                ?? throw new DevToolsException(Failure.Refused, $"The plan names the file {ProjectReader.Safe(name)} in another way than its own name.", "Write the name as the file has it.");
         }
     }
 

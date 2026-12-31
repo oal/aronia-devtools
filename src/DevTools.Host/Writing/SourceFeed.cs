@@ -81,7 +81,8 @@ internal sealed class SourceFeed : ISource
         var mediaType = "application/octet-stream";
         try
         {
-            using var kept = SavedFile.Local(() => new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 0));
+            // Closing the source removes it also while it is written, which Windows must be told.
+            using var kept = SavedFile.Local(() => new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Delete, bufferSize: 0));
             await GetAsync($"uploads/{file.Sha256}/file", async (response, moved, stop) =>
             {
                 if (response.Content.Headers.ContentLength is { } length && length != file.Size)
@@ -172,11 +173,28 @@ internal sealed class SourceFeed : ISource
 
     private DevToolsException NotAPage(string why) => new(Failure.NotAronia, $"Reading from {Environment.Name}: the answer isn't a page of changes that this version can send on. {why}") { AtSource = true };
 
+    private DevToolsException Closed() => new(Failure.Refused, $"The connection to {Environment.Name} was closed.") { AtSource = true };
+
+    /// <summary>A push ends when its source is closed, also when nothing more has to be read there.</summary>
+    public void ThrowIfClosed()
+    {
+        lock (_lock)
+        {
+            if (_closed)
+            {
+                throw Closed();
+            }
+        }
+    }
+
     private string Folder()
     {
         lock (_lock)
         {
-            ObjectDisposedException.ThrowIf(_closed, this);
+            if (_closed)
+            {
+                throw Closed();
+            }
             // Only this person can open it.
             return _folder ??= SavedFile.Local(() => Directory.CreateTempSubdirectory(FolderName).FullName);
         }
@@ -231,7 +249,7 @@ internal sealed class SourceFeed : ISource
         }
         catch (ObjectDisposedException)
         {
-            throw new DevToolsException(Failure.Refused, $"The connection to {Environment.Name} was closed.") { AtSource = true };
+            throw Closed();
         }
     }
 

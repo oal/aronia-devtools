@@ -51,7 +51,7 @@ public class ToolFinderTests
               },
             }
             """);
-        File(Path.Combine(web, "node_modules/aronia-cms/dist"), "bin.js");
+        File(Path.Combine(web, "node_modules", "aronia-cms", "dist"), "bin.js");
         File(Path.Combine(web, "node_modules/aronia-cms"), "package.json", """{"version":"9.9.9"}""");
         File(tools, "node");
         File(tools, "aronia");
@@ -154,7 +154,7 @@ public class ToolFinderTests
         var node = File(tools, "node");
         File(tools, "dotnet");
         File(tools, "aronia");
-        var bin = File(Path.Combine(web, "node_modules/aronia-cms/dist"), "bin.js");
+        var bin = File(Path.Combine(web, "node_modules", "aronia-cms", "dist"), "bin.js");
         File(Path.Combine(web, "node_modules/aronia-cms"), "package.json", """{"name":"aronia-cms","version":"0.6.0"}""");
 
         var (found, problem) = ToolFinder.Find(project, web, Env(PathWith(tools)), windows: false, workingDirectory: work);
@@ -173,9 +173,9 @@ public class ToolFinderTests
         using var temp = new TempDirectory();
         var (project, web, tools, work) = Folders(temp);
         File(tools, "node");
-        var projectBin = File(Path.Combine(project, "node_modules/aronia-cms/dist"), "bin.js");
+        var projectBin = File(Path.Combine(project, "node_modules", "aronia-cms", "dist"), "bin.js");
         File(Path.Combine(project, "node_modules/aronia-cms"), "package.json", """{"version":"0.6.1"}""");
-        File(Path.Combine(web, "node_modules/aronia-cms/dist"), "bin.js");
+        File(Path.Combine(web, "node_modules", "aronia-cms", "dist"), "bin.js");
         File(Path.Combine(web, "node_modules/aronia-cms"), "package.json", """{"version":"0.6.2"}""");
 
         var (found, _) = ToolFinder.Find(project, web, Env(PathWith(tools)), windows: false, workingDirectory: work);
@@ -190,7 +190,7 @@ public class ToolFinderTests
         using var temp = new TempDirectory();
         var (project, web, tools, work) = Folders(temp);
         File(tools, "node");
-        File(Path.Combine(web, "node_modules/aronia-cms/dist"), "bin.js");
+        File(Path.Combine(web, "node_modules", "aronia-cms", "dist"), "bin.js");
         File(Path.Combine(web, "node_modules/aronia-cms"), "package.json", "{ broken");
 
         var (found, problem) = ToolFinder.Find(project, web, Env(PathWith(tools)), windows: false, workingDirectory: work);
@@ -296,7 +296,7 @@ public class ToolFinderTests
     {
         using var temp = new TempDirectory();
         var (project, web, tools, work) = Folders(temp);
-        File(Path.Combine(web, "node_modules/aronia-cms/dist"), "bin.js");
+        File(Path.Combine(web, "node_modules", "aronia-cms", "dist"), "bin.js");
         File(Path.Combine(web, "node_modules/aronia-cms"), "package.json", """{"version":"0.6.0"}""");
         File(tools, "dotnet");
         File(tools, "aronia");
