@@ -113,6 +113,46 @@ public class ReviewedChecks
     private static void Newer(Bed bed, params int[] rows) =>
         bed.Grid.Show(bed.Place.Table!, null, new(new(rows, [], null, false, null, 0, 0), new Facet?[bed.Place.Table!.Columns.Count], new bool[bed.Place.Table!.Columns.Count]), keep: true);
 
+    [Theory]
+    [InlineData(new[] { 10, 11, 12 }, new[] { 20, 21, 12 })]
+    [InlineData(new[] { 10, 11, 12 }, new[] { 10, 20, 21, 22 })]
+    [InlineData(new[] { 10, 11, 12, 13 }, new[] { 10, 20, 12, 13, 11 })]
+    [InlineData(new[] { 10, 11, 12, 13 }, new[] { 13, 20, 21, 10, 11 })]
+    [InlineData(new[] { 10, 11, 12, 13 }, new[] { 10, 20, 11, 30, 31 })]
+    public Task Newer_rows_are_never_picked(int[] before, int[] after) => TestApp.Run(async bed =>
+    {
+        await BulkChecks.List(bed, "article");
+        Newer(bed, before);
+        bed.Grid.Select(0);
+        bed.Grid.Select(before.Length - 1, extend: true);
+        Newer(bed, after);
+        Assert.Empty(bed.Grid.Picks ? bed.Grid.Picked().Except(before) : []);
+        Assert.Equal(before.Intersect(after).Order(), bed.Grid.Picks ? bed.Grid.Picked().Order() : before.Intersect(after).Order());
+    });
+
+    [Fact]
+    public Task Rows_that_come_back_do_not_undo_what_the_person_picks() => TestApp.Run(async bed =>
+    {
+        await BulkChecks.List(bed, "article");
+        bed.Grid.Toggle(1);
+        bed.Grid.Toggle(3);
+        bed.Grid.Toggle(400);
+        var last = Last(bed);
+        var before = bed.Pace.Tables.Count;
+        ((Parts)bed.Pace).Slow = true;
+        bed.Window.Changesets.Use(last);
+        await bed.Until(() => bed.Pace.Tables.Count > before, "the table");
+        var table = bed.Pace.Tables[^1];
+        await bed.Until(() => bed.Grid.Table == table && bed.Grid.PickedCount == 2, "the first rows");
+        bed.Grid.Toggle(3);
+        bed.Grid.Toggle(5);
+        var mine = bed.Grid.Picked();
+        table.Advance(table.Total, table.Total);
+        await bed.Until(() => table.Loading.Complete && !bed.Place.Busy, "the rest");
+        await bed.Rest(200);
+        Assert.Equal(mine, bed.Grid.Picked());
+    }, pace: new Parts());
+
     /// <summary>The second table comes a part at a time.</summary>
     private sealed class Parts : HeldPace
     {

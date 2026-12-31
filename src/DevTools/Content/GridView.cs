@@ -223,7 +223,9 @@ public sealed class GridSurface : Control
         // A row that left the list isn't seen any more, so nothing may be done with it either.
         _picked?.IntersectWith(rows);
         if (_gathering) { if (_picked!.Count == 0) { Drop(); } }
-        else if (_picked is not null && (Math.Abs(_anchor - Selected) + 1 == _picked.Count || _picked.Count < 2)) { _picked = null; }
+        else if (_picked is { Count: < 2 }) { (_picked, _anchor) = (null, Selected); }
+        // A range again, when it is of just these rows and no newer one stands among them.
+        else if (_picked is not null && High - Low + 1 == _picked.Count && _picked.IsSupersetOf(rows[Low..(High + 1)])) { _picked = null; }
         if (held >= 0 && _y > 0 | seen) { _y = Math.Max(0, Find(held, hold) * RowSize - offset); }
     }
 

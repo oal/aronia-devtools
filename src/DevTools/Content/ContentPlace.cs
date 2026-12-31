@@ -57,7 +57,7 @@ public sealed class ContentPlace : IPlace, IEntries
     private sealed record Left(Guid Selected, Guid Top, double Past, double X, int Lane, bool Seen);
     // The rows that were picked then, which come back as they are read.
     private IReadOnlyList<Guid>? _pickAgain;
-    private int _pickedAgain;
+    private HashSet<int> _pickedAgain = [];
     private TaskCompletionSource _picksBack = new();
 
     /// <summary>The place under the grid: for the entry when the person has it open, and for setting a field in many.</summary>
@@ -412,7 +412,7 @@ public sealed class ContentPlace : IPlace, IEntries
         {
             var (top, past) = Grid.TopRow;
             _left = new(table.Id(row), table.Id(top), past, Grid.ScrollX, Grid.SelectedLane, Grid.InSight);
-            if (Grid.Picks) { (_pickAgain, _pickedAgain, _picksBack) = ([.. Grid.Picked().Select(table.Id)], -1, new()); }
+            if (Grid.Picks) { (_pickAgain, _pickedAgain, _picksBack) = ([.. Grid.Picked().Select(table.Id)], [], new()); }
         }
         _ = ReadAsync(type, TimeSpan.Zero, again: true);
         _drawer.Reread(_editing.Moving);
@@ -498,7 +498,7 @@ public sealed class ContentPlace : IPlace, IEntries
         if (_pickAgain is { } picked)
         {
             // Until the person picks others.
-            if (coming || Grid.PickedCount == _pickedAgain) { Grid.Pick(picked.Select(id => q.Table.RowOf(id) ?? -1)); _pickedAgain = Grid.PickedCount; }
+            if (coming || _pickedAgain.SetEquals(Grid.Picked())) { Grid.Pick(picked.Select(id => q.Table.RowOf(id) ?? -1)); _pickedAgain = [.. Grid.Picked()]; }
             else { whole = true; }
             if (whole || Grid.PickedCount == picked.Count) { NoPicks(); }
         }
