@@ -37,6 +37,8 @@ All six make sense in a window. `tree --drafts` is left out, since unpublished p
 
 **It is refused before anything is sent** when the two have the same address or the same database id, or when either is restored. A restored copy has the original's id, and a host accepts a push to itself. Another schema, or a target that doesn't list the sender in `Aronia:Sync:PushFrom`, is refused by the host, and its hint is shown. A sync changeset that already waits for approval ends the check with a link to it.
 
+**`ARONIA_TOKEN` stops a push.** It is one sign-in for every environment, and the CLI sends it to both sides. Here the source would get the token of the environment that is written to, so a source isn't opened while it is set.
+
 **The review** says, in this order:
 
 - where it comes from, and that this is only read
