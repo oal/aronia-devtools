@@ -607,6 +607,90 @@ public class SavingTests
         await Saves(w.SaveAsync(await w.EditAsync(Autumn, null, None), Set(await Read(w, Live, Autumn), "heading", "\"Two\""), None));
     }
 
+    /// <summary>A person who asks what became of a save hasn't saved anything in that hour, and hasn't agreed again.</summary>
+    [Fact(Timeout = 20000)]
+    public async Task AskingAgainDoesNotBringLeaveBack()
+    {
+        var host = Remote();
+        using var w = await host.OpenAsync();
+        var target = await w.EditAsync(Spring, null, None);
+        Losing(host, "PATCH", true);
+        var lost = Assert.IsType<SaveOutcome.Unknown>(await w.SaveAsync(target, Set(await Read(w, Live, Spring), "heading", "\"One\""), None));
+        host.Clock.Advance(Hour);
+        await Saves(w.AskAgainAsync(lost.Save, None));
+        Assert.IsType<SaveOutcome.Closed>(await w.SaveAsync(target, Set(await Read(w, Other, Spring), "words", "21"), None));
+        Assert.Equal("20", host.Value(Other, Spring, "words"));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task LeaveEndsWithTheSignInAlsoAfterALostAnswer()
+    {
+        var host = Remote();
+        using var w = await host.OpenAsync();
+        var target = await w.EditAsync(Spring, null, None);
+        var calls = 0;
+        host.Before = _ => ++calls == 1 ? throw new HttpRequestException("reset") : Reply.Json("{}", 401);
+        Assert.IsType<SaveOutcome.Unknown>(await w.SaveAsync(target, Set(await Read(w, Live, Spring), "heading", "\"One\""), None));
+        host.Before = null;
+        Assert.IsType<SaveOutcome.Closed>(await w.SaveAsync(target, Set(await Read(w, Other, Spring), "words", "21"), None));
+        Assert.Equal("20", host.Value(Other, Spring, "words"));
+    }
+
+    /// <summary>Two saves waited for one changeset, and the second asks after another was asked for. That one must still be known.</summary>
+    [Fact(Timeout = 20000)]
+    public async Task AskingForAnOldChangesetDoesNotForgetTheOneThatIsAwaited()
+    {
+        var host = new DraftHost();
+        using var w = await host.OpenAsync();
+        var target = await w.EditAsync(null, null, None);
+        var (live, other, drafted) = (await Read(w, Live, null), await Read(w, Other, null), await Read(w, Drafted, null));
+        Losing(host, "POST", true);
+        var first = Assert.IsType<SaveOutcome.Unknown>(await w.SaveAsync(target, Set(live, "heading", "\"A\""), None));
+        await Saves(w.SaveAsync(target, Set(other, "heading", "\"B\""), None));
+        host.End(target.Changeset!.Id);
+        host.Clock.Advance(TimeSpan.FromSeconds(31));
+        // The next one never reached the host.
+        Losing(host, "POST", false);
+        var second = Assert.IsType<SaveOutcome.Unknown>(await w.SaveAsync(target, Set(drafted, "heading", "\"C\""), None));
+        await Saves(w.AskAgainAsync(first.Save, None));
+        await Saves(w.AskAgainAsync(second.Save, None));
+        Assert.Single(host.Changesets.Values, c => c is { Title: EditTarget.NewTitle, State: "open" });
+    }
+
+    /// <summary>The host never got the call for a changeset, so nothing of the text is unknown, and a save of another entry makes one.</summary>
+    [Fact(Timeout = 20000)]
+    public async Task AChangesetThatWasNeverMadeDoesNotStopALaterSave()
+    {
+        var host = new DraftHost();
+        using var w = await host.OpenAsync();
+        var target = await w.EditAsync(null, null, None);
+        var (live, other) = (await Read(w, Live, null), await Read(w, Other, null));
+        Losing(host, "POST", false);
+        var lost = Assert.IsType<SaveOutcome.Unknown>(await w.SaveAsync(target, Set(live, "heading", "\"A\""), None));
+        host.Clock.Advance(TimeSpan.FromMinutes(11));
+        await Saves(w.SaveAsync(target, Set(other, "heading", "\"B\""), None));
+        await Saves(w.AskAgainAsync(lost.Save, None));
+        Assert.Single(host.Changesets.Values, c => c.Title == EditTarget.NewTitle);
+    }
+
+    /// <summary>A host may answer with a property given twice. That is no reason to throw, which would lose the outcome.</summary>
+    [Fact(Timeout = 20000)]
+    public async Task AValueWithAPropertyTwiceIsAConflictAndNoCrash()
+    {
+        const string twice = """{"id":"01","id":"02"}""";
+        Assert.IsType<SaveOutcome.Conflict>(await SaveOver(twice));
+
+        static async Task<SaveOutcome> SaveOver(string value)
+        {
+            var host = new DraftHost();
+            using var w = await host.OpenAsync();
+            var target = await w.EditAsync(Spring, null, None);
+            var read = await Read(w, Live, null);
+            host.Raw = value;
+            return await w.SaveAsync(target, Set(read, "author", """{"id":"03"}"""), None);
+        }
+    }
+
     [Fact(Timeout = 20000)]
     public async Task AKeyThatTheHostHasForgottenIsNotSentAgain()
     {

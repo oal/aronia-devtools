@@ -45,6 +45,9 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         /// <summary>Whether the host said at the latest asking that it has no result of the key.</summary>
         internal bool NoResult;
 
+        /// <summary>Whether the host refused the sign-in at the latest sending, which may be hidden behind an earlier one without an answer.</summary>
+        internal bool SignedOut;
+
         /// <summary>What has come of a pull so far. Null for every other operation, which is one call.</summary>
         internal Pull? Pull;
 
@@ -271,6 +274,7 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
                     RunOf(operation, answer, json.RootElement));
         }
         var problem = HostSession.Problem(answer, request.Method, request.Url, operation.NeedsAdmin);
+        review.SignedOut = problem.Failure == Failure.NotSignedIn;
         if (MayHaveRun(operation, answer, request.Url))
         {
             return Unknown(review, problem.Message, problem.Hint);

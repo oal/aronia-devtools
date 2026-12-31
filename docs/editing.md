@@ -36,7 +36,7 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
   from it. There is no Undo when somebody saved the entry again before it was read.
 - **Unsaved text** is kept in memory per host, changeset, entry and language, and never on disk. Leaving the changeset, the environment or the window lists it, with Save, Discard and Stay.
 - **Unreachable host:** the text stays. After a lost answer, the same call goes once more, then "It may have been saved" and Ask again with the same key. New text for that entry waits until this is settled.
-  A call that the host has no result of after ten minutes counts as not saved. After 23 hours the host has forgotten the key, and the window says that it can't tell.
+  A save that the host has no result of after ten minutes counts as not saved. A changeset or an added entry is then asked for again, since none of the text was sent. After 23 hours the host has forgotten the key, and the window says that it can't tell.
 - **Leases** (who has a form open) are shown. DevTools takes none, since they must be renewed every 30 seconds. If someone else has the entry open, the button says "Save anyway". One's own admin tab counts as the same holder (`E/EditLeases.cs:187`), so the window says "You have it open in the admin". Where the host blocks (`draftLeased`), the text stays.
 
 ### 3. Conflicts
@@ -82,7 +82,7 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 **Without any question this would not be right for production and other remote hosts.** Webhooks can send a draft out on `entry.draftSaved` (`docs/spec/10-platform.md:270`). A colleague who publishes the changeset publishes your edit too. Where four-eyes is on, writing makes you an author who can't approve (`docs/spec/09-security.md:1025`).
 
 **So** choosing the changeset is the agreement, by the plan's own table: nothing on this machine, a click elsewhere, the typed name on production. It ends with the changeset, the environment or the sign-in, and on remote hosts after an hour without a save. `Writer` enforces it. Saves inside it aren't asked about.
-There is one agreement at a time, so choosing another changeset ends the first. After it has ended, a save without an answer can still be asked about, and is never carried out for the first time.
+There is one agreement at a time, so choosing another changeset ends the first. After it has ended, a save without an answer can still be asked about, and is never carried out for the first time. Asking doesn't bring the agreement back.
 
 `Writer.CallAsync` is the only way past the dry run. It makes `entries.update`, and on this machine also `changesets.create` and `changesets.addEntry`. If the host's catalog says that one of
 them does more than write, it is refused. Elsewhere those two are reviewed like any other operation.

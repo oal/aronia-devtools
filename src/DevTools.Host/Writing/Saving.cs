@@ -243,6 +243,7 @@ internal sealed partial class Writer
                 call.AskOnly = ended is not null;
                 asked = false;
                 var outcome = await DeliverAsync(call, ct).ConfigureAwait(false);
+                leave.SignedOut |= call.SignedOut;
                 if (outcome is Outcome.Unknown unknown)
                 {
                     if (!Forgotten(call))
@@ -251,24 +252,28 @@ internal sealed partial class Writer
                         return new SaveOutcome.Unknown(saving, (step == Step.Save ? "It may have been saved. " : "The text isn't saved yet, because the step before it has no answer. ")
                             + unknown.Message.Replace("It may have been carried out. ", "", StringComparison.Ordinal));
                     }
-                    if (step == Step.Make)
+                    if (step != Step.Save)
                     {
-                        _making = null;
+                        // Nothing of the text was sent. A changeset that was made after all is found, and adding an entry again changes nothing.
+                        NotMaking(call);
+                        saving.Sent = null;
+                        continue;
                     }
-                    return Settled(saving, new SaveOutcome.Refused(Refuse(step != Step.Save || call.NoResult
+                    return Settled(saving, new SaveOutcome.Refused(Refuse(call.NoResult
                         ? "It wasn't saved, because the host never got it. Save again."
                         : "The host no longer remembers this save, so it can't tell whether it was carried out. Read the entry again.")));
                 }
                 saving.Sent = null;
-                if (step == Step.Make)
-                {
-                    _making = null;
-                }
+                NotMaking(call);
                 if (outcome is Outcome.Done done)
                 {
                     if (step == Step.Save)
                     {
-                        leave.Used = Moments;
+                        if (ended is null)
+                        {
+                            // Asking what became of a save doesn't bring back leave that has ended.
+                            leave.Used = Moments;
+                        }
                         return Settled(saving, await SavedAsync(saving, done, ct).ConfigureAwait(false));
                     }
                     if (step == Step.Make)
@@ -325,6 +330,15 @@ internal sealed partial class Writer
                 // It was never sent, so a later save makes a call of its own, which isn't old by then.
                 _making = null;
             }
+        }
+    }
+
+    /// <summary>The call has its answer. Another one may be awaited by now, which stays.</summary>
+    private void NotMaking(Checked call)
+    {
+        if (ReferenceEquals(_making, call))
+        {
+            _making = null;
         }
     }
 
@@ -614,9 +628,9 @@ internal sealed partial class Writer
         {
             return same(left.RootElement, right.RootElement);
         }
-        catch (InvalidOperationException)
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException)
         {
-            // Text that isn't valid Unicode, which the host has from elsewhere. Then the person decides.
+            // Text that isn't valid Unicode or a property given twice, which the host has from elsewhere. Then the person decides.
             return false;
         }
     }

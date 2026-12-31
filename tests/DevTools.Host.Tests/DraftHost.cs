@@ -39,6 +39,9 @@ internal sealed class DraftHost
     public Func<string, Task>? Reading;
     public Action<JsonObject>? Change;
 
+    /// <summary>What every read answers as the author, as written.</summary>
+    public string? Raw;
+
     public DraftHost()
     {
         Items[Live] = new() { Published = Of("Live", 10, 3), Last = 3 };
@@ -175,8 +178,14 @@ internal sealed class DraftHost
     private string Describe(Guid id)
     {
         var c = Changesets[id];
-        return new JsonObject { ["id"] = id, ["title"] = c.Title, ["kind"] = "named", ["state"] = c.State, ["owner"] = new JsonObject { ["kind"] = "user", ["id"] = c.Owner, ["name"] = "Ada" }, ["updatedAt"] = "2026-03-01T10:00:00Z", ["entries"] = new JsonArray() }.ToJsonString();
+        return new JsonObject { ["id"] = id, ["title"] = c.Title, ["kind"] = "named", ["state"] = c.State, ["owner"] = new JsonObject { ["kind"] = "user", ["id"] = c.Owner, ["name"] = "Ada" }, ["updatedAt"] = "2026-03-01T10:00:00Z", ["entries"] = new JsonArray([.. Items.Where(i => i.Value.Own.ContainsKey(id)).Select(Part)]) }.ToJsonString();
     }
+
+    private static JsonObject Part(KeyValuePair<Guid, Item> item) => new()
+    {
+        ["id"] = item.Key, ["changes"] = new JsonArray(),
+        ["parts"] = new JsonArray([.. item.Value.Locales.Prepend(null).Select(l => new JsonObject { ["locale"] = l })]),
+    };
 
     private static (int, string) Problem(int status, string reason, string detail, string pointer = "") =>
         (status, $$"""{"type":"urn:aronia:problem:x","title":"No","status":{{status}},"code":"x","reason":"{{reason}}","detail":{{Sample.Json(detail)}},"errors":[{"pointer":"{{pointer}}","code":"x","message":"changed"}]}""");
@@ -209,7 +218,7 @@ internal sealed class DraftHost
                 ["locales"] = new JsonArray([.. (view.Revision == 0 ? [] : item.Locales).Select(l => (JsonNode)l)]),
             },
             ["fields"] = view.Fields.DeepClone(),
-        }.ToJsonString());
+        }.ToJsonString().Replace("\"author\":null", $"\"author\":{Raw ?? "null"}", StringComparison.Ordinal));
     }
 
     private string Catalog()
