@@ -749,4 +749,65 @@ public class FieldTests
         b.Host.Reading = null;
         Assert.IsType<Outcome.Done>(await b.Run(review));
     }
+
+    [Fact]
+    public async Task Stopping_while_the_host_asks_to_wait_leaves_nothing_in_doubt()
+    {
+        using var b = await Open(Notes(1, 1), changeset: false);
+        var read = await b.W.GetAsync(FieldHost.Id(2), "en", None);
+        var review = await b.Check(Words(9), 1);
+        using var stop = new CancellationTokenSource();
+        b.Host.Before = _ => Reply.Json("""{"type":"urn:aronia:problem:rateLimited","status":429,"reason":"rateLimited","detail":"Wait."}""", 429);
+        b.Host.Waiting = () => { stop.Cancel(); return Task.FromCanceled(stop.Token); };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b.W.RunAsync(review, null, stop.Token));
+        (b.Host.Before, b.Host.Waiting) = (null, null);
+        // The host refused the call, so it holds no save back.
+        Assert.IsType<SaveOutcome.Saved>(await b.W.SaveAsync(b.Target, new(read, [Words(3)]), None));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Stopping_while_asking_again_doesnt_say_that_nothing_was_sent(bool atOnce)
+    {
+        using var b = await Open(Notes(1));
+        var review = await b.Check(Words(9), 1);
+        b.Host.Lose = c => !c.Dry;
+        Assert.IsType<Outcome.Unknown>(await b.Run(review));
+        b.Host.Lose = _ => false;
+        using var stop = new CancellationTokenSource();
+        if (atOnce) { stop.Cancel(); }
+        b.Host.Reading = _ => stop.Cancel();
+        Assert.IsType<Outcome.Unknown>(await b.W.RunAsync(review, null, stop.Token));
+        b.Host.Reading = null;
+        Assert.IsType<Outcome.Done>(await b.Run(review));
+        Assert.Single(b.Host.Real.Select(c => c.Key).Distinct());
+    }
+
+    [Fact]
+    public async Task A_rate_limit_in_the_middle_of_the_reading_is_waited_for()
+    {
+        using var b = await Open(Notes([.. Enumerable.Repeat(1, 40)]));
+        var (reads, waits) = (0, 0);
+        b.Host.Limit = () => ++reads is 20 or 60;
+        b.Host.Waiting = () => { Interlocked.Increment(ref waits); return Task.CompletedTask; };
+        var review = await b.Check(Words(9), [.. Enumerable.Range(1, 40)]);
+        Assert.Equal((40, 0), (Listed(review).Count, review.TakeOut.Count));
+        Assert.IsType<Outcome.Done>(await b.Run(review));
+        Assert.Equal(2, waits);
+        Assert.Single(b.Host.Real);
+    }
+
+    [Fact]
+    public async Task A_very_large_value_is_refused_before_it_is_sent_when_the_plan_would_be_too_large()
+    {
+        using var b = await Open(Notes([.. Enumerable.Repeat(1, 40)]));
+        var text = new FieldEdit("heading", $"\"{new string('x', 1_000_000)}\"");
+        Assert.Contains("30 MB", (await Assert.ThrowsAsync<DevToolsException>(() => b.Check(text, [.. Enumerable.Range(1, 40)]))).Message);
+        Assert.Empty(b.Host.Calls);
+        var review = await b.Check(text, 1, 2);
+        Assert.All(Listed(review), c => Assert.True(c.Fields[0].Draft!.Length < 3000));
+        Assert.IsType<Outcome.Done>(await b.Run(review));
+        Assert.Equal(1_000_002, b.Host.Value(2, "heading").Length);
+    }
 }

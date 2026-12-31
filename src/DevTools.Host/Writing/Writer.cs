@@ -182,7 +182,7 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         Task<Outcome> run;
         lock (mine.Lock)
         {
-            // A run that threw was cancelled before anything was sent.
+            // A run that threw was cancelled before anything was sent, or after the host had refused all that was.
             if (mine.Run is null || (mine.Run.IsCompleted && (!mine.Run.IsCompletedSuccessfully || mine.Run.Result is Outcome.Unknown)))
             {
                 mine.Run = Task.Run(() => mine.Pull is { } pull ? PullAsync(mine, pull, progress, ct) : mine.Many is { } many ? ManyAsync(mine, many, ct) : DeliverAsync(mine, ct), CancellationToken.None);
@@ -262,8 +262,13 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         return CallRequest.Make(session.BaseUrl, found, following, input.RootElement);
     }
 
+    /// <summary>Sends the call, or asks for its answer. Throws a cancellation only when nothing was carried out.</summary>
     private async Task<Outcome> DeliverAsync(Checked review, CancellationToken ct)
     {
+        if (ct.IsCancellationRequested && review.MayHaveRun)
+        {
+            return StoppedAsking(review);
+        }
         ct.ThrowIfCancellationRequested();
         if (!review.MayHaveRun && TooOld(review))
         {
@@ -280,6 +285,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             {
                 return new Outcome.Stale($"{review.Moved} Nothing was sent.");
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested && review.MayHaveRun)
+        {
+            return StoppedAsking(review);
         }
         catch (DevToolsException e)
         {
@@ -350,6 +359,8 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
     private WriteCall Agreed(Checked review) =>
         WriteCall.Agreed(review.Request, review.Key, review.AskOnly ? "arc_too-old" : review.ConfirmToken ?? (TooOld(review) ? "arc_too-old" : null));
 
+    private static Outcome.Unknown StoppedAsking(Checked review) => Unknown(review, "The waiting was stopped before the host was asked again.");
+
     private static Outcome.Unknown Unknown(Checked review, string why, string? hint = null)
     {
         review.MayHaveRun = true;
@@ -358,7 +369,7 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
 
     /// <summary>
     /// The one place that sends a dry run (no <paramref name="review"/>) or an agreed call, and sends the very same one again: once after a broken
-    /// connection, once with a new token after a 401, and up to three times when the host asks it to wait. Throws only when nothing was sent.
+    /// connection, once with a new token after a 401, and up to three times when the host asks it to wait. Throws only when nothing was sent, or nothing was carried out.
     /// </summary>
     private async Task<HostAnswer> SendAsync(Func<WriteCall> make, Checked? review, CancellationToken ct)
     {
@@ -405,9 +416,14 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
                 call = make();
                 answer = await session.SendAsync(call, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested && review is not { MayHaveRun: false })
             {
                 return new HostAnswer { Lost = Lost.Cancelled };
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // The host refused every sending so far, so nothing was carried out.
+                throw;
             }
             catch (Exception)
             {

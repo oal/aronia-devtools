@@ -502,7 +502,14 @@ internal sealed partial class Writer
     /// </summary>
     private async Task<Outcome> ManyAsync(Checked review, Many many, CancellationToken ct)
     {
-        await _saving.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _saving.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (review.MayHaveRun)
+        {
+            return StoppedAsking(review);
+        }
         try
         {
             var outcome = await DeliverAsync(review, ct).ConfigureAwait(false);

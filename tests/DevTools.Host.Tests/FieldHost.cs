@@ -44,6 +44,8 @@ internal sealed class FieldHost
     public readonly List<string> Reads = [];
     private readonly Dictionary<string, (int Status, string Text)> _answers = [];
     public readonly FakeClock Clock = new(new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+    /// <summary>Entries of a site that lacks a language, which can't be asked for in it.</summary>
+    public readonly Dictionary<Guid, string> Lacking = [];
     public string Kind = "development", Url = "http://localhost:5000/", Without = "", PlanEffect = "write", Withheld = "";
 
     /// <summary>A confirm token that it gives with a dry run, which this version of the host doesn't for a plan that only drafts.</summary>
@@ -56,6 +58,9 @@ internal sealed class FieldHost
     public Action<string>? Reading;
     public Action<JsonObject>? Answer;
     public Func<Task>? Waiting;
+
+    /// <summary>Whether it asks to wait instead of answering this reading.</summary>
+    public Func<bool>? Limit;
 
     public static Guid Id(int n) => new($"0195f3a2-5b1c-7d2e-8f3a-{n:x12}");
 
@@ -100,7 +105,8 @@ internal sealed class FieldHost
                 {
                     Reads.Add(request.RequestUri.PathAndQuery[Api.Length..]);
                     Reading?.Invoke(request.RequestUri.PathAndQuery[Api.Length..]);
-                    return Get(path, request.RequestUri);
+                    return Limit?.Invoke() == true
+                        ? Reply.Json("""{"type":"urn:aronia:problem:rateLimited","status":429,"reason":"rateLimited","detail":"Wait."}""", 429) : Get(path, request.RequestUri);
                 }
             }
             await Task.Delay(1, CancellationToken.None);
@@ -274,6 +280,11 @@ internal sealed class FieldHost
         if (path.StartsWith("changesets/", StringComparison.Ordinal)) { return Guid.Parse(path[11..]) is var id && Changesets.ContainsKey(id) ? Reply.Json(Describe(id)) : Not("changeset"); }
         var parts = path.Split('/');
         if (!Items.TryGetValue(Guid.Parse(parts[1]), out var item) || item.Gone) { return Not("entry"); }
+        if (Lacking.TryGetValue(Guid.Parse(parts[1]), out var lacks) && UrlQuery.Value(uri, "locale") == lacks)
+        {
+            var (status, body) = Problem(400, "badInput", $"The locale '{lacks}' isn't one of the entry's site locales.");
+            return Reply.Json(body, status);
+        }
         if (parts is [_, _, "diff"])
         {
             var changes = item.Parts.Values.Where(p => p is { Live: not null, Shared: not null }).SelectMany(p => p.Shared!.Where(f => !JsonNode.DeepEquals(f.Value, p.Live![f.Key]))
