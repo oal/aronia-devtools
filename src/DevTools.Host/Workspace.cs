@@ -32,7 +32,7 @@ public sealed class Workspace : IWorkspace
     private Workspace(EnvironmentRef environment, HostSession session, MetaInfo meta, List<SchemaTypeInfo> schema,
         Dictionary<string, string[]> enums, IReadOnlyList<string> locales, Dictionary<string, string> siteNames, Func<string?>? cliTarget)
     {
-        (_actorId, _cliTarget) = (meta.ActorId, cliTarget);
+        (_actorId, ActorName, _cliTarget) = (meta.ActorId, meta.ActorName, cliTarget);
         Environment = environment;
         _session = session;
         EnvironmentKind = meta.Environment;
@@ -58,6 +58,9 @@ public sealed class Workspace : IWorkspace
     /// <summary>A site's display name, or its id when the host gives no name.</summary>
     internal string SiteName(string id) =>
         _siteNames.TryGetValue(id, out var label) && label.Length > 0 ? label : id;
+
+    /// <summary>The person's name alone, as the host has it on an edit of theirs.</summary>
+    internal string? ActorName { get; }
 
     internal HostSession Session => _session;
 
@@ -146,7 +149,7 @@ public sealed class Workspace : IWorkspace
         {
             label += ", an agent";
         }
-        return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"), JsonValues.String(actor, "id"));
+        return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"), JsonValues.String(actor, "id"), name);
     }
 
     private static IReadOnlyList<string>? StringList(JsonElement root, string name)
@@ -467,6 +470,30 @@ public sealed class Workspace : IWorkspace
         }
     }
 
+    /// <summary>The leases on what was read. The host sends those of every layer and language of the entry.</summary>
+    private List<OpenBy> OpenIn(JsonElement sys, string? locale, Guid? layer)
+    {
+        var open = new List<OpenBy>();
+        if (sys.ValueKind != JsonValueKind.Object || !sys.TryGetProperty("leases", out var leases) || leases.ValueKind != JsonValueKind.Array)
+        {
+            return open;
+        }
+        foreach (var lease in leases.EnumerateArray())
+        {
+            if (lease.ValueKind != JsonValueKind.Object || JsonValues.GuidOf(lease, "layer") != layer
+                || JsonValues.String(lease, "locale") is { } language && locale is not null && language != locale
+                || !lease.TryGetProperty("actor", out var actor) || actor.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+            // An agent that works for the person holds a lease of its own, and a save of theirs meets it.
+            var you = JsonValues.String(actor, "client") is null or "" or "aronia-admin" && _actorId is not null && JsonValues.String(actor, "id") == _actorId;
+            var name = JsonValues.String(lease, "name") ?? JsonValues.String(actor, "id") ?? "Someone";
+            open.Add(new OpenBy(name, you, JsonValues.Ticks(lease, "since") is not 0 and var since ? new DateTimeOffset(since, TimeSpan.Zero) : default));
+        }
+        return open;
+    }
+
     public async Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null)
     {
         // The catalog is read beside the entry itself, and a failed one leaves the entry without buttons.
@@ -540,6 +567,7 @@ public sealed class Workspace : IWorkspace
         {
             FromSharedDraft = changeset is not null && layer is null,
             Reading = Writer.Read(_session, id, typeKey, layer, sharedFields, root),
+            Open = OpenIn(sys, entryLocale ?? locale, layer),
         };
         var actions = await DetailActions.ForEntryAsync(catalogTask, detail, root, changeset, ct).ConfigureAwait(false);
         return actions.Count == 0 ? detail : detail with { Actions = actions };

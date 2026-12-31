@@ -13,6 +13,7 @@ namespace Aronia.DevTools;
 public sealed class ContentPlace : IPlace, IEntries
 {
     private readonly IFrame _frame;
+    private readonly Editing _editing;
     private readonly GridView _view = new();
     private readonly QueryLine _line;
     private readonly TypeList _types;
@@ -71,9 +72,15 @@ public sealed class ContentPlace : IPlace, IEntries
     /// <summary>What covers the grid: a failure, or that nothing matches.</summary>
     public Notice? Notice => _over.IsVisible ? _over.Child as Notice : null;
 
-    public ContentPlace(IFrame frame)
+    public ContentPlace(IFrame frame, Editing editing)
     {
-        _frame = frame;
+        (_frame, _editing) = (frame, editing);
+        Help = new(frame.Overlays, types => _workspace is { } w ? FindEntry.PickOfAsync(_frame, w, types, CancellationToken.None) : Task.FromResult<FoundEntry?>(null));
+        _editing.Changed += edit => _drawer!.Edited(edit);
+        _editing.Learned += Learn;
+        // The refresh reads it, and the drawer with it.
+        _editing.Unread += edit => { _known.Remove(edit.Id); Refresh(); };
+        _editing.Wrote += () => { _outdated.UnionWith(_read); if (_type is not null) { _outdated.Remove((_type.Key, _locale, _through?.Id)); } };
         _runner = new(OnAnswer);
         _line = new((text, caret) => _workspace is null ? [] : Suggest.For(_workspace.Types, FirstWord(text).Equals(_type?.Key, StringComparison.OrdinalIgnoreCase) ? Table : null, text, caret));
         _types = new(t => { _line.Set(Swap(t.Key)); Remember(); Grid.Focus(); });
@@ -89,10 +96,10 @@ public sealed class ContentPlace : IPlace, IEntries
         _line.Changed += OnLine;
         _line.Left += () => { Remember(); Grid.Focus(); };
         Grid.GotFocus += (_, _) => Remember();
-        Grid.SelectionChanged += () => { if (_showing && (_visit is not null || _left is not null)) { return; } if (DrawerOpen) { ShowSelected(); } };
+        Grid.SelectionChanged += () => { if (_showing && (_visit is not null || _left is not null || Stays())) { return; } if (DrawerOpen) { ShowSelected(); } };
         Grid.Opened += key =>
         {
-            if (!DrawerOpen) { OpenDrawer(); } else if (key == Key.Space) { CloseDrawer(); } else { _drawer.Pane?.Enter(); }
+            if (!DrawerOpen) { OpenDrawer(); } else if (key == Key.Space) { CloseDrawer(); } else if (_drawer.Pane?.Editor is null && Grid.SelectedColumn is { } c) { _drawer.Pane?.EnterField(FieldOf(c)); } else { _drawer.Pane?.Enter(); }
         };
         // The host is asked for what the person looks at once the page rests, and a page that is still moving isn't looked at.
         _rest.Tick += (_, _) => { _rest.Stop(); Prefer(); };
@@ -144,6 +151,12 @@ public sealed class ContentPlace : IPlace, IEntries
             new("Grid", "Hide empty columns", null, () => ColumnsCard.HideEmpty(Grid), HasTable),
             new("Entry", "Open the entry", "Space, Enter", null),
             new("Entry", "Go into the open entry", "Enter", null),
+            new("Entry", "Edit the field", "F2", EditField, () => _editing.Off is null && (HasEntry() && _drawer.IsKeyboardFocusWithin || HasTable() && Grid.IsFocused && Grid.SelectedEntry >= 0)),
+            new("Entry", "Edit the field that has the focus", "Enter", null),
+            new("Entry", "Save a field of one line", "Enter", null),
+            new("Entry", "New line in a text", "Shift+Enter", null),
+            new("Entry", "Save what is changed in the entry", "Ctrl+S", () => _drawer.Active?.SaveNow(), () => HasEntry() && _drawer.Active?.Edit is not null),
+            new("Entry", "Close the editor and keep the text", "Escape", null),
             new("Entry", "Follow the selected reference", "Ctrl+Enter", () => { if (Grid.SelectedColumn is { } c && Grid.SelectedEntry >= 0) { FollowCell(c, Grid.SelectedEntry); } }, () => HasTable() && Grid.IsFocused),
             new("Entry", "Back along the trail", "Alt+Left", () => _drawer.Go(-1), () => HasEntry() && _drawer.CanGo(-1)),
             new("Entry", "Forward along the trail", "Alt+Right", () => _drawer.Go(1), () => HasEntry() && _drawer.CanGo(1)),
@@ -321,14 +334,15 @@ public sealed class ContentPlace : IPlace, IEntries
         if (ended) { _outdated.UnionWith(_read); }
         _known.Clear();
         _oldest.Clear();
-        if (_workspace is null || _type is not { } type) { return; }
+        if (_workspace is null) { return; }
+        if (_type is not { } type) { _drawer.Reread(_editing.Moving); return; }
         if (Table is { } table && Grid is { Table: not null, SelectedEntry: >= 0 and var row } && _left is null)
         {
             var (top, past) = Grid.TopRow;
             _left = new(table.Id(row), table.Id(top), past, Grid.ScrollX, Grid.SelectedLane);
         }
         _ = ReadAsync(type, TimeSpan.Zero, again: true);
-        _drawer.Reread();
+        _drawer.Reread(_editing.Moving);
     }
 
     private RowMark MarkOf(int row) => Table is { } table ? EntryPane.Words(Part(table.Id(row)), table.FromSharedDraft(row)) : default;
@@ -344,7 +358,7 @@ public sealed class ContentPlace : IPlace, IEntries
         if (!found && !complete) { return; }
         _left = null;
         // The entry isn't in this view, so the drawer follows the grid again.
-        if (!found && DrawerOpen && _visit is null) { ShowSelected(); }
+        if (!found && DrawerOpen && _visit is null && !Stays()) { ShowSelected(); }
     }
 
     private void LeaveTable(bool again = false)
@@ -411,7 +425,7 @@ public sealed class ContentPlace : IPlace, IEntries
         Empty();
         Say();
         if (_through is { } through && loading.Error is { ChangesetGone: true }) { ChangesetGone?.Invoke(through.Id); return; }
-        if (DrawerOpen && Grid.SelectedEntry < 0 && _visit is null && _left is null) { _drawer.Clear(); }
+        if (DrawerOpen && Grid.SelectedEntry < 0 && _visit is null && _left is null && !Stays()) { _drawer.Clear(); }
     }
 
     private void Empty()
@@ -602,6 +616,18 @@ public sealed class ContentPlace : IPlace, IEntries
         _drawer.Heading = "Entry";
     }
 
+    /// <summary>
+    /// Keeps an entry that the person edits, or just saved, in the drawer although it left the list: a query such as status:published no longer fits it after the save.
+    /// </summary>
+    private bool Stays()
+    {
+        if (!DrawerOpen || _drawer.Root is not { Step: { } step, Edit: not null }) { return false; }
+        if (Table is { } table && Grid.SelectedEntry is >= 0 and var row && table.Id(row) == step.Id) { return false; }
+        _visit = new(new(step.Id, step.Type, step.Title), _locale);
+        _drawer.Heading = "Entry, no longer in the list";
+        return true;
+    }
+
     private string? LocaleOf(Guid id) => _visit is { Locale: { } locale } v && v.Entry.Id == id ? locale : _locale;
 
     private void ShowSelected()
@@ -628,6 +654,43 @@ public sealed class ContentPlace : IPlace, IEntries
     }
 
     private static string Reference(Step s, EntryDetail? d) => d?.Locale is { } locale ? $"{s.Id}:{locale}" : s.Id.ToString();
+
+    // Editing.
+
+    public Editing Editing => _editing;
+    public EditorHelp Help { get; }
+    string? IEntries.Asked(Guid id) => LocaleOf(id);
+    void IEntries.Run(OperationCall call) => _frame.Run(call);
+    void IEntries.Reread() { _known.Clear(); _oldest.Clear(); _drawer.Reread(); }
+
+    /// <summary>The field that a column shows. A column has another key when the table's own has that name.</summary>
+    private static string FieldOf(Column c) => c.Key.StartsWith("fields.", StringComparison.Ordinal) ? c.Key["fields.".Length..] : c.Key;
+
+    private void EditField()
+    {
+        if (_drawer.IsKeyboardFocusWithin) { if (_drawer.Active is { FocusedField: { } key } pane) { pane.EnterField(key, edit: true); } return; }
+        if (Grid.SelectedColumn is not { } column) { return; }
+        if (!DrawerOpen) { OpenDrawer(); } else if (_visit is not null) { ShowSelected(); }
+        var field = FieldOf(column);
+        if (_type?.Fields.Any(f => f.Key == field) == true && column.Key != "status") { _drawer.Pane?.EnterField(field, edit: true); }
+        else { _frame.Say($"{column.Key} isn't a field that can be edited"); }
+    }
+
+    /// <summary>An entry was read after a save, or because a save met another change.</summary>
+    private void Learn(EntryEdit edit, EntryDetail now, bool saved)
+    {
+        if (LocaleOf(edit.Id) == edit.Asked) { if (!_known.ContainsKey(edit.Id)) { _oldest.Enqueue(edit.Id); } _known[edit.Id] = now; }
+        if (saved && Table is { } table && table.Locale == edit.Asked) { table.Saved(now); }
+        _drawer.Learn(now);
+        _frame.Update();
+    }
+
+    /// <summary>Shows an entry with a text that isn't saved.</summary>
+    public void Show(EntryEdit edit)
+    {
+        if (DrawerOpen && _drawer.Panes.FirstOrDefault(p => p.Edit == edit) is { } pane) { _drawer.Reveal(pane); return; }
+        Visit(new(new(edit.Id, edit.Read.Type, edit.Title), edit.Read.Locale), "what isn't saved");
+    }
 
     // What a pane in the drawer asks for.
 

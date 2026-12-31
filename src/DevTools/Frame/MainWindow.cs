@@ -31,6 +31,8 @@ public sealed class MainWindow : Window, IProjectFrame
     private readonly ProjectPlace _project;
     private readonly PlaceBar _placeBar;
     private readonly Changesets _changesets;
+    private readonly Editing _editing;
+    private readonly Decorator _unsaved = new() { Margin = new(0, 0, 16, 0) };
     private readonly Tap _back, _sideTap;
     // The lists that were opened in this environment, those places that know it, and where Back leads.
     private readonly Dictionary<string, ListingPlace> _lists = [];
@@ -75,8 +77,14 @@ public sealed class MainWindow : Window, IProjectFrame
     public MainWindow(IEnvironments environments, Settings settings, IProjects projects)
     {
         (_environments, Settings, _projects) = (environments, settings, projects);
-        Place = _content = new ContentPlace(this);
         _changesets = new(this, OnChangeset);
+        _editing = new(this, _changesets);
+        Place = _content = new ContentPlace(this, _editing);
+        _changesets.MayLeave = _editing.LeaveAsync;
+        _editing.Changed += _ => Unsaved();
+        _editing.Shown += ShowEdit;
+        // Content has the new values already.
+        _editing.Wrote += () => { _old.UnionWith(_entered); _old.Remove(_content); };
         _content.ChangesetGone += _changesets.Gone;
         _content.Reads += _changesets.Check;
         (_content.CanReadThrough, _content.Unmarked) = (() => _changesets.Can, () => _changesets.Unmarked);
@@ -94,6 +102,7 @@ public sealed class MainWindow : Window, IProjectFrame
             new("Window", "Open an environment", "Ctrl+O", ChooseEnvironment),
             new("Window", "Show content as a changeset has it", "Ctrl+E", _changesets.Choose, () => _workspace is not null),
             new("Window", "Leave the changeset", "Ctrl+Shift+E", LeaveChangeset, () => _changesets.Current is not null),
+            new("Window", "Show what isn't saved", null, ChooseUnsaved, () => _editing.Unsaved.Count > 0),
             new("Window", "Sign in with admin rights", null, SignInWithAdmin, () => _environment is not null && !_connecting),
             new("Window", "Try again", "F5, Ctrl+R", () => Open(_environment!), () => Place.NeedsEnvironment && _environment is not null && _workspace is null && !_connecting),
             new("Window", "Open a project folder", "Ctrl+Shift+O", ChooseProject),
@@ -125,7 +134,7 @@ public sealed class MainWindow : Window, IProjectFrame
         var middle = Ui.Cells("Auto,*", "*", _side.At(), _body.At(1));
         _who.Margin = new(0, 0, 16, 0);
         AutomationProperties.SetLiveSetting(_said, AutomationLiveSetting.Polite);
-        var status = Ui.Box(Ui.Cells("Auto,*,Auto", "Auto", _who.At(), _said.At(1), _traffic.At(2)), Ui.Raised, new(14, 3), new(0, 1, 0, 0));
+        var status = Ui.Box(Ui.Cells("Auto,*,Auto,Auto", "Auto", _who.At(), _said.At(1), _unsaved.At(2), _traffic.At(3)), Ui.Raised, new(14, 3), new(0, 1, 0, 0));
         status.MinHeight = 24;
         Content = new Panel { Children = { Ui.Cells("*", "Auto,Auto,Auto,*,Auto", _top.At(), bar.At(0, 1), _told.At(0, 2), middle.At(0, 3), status.At(0, 4)), Overlays } };
         Overlays.Fallback = () => { if (_workspace is not null || !Place.NeedsEnvironment) { Place.Focus(); } else { Focus(); } };
@@ -225,6 +234,7 @@ public sealed class MainWindow : Window, IProjectFrame
 
     public async void Open(EnvironmentRef environment)
     {
+        if (!await _editing.MayOpenAsync(environment)) { return; }
         var (mine, ct) = Leave(environment);
         Wait($"Connecting to {environment.Name}", environment.Url.Authority == environment.Name ? null : environment.Url.Authority, mine);
         var opening = Task.Run(() => _environments.OpenAsync(environment, ct), CancellationToken.None);
@@ -241,6 +251,7 @@ public sealed class MainWindow : Window, IProjectFrame
             Update();
             Ways(workspace);
             _changesets.Enter(workspace);
+            _editing.Enter(workspace);
             // Another environment may have been chosen while the browser was open.
             var restore = _restore?.Environment == environment.Url ? _restore : null;
             _restore = null;
@@ -272,6 +283,7 @@ public sealed class MainWindow : Window, IProjectFrame
         _opening = new();
         LeavePlaces();
         _changesets.Enter(null);
+        _editing.Enter(null);
         _workspace?.Dispose();
         (_workspace, _environment, _unreached) = (null, environment, null);
         Chip();
@@ -600,12 +612,26 @@ public sealed class MainWindow : Window, IProjectFrame
     {
         base.OnClosing(e);
         // The system stops every program itself, and the project stops when this one ends.
-        if (e.Cancel || _leaving == Leaving.Now || !(_project.Busy || _project.Plans.Running) || e.CloseReason == WindowCloseReason.OSShutdown) { return; }
+        if (e.Cancel) { return; }
+        if (e.CloseReason != WindowCloseReason.OSShutdown && _editing.Unsaved.Count > 0) { e.Cancel = true; _ = LeaveTextAsync(); return; }
+        if (_leaving == Leaving.Now || !(_project.Busy || _project.Plans.Running) || e.CloseReason == WindowCloseReason.OSShutdown) { return; }
         e.Cancel = true;
         if (_leaving == Leaving.No && _project.Plans.Running) { _leaving = Leaving.Waiting; _ = WaitAsync(); }
         else if (_leaving == Leaving.Waiting) { _leaving = Leaving.GivingUp; _ = GiveUpAsync(); }
         else if (_leaving == Leaving.No) { _leaving = Leaving.Stopping; _ = LeaveAsync(_project.StopAsync); }
         else if (_leaving == Leaving.Stopping) { _leaving = Leaving.Ending; _ = _project.AbandonAsync(); }
+    }
+
+    private bool _asksText;
+
+    /// <summary>Asks what to do with text that isn't saved, and closes the window when nothing is left of it.</summary>
+    private async Task LeaveTextAsync()
+    {
+        if (_asksText) { return; }
+        _asksText = true;
+        var may = await _editing.LeaveAsync("close the window");
+        _asksText = false;
+        if (may) { Close(); }
     }
 
     /// <summary>Waits for what is changed in the project's content or files, and then goes on closing.</summary>
@@ -708,10 +734,30 @@ public sealed class MainWindow : Window, IProjectFrame
         _through.Child = now is null ? tap : Ui.Across(1, tap, Ui.IconButton(Ui.Cross, "Leave the changeset", LeaveChangeset, "Ctrl+Shift+E"));
     }
 
-    private void LeaveChangeset() { _changesets.Leave(); if (!Overlays.Open) { FocusPlace(); } }
+    private void ShowEdit(EntryEdit edit) { if (_workspace is null) { return; } if (Place != _content) { Go(_content); } _content.Show(edit); }
+
+    /// <summary>What isn't saved is told wherever the person is, and leads there.</summary>
+    private void Unsaved()
+    {
+        var count = _editing.Unsaved.Count;
+        if (count == 0) { _unsaved.Child = null; return; }
+        var text = count == 1 ? "1 entry not saved" : $"{count:N0} entries not saved";
+        if (_unsaved.Child is Tap { Child: TextBlock now } && now.Text == text) { return; }
+        _unsaved.Child = new Tap(Ui.Text(text, 12, Ui.Warn, FontWeight.Medium), ChooseUnsaved, text, new(5, 0));
+    }
+
+    private void ChooseUnsaved()
+    {
+        if (_editing.Unsaved is not { Count: > 0 } unsaved) { return; }
+        if (unsaved.Count == 1) { ShowEdit(unsaved[0]); return; }
+        Menu.Show(Overlays, _unsaved.Child ?? _unsaved, "Not saved", unsaved.Select(e => new Menu.Item($"{e.Title}: {string.Join(", ", e.Changed.Select(t => t.Field.Key))}", () => ShowEdit(e))));
+    }
+
+    private void LeaveChangeset() { _changesets.LeaveAsked(); if (!Overlays.Open) { FocusPlace(); } }
 
     private void OnChangeset()
     {
+        _editing.OnChangeset();
         _content.Through(_changesets.Current, _changesets.CurrentName, _changesets.Ended);
         var told = _changesets.Told;
         _told.IsVisible = told is not null;

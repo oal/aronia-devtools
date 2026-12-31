@@ -295,6 +295,7 @@ public class DrawerChecks
         more.BringIntoView();
         await bed.Settle();
         await bed.Click(more);
+        Assert.Null(bed.Drawer.Pane.Editor);
         Assert.Contains(body, bed.Texts(bed.Drawer.Pane));
     });
 }

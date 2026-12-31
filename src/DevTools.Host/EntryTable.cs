@@ -190,6 +190,9 @@ internal sealed class EntryTable : ITable, IDisposable
     private readonly TypeInfo _type;
     private readonly Column[] _columns;
     private readonly int[] _fieldColumns;
+    /// <summary>Held while one row is written, so that a save and an older answer don't mix.</summary>
+    private readonly object _rowLock = new();
+    private Dictionary<Guid, EntryDetail>? _savedMeanwhile;
     private readonly Dictionary<string, string[]> _enums;
     private readonly int _updatedAtColumn;
     private readonly int _updatedByColumn;
@@ -972,11 +975,19 @@ internal sealed class EntryTable : ITable, IDisposable
         try
         {
             using var doc = await _workspace.Session.GetJsonAsync(Workspace.EntryPath(state.Ids.Get(row), "", _locale, state.Shared.Get(row) != 0 ? null : _changeset), RequestPriority.Background, ct).ConfigureAwait(false);
-            if (doc.RootElement.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
+            lock (_rowLock)
             {
-                ApplyFields(state, row, fields);
+                if (state.Detailed.Get(row) != 0)
+                {
+                    // It was saved while this answer was on its way, which may be older.
+                    return;
+                }
+                if (doc.RootElement.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
+                {
+                    ApplyFields(state, row, fields);
+                }
+                state.Detailed.Set(row, 1);
             }
-            state.Detailed.Set(row, 1);
             Interlocked.Increment(ref run.Detailed);
             if (run.Live)
             {
@@ -1238,6 +1249,65 @@ internal sealed class EntryTable : ITable, IDisposable
         }
     }
 
+    public void Saved(EntryDetail entry)
+    {
+        lock (_rowLock)
+        {
+            // A refresh under way may have read the entry before the save.
+            _savedMeanwhile?[entry.Id] = entry;
+            var state = Current;
+            if (!state.Rows.TryGetValue(entry.Id, out var row) || row >= state.Count)
+            {
+                return;
+            }
+            if (WriteSaved(state, row, entry))
+            {
+                Interlocked.Increment(ref _detailed);
+            }
+        }
+        SignalChanged();
+    }
+
+    /// <summary>Returns whether the row's fields weren't read before.</summary>
+    private bool WriteSaved(TableState state, int row, EntryDetail entry)
+    {
+        using var document = JsonDocument.Parse(entry.Json, new JsonDocumentOptions { MaxDepth = 1000 });
+        var root = document.RootElement;
+        ((TextData)state.Columns[0]).Set(row, entry.Title);
+        var status = (EnumData)state.Columns[1];
+        if (status.Text(row) != "scheduled")
+        {
+            status.Set(row, entry.Status);
+        }
+        if (root.TryGetProperty("sys", out var sys) && sys.ValueKind == JsonValueKind.Object && JsonValues.Ticks(sys, "updatedAt") is not 0 and var updated)
+        {
+            ((DateData)state.Columns[_updatedAtColumn]).Set(row, updated);
+        }
+        if (_workspace.ActorName is { } name)
+        {
+            ((TextData)state.Columns[_updatedByColumn]).Set(row, name);
+        }
+        ((TextData)state.Columns[_localesColumn]).Set(row, string.Join(", ", entry.Locales));
+        ((TextData)state.Columns[_urlColumn]).Set(row, entry.Url);
+        // The time of the last edit isn't in the answer, so the next refresh reads the row's fields again.
+        state.Edited.Set(row, 0);
+        state.Shared.Set(row, entry.FromSharedDraft ? (byte)1 : (byte)0);
+        if (root.TryGetProperty("fields", out var fields) && fields.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var index in _fieldColumns)
+            {
+                if (index >= 0)
+                {
+                    ((FieldColumnData)state.Columns[index]).Clear(row);
+                }
+            }
+            ApplyFields(state, row, fields);
+        }
+        var first = state.Detailed.Get(row) == 0;
+        state.Detailed.Set(row, 1);
+        return first;
+    }
+
     private EntryRef InternRef(EntryRef reference) =>
         reference.Title is null ? reference : reference with { Title = _titles.GetOrAdd(reference.Title, static t => t) };
 
@@ -1320,6 +1390,25 @@ internal sealed class EntryTable : ITable, IDisposable
         {
             await _loadTask.ConfigureAwait(false);
         }
+        lock (_rowLock)
+        {
+            _savedMeanwhile = [];
+        }
+        try
+        {
+            await RefreshRowsAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_rowLock)
+            {
+                _savedMeanwhile = null;
+            }
+        }
+    }
+
+    private async Task RefreshRowsAsync()
+    {
         var ct = _lifeCts?.Token ?? CancellationToken.None;
         var old = Current;
         var fresh = CreateState(old);
@@ -1457,7 +1546,17 @@ internal sealed class EntryTable : ITable, IDisposable
         }
 
         Volatile.Write(ref _preferred, []);
-        Volatile.Write(ref _state, fresh);
+        lock (_rowLock)
+        {
+            foreach (var (id, entry) in _savedMeanwhile ?? [])
+            {
+                if (fresh.Rows.TryGetValue(id, out var row) && WriteSaved(fresh, row, entry))
+                {
+                    detailed++;
+                }
+            }
+            Volatile.Write(ref _state, fresh);
+        }
         Interlocked.Exchange(ref _detailed, detailed);
         Interlocked.Exchange(ref _failed, failed);
         Volatile.Write(ref _truncated, truncated ? 1 : 0);

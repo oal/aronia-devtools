@@ -84,7 +84,7 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     private int _requests;
     private double _last;
 
-    private DemoOperations Operations => LazyInitializer.EnsureInitialized(ref _operations, () => new DemoOperations(environment, kind, content, Ask, now));
+    private DemoOperations Operations => LazyInitializer.EnsureInitialized(ref _operations, () => new DemoOperations(environment, kind, content, Ask, now, Changesets));
 
     public EnvironmentRef Environment => environment;
     public string EnvironmentKind => kind;
@@ -220,6 +220,9 @@ public sealed class DemoTable : ITable
         }
     }
 
+    /// <summary>What was saved is in the changeset, which the cells are read from.</summary>
+    public void Saved(EntryDetail entry) => Changed?.Invoke();
+
     public void Fail(DevToolsException error) { lock (_lock) { _error = error; } Changed?.Invoke(); }
     public void WaitUntil(DateTimeOffset? until) { lock (_lock) { _waiting = until; } Changed?.Invoke(); }
     public void Prefer(IReadOnlyList<int> rows) { lock (_lock) { _preferred = rows; } }
@@ -235,12 +238,13 @@ public sealed class DemoTable : ITable
         // The title and the status are what a changeset has its own of.
         private readonly bool _title = table._view is not null && values == table._type.Fields[0], _status = table._view is not null && values.Key == "status";
         private bool Read(int row) => values.Listed || table._read[row];
-        public override Cell State(int row) => !Read(row) ? Cell.Pending : values.Has(row) ? Cell.Value : Cell.Null;
-        public override string? Text(int row) => !Read(row) ? null : _title ? table.Title(row) : _status ? table.Status(row) : values.Line(row);
-        public override double Number(int row) => Read(row) ? values.Number(row) : double.NaN;
+        private string? Saved(int row) => !_title && table._view is { } view && view.Has(table.Id(row), values.Key, out var json) ? json : null;
+        public override Cell State(int row) => !Read(row) ? Cell.Pending : (Saved(row) is { } saved ? saved != "null" : values.Has(row)) ? Cell.Value : Cell.Null;
+        public override string? Text(int row) => !Read(row) ? null : Saved(row) is { } saved ? table._view!.Text(values, saved) : _title ? table.Title(row) : _status ? table.Status(row) : values.Line(row);
+        public override double Number(int row) => Read(row) && Saved(row) is { } saved ? double.TryParse(saved, System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : double.NaN : Read(row) ? values.Number(row) : double.NaN;
         public override IReadOnlyList<string>? Categories => values.Categories;
-        public override int Category(int row) => !Read(row) ? -1 : _status ? Array.IndexOf((string[])values.Categories!, table.Status(row)) : values.Category(row);
-        public override IReadOnlyList<EntryRef> Refs(int row) => Read(row) ? values.Refs(row) : [];
+        public override int Category(int row) => !Read(row) ? -1 : Saved(row) is { } saved && values.Categories is { } all ? all.ToList().IndexOf(table._view!.Text(values, saved) ?? "") : _status ? Array.IndexOf((string[])values.Categories!, table.Status(row)) : values.Category(row);
+        public override IReadOnlyList<EntryRef> Refs(int row) => !Read(row) ? [] : Saved(row) is { } saved ? values is References ? table._view!.Refs(saved) : [] : values.Refs(row);
         public override int Compare(int a, int b) => _title ? base.Compare(a, b) : _status ? Category(a).CompareTo(Category(b)) : Read(a) && Read(b) ? values.Compare(a, b) : Read(a).CompareTo(Read(b));
     }
 }

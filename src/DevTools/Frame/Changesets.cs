@@ -27,6 +27,12 @@ public sealed class Changesets(IFrame frame, Action changed)
     /// <summary>Whether this host and this person can do it. False until that is known.</summary>
     public bool Can { get; private set; }
 
+    /// <summary>Why it can't be done on this host. Null when it can, or isn't known yet.</summary>
+    public string? No { get; private set; }
+
+    /// <summary>Asks the person what to do with text that isn't saved, before they go to another changeset. False when they stay.</summary>
+    public Func<string, Task<bool>>? MayLeave { get; set; }
+
     /// <summary>What the person must know after a changeset ended, or why there are none here. It stays until they close it or choose again.</summary>
     public string? Told { get; private set; }
 
@@ -44,7 +50,7 @@ public sealed class Changesets(IFrame frame, Action changed)
     {
         _entered.Cancel();
         _entered = new();
-        (_workspace, _no, Current, Can, Told, _reading) = (workspace, null, null, false, null, false);
+        (_workspace, _no, Current, Can, No, Told, _reading) = (workspace, null, null, false, null, null, false);
         _asked++;
         changed();
         if (workspace is not null) { _ = LearnAsync(); }
@@ -59,6 +65,7 @@ public sealed class Changesets(IFrame frame, Action changed)
         try
         {
             var no = await _no;
+            if (workspace == _workspace) { No = no; }
             if (workspace != _workspace || no is not null || Can) { return no; }
             Can = true;
             changed();
@@ -112,7 +119,7 @@ public sealed class Changesets(IFrame frame, Action changed)
             var choices = new List<Choice>();
             if (Current is { } now && Fits($"Leave {now.Title}"))
             {
-                choices.Add(new($"Leave {Name(now.Title)}", "content without a changeset", Ui.Keys("Ctrl+Shift+E"), () => { frame.Overlays.Close(); Leave(); }, Ui.Cross));
+                choices.Add(new($"Leave {Name(now.Title)}", "content without a changeset", Ui.Keys("Ctrl+Shift+E"), () => { frame.Overlays.Close(); LeaveAsked(); }, Ui.Cross));
             }
             if (failed is not null)
             {
@@ -125,7 +132,7 @@ public sealed class Changesets(IFrame frame, Action changed)
                 .OrderBy(c => c.Id.ToString() == last ? 0 : c.UsedByCli ? 1 : c.Mine ? 2 : 3).ToList();
             foot.Text = Foot(found, fit.Count);
             choices.AddRange(fit.Select(c => new Choice(Name(c.Title), Detail(c, same.Contains(Name(c.Title))),
-                c.Id.ToString() == last ? "used here last" : c.UsedByCli ? "aronia cs use" : null, () => { frame.Overlays.Close(); Use(c); }, Ui.Layers)));
+                c.Id.ToString() == last ? "used here last" : c.UsedByCli ? "aronia cs use" : null, () => { frame.Overlays.Close(); UseAsked(c); }, Ui.Layers)));
             return choices;
         }
     }
@@ -138,6 +145,22 @@ public sealed class Changesets(IFrame frame, Action changed)
         var all = found.Items.Count switch { 0 => "No changeset is under way on this host.", 1 => "One changeset is under way.", var n => $"{n:N0} changesets are under way." };
         if (found.More) { all = $"These are the {found.Items.Count:N0} that changed last. The host has more."; }
         return fit > Chooser.Most ? $"{all} The first {Chooser.Most} are shown. Type to find another." : all;
+    }
+
+    /// <summary>The person chose another changeset.</summary>
+    private async void UseAsked(ChangesetChoice choice)
+    {
+        var workspace = _workspace;
+        if (choice.Id != Current?.Id && MayLeave is { } ask && !await ask($"go to {Name(choice.Title)}")) { return; }
+        if (workspace == _workspace) { Use(choice); }
+    }
+
+    /// <summary>The person leaves the changeset.</summary>
+    public async void LeaveAsked()
+    {
+        var workspace = _workspace;
+        if (Current is null || MayLeave is { } ask && !await ask($"leave {CurrentName}")) { return; }
+        if (workspace == _workspace) { Leave(); }
     }
 
     /// <summary>Reads content through a changeset from now on.</summary>

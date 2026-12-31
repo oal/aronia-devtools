@@ -6,7 +6,7 @@ using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools;
 
-/// <summary>Something to do with the entry in the drawer. This version only has actions that read.</summary>
+/// <summary>Something to do with the entry in the drawer.</summary>
 public sealed record EntryAction(string Name, Action<Step, EntryDetail?> Run, Func<Step, EntryDetail?, bool>? When = null);
 
 /// <summary>
@@ -35,6 +35,8 @@ public sealed class Drawer : UserPanel
     public IReadOnlyList<Step> Trail => _steps;
     public int At => _at;
     public EntryPane? Pane => _panes.GetValueOrDefault(_at);
+    /// <summary>The first of the trail, which the grid's selection leads to.</summary>
+    public EntryPane? Root => _panes.GetValueOrDefault(0);
     public Step? Current => _at < _steps.Count ? _steps[_at] : null;
     public int Beside => _row.Children.Count;
     public Tab Tab => _tab;
@@ -79,16 +81,25 @@ public sealed class Drawer : UserPanel
     /// <summary>Asks the host again for everything that is shown.</summary>
     public void Refresh() { foreach (var (i, pane) in _panes) { pane.Show(_steps[i], null, -1, TimeSpan.Zero); } Lay(); }
 
+    /// <summary>The pane that the person works in: the one with the focus, or else the last one.</summary>
+    public EntryPane? Active => _row.Children.OfType<EntryPane>().FirstOrDefault(p => p.IsKeyboardFocusWithin) ?? Pane;
+
+    /// <summary>The texts of an entry changed, or what became of a save.</summary>
+    public void Edited(EntryEdit edit) { foreach (var pane in _panes.Values.ToList()) { pane.Edited(edit); } }
+
+    /// <summary>An entry is known to be like this now.</summary>
+    public void Learn(EntryDetail now) { foreach (var pane in _panes.Values.ToList()) { pane.Learn(now); } Trail_(); }
+
     /// <summary>Asks for the same trail again in another view of the content. What was read in the one before isn't shown any more.</summary>
-    public void Reread()
+    /// <param name="but">An entry that is known in that view already.</param>
+    public void Reread(Guid? but = null)
     {
         for (var i = 0; i < _steps.Count; i++)
         {
             // The title may be another one there too.
             _steps[i] = _steps[i] with { Title = null };
             if (!_panes.TryGetValue(i, out var pane)) { continue; }
-            pane.Forget();
-            pane.Show(_steps[i], null, -1, TimeSpan.Zero);
+            if (_steps[i].Id != but) { pane.Reread(_steps[i]); }
         }
         Lay();
     }
@@ -125,6 +136,9 @@ public sealed class Drawer : UserPanel
 
     public bool CanGo(int by) => _at + by >= 0 && _at + by < _steps.Count;
     public void Go(int by) { if (CanGo(by)) { Jump(_at + by); } }
+
+    public IEnumerable<EntryPane> Panes => _panes.Values;
+    public void Reveal(EntryPane pane) { Jump(_panes.First(p => p.Value == pane).Key); pane.Enter(Tab.Fields); }
 
     private void Jump(int at)
     {

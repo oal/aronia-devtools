@@ -241,6 +241,12 @@ public interface ITable
     /// Replaces the previous wish. Cheap to call, from any thread.
     /// </summary>
     void Prefer(IReadOnlyList<int> rows) { }
+
+    /// <summary>
+    /// Shows an entry that this person just saved in its row, without asking the host. A reading that began before the save doesn't bring the old values back.
+    /// Does nothing when the table has no such row.
+    /// </summary>
+    void Saved(EntryDetail entry) { }
 }
 
 public enum ColumnKind { Text, Status, Enum, Boolean, Number, Date, Ref, Refs, Rich, Json, Id }
@@ -277,7 +283,13 @@ public sealed record EntryDetail(Guid Id, string Type, string? Locale, string Ti
     public EntryReading? Reading { get; init; }
 
     public IReadOnlyList<DetailAction> Actions { get; init; } = [];
+
+    /// <summary>Who had this draft open in the admin when it was read, in this language or in the fields that all languages share.</summary>
+    public IReadOnlyList<OpenBy> Open { get; init; } = [];
 }
+
+/// <summary>Somebody who has a draft open in the admin. <see cref="You"/> is whether it is the person who is signed in here.</summary>
+public sealed record OpenBy(string Name, bool You, DateTimeOffset Since);
 
 /// <summary>
 /// Rich text as Markdown when the Markdown reads back as the same document. <see cref="Text"/> is null when it can't,

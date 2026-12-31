@@ -19,6 +19,8 @@ public sealed class FindEntry : UserPanel
 
     private readonly IWorkspace _workspace;
     private readonly string? _type;
+    // When it is limited to more types than one, which the host can't be asked for together.
+    private readonly IReadOnlyList<string> _types;
     private readonly TextBox _box;
     private readonly StackPanel _list = new() { Margin = new(6, 0, 6, 6) };
     private readonly ScrollViewer _scroll;
@@ -51,9 +53,13 @@ public sealed class FindEntry : UserPanel
 
     /// <param name="workspace">The open environment to search.</param>
     /// <param name="type">Only entries of this type, or null for every type.</param>
-    public FindEntry(IWorkspace workspace, string? type = null)
+    public FindEntry(IWorkspace workspace, string? type = null) : this(workspace, string.IsNullOrWhiteSpace(type) ? [] : [type.Trim()]) { }
+
+    /// <param name="types">Only entries of these types. None is every type.</param>
+    public FindEntry(IWorkspace workspace, IReadOnlyList<string> types)
     {
-        _workspace = workspace;
+        var type = types.Count == 1 ? types[0] : null;
+        (_workspace, _types) = (workspace, types.Count > 1 ? types : []);
         _type = string.IsNullOrWhiteSpace(type) ? null : type.Trim();
         _box = Ui.Input("Find an entry", _type is null ? "Find an entry by id, address or words" : $"Find an entry of type {_type} by id, address or words", mono: false, 15);
         _box.TextChanged += (_, _) => OnText();
@@ -72,7 +78,7 @@ public sealed class FindEntry : UserPanel
         DetachedFromVisualTree += (_, _) => _search.Cancel();
     }
 
-    private string Intro => _type is null ? "Type an id, an address or words." : $"Type an id, an address or words. Only {_type} entries are shown.";
+    private string Intro => _types.Count > 0 ? $"Type an id, an address or words. Only entries of these types are shown: {string.Join(", ", _types)}." : _type is null ? "Type an id, an address or words." : $"Type an id, an address or words. Only {_type} entries are shown.";
 
     /// <summary>Shows the finder over the window; Enter opens the chosen entry in Content.</summary>
     public static FindEntry Show(IFrame frame, IWorkspace workspace, string? type = null)
@@ -93,10 +99,13 @@ public sealed class FindEntry : UserPanel
     /// Shows the finder as a picker and returns the entry chosen, or null when it is closed. Limited to
     /// <paramref name="type"/> when given.
     /// </summary>
-    public static Task<FoundEntry?> PickAsync(IFrame frame, IWorkspace workspace, string? type, CancellationToken ct)
+    public static Task<FoundEntry?> PickAsync(IFrame frame, IWorkspace workspace, string? type, CancellationToken ct) => PickOfAsync(frame, workspace, type is null ? [] : [type], ct);
+
+    /// <summary>The same for a reference that may point to several types. None is every type.</summary>
+    public static Task<FoundEntry?> PickOfAsync(IFrame frame, IWorkspace workspace, IReadOnlyList<string> types, CancellationToken ct)
     {
         var done = new TaskCompletionSource<FoundEntry?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var find = new FindEntry(workspace, type);
+        var find = new FindEntry(workspace, types);
         var card = Overlays.Card(find, 760).Named("Find an entry");
         void Close() { if (frame.Overlays.Children.Contains(card)) { frame.Overlays.Close(); } }
         // The answer comes before the card goes: a card that goes for any other reason, such as a click beside it, is a null.
@@ -141,7 +150,7 @@ public sealed class FindEntry : UserPanel
         try
         {
             if (Pause > TimeSpan.Zero) { await Task.Delay(Pause, ct); }
-            var answer = await _workspace.FindAsync(text, _type, null, ct);
+            var answer = await AskAsync(text, null, ct);
             if (ct.IsCancellationRequested || round != _round) { return; }
             _loading = false;
             _entries.AddRange(answer.Entries);
@@ -176,6 +185,19 @@ public sealed class FindEntry : UserPanel
         }
     }
 
+    /// <summary>One page of what fits. With several types the pages are looked through until some entries are found, though not without end.</summary>
+    private async Task<FoundEntries> AskAsync(string text, string? after, CancellationToken ct)
+    {
+        for (var left = 4; ; left--)
+        {
+            var answer = await _workspace.FindAsync(text, _type, after, ct);
+            if (_types.Count == 0) { return answer; }
+            var found = answer.Entries.Where(e => _types.Contains(e.Entry.Type)).ToList();
+            if (found.Count > 0 || string.IsNullOrEmpty(answer.Next) || left == 0) { return answer with { Entries = found }; }
+            after = answer.Next;
+        }
+    }
+
     private async Task LoadMoreAsync(bool selectNew)
     {
         if (_next is not { } after || _paging || _loading) { return; }
@@ -187,7 +209,7 @@ public sealed class FindEntry : UserPanel
         Render();
         try
         {
-            var answer = await _workspace.FindAsync((_box.Text ?? "").Trim(), _type, after, ct);
+            var answer = await AskAsync((_box.Text ?? "").Trim(), after, ct);
             if (ct.IsCancellationRequested || round != _round) { return; }
             _paging = false;
             _entries.AddRange(answer.Entries);

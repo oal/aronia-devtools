@@ -30,6 +30,33 @@ public sealed class Texts(string key, ColumnKind kind, Func<int, string?> make, 
     public override bool Has(int row) => Line(row) is not null;
 }
 
+/// <summary>A field of any kind, with its value as the host sends it.</summary>
+public sealed class Exact(FieldInfo info, ColumnKind kind, Func<int, string?> json) : Values(info.Key, kind)
+{
+    public FieldInfo Info => info;
+    public string Json(int row) => json(row) ?? "null";
+    public override string? Text(int row) => json(row) is { } value ? DemoValue.Text(value) : null;
+}
+
+/// <summary>What the drawer and the grid say of a value that is only there as JSON.</summary>
+public static class DemoValue
+{
+    public static string? Text(string json)
+    {
+        using var value = JsonDocument.Parse(json);
+        return value.RootElement.ValueKind switch
+        {
+            JsonValueKind.Null => null,
+            JsonValueKind.String => value.RootElement.GetString(),
+            JsonValueKind.Object when FieldValues.MarkdownFor(json) is { Text: { } markdown } => markdown,
+            JsonValueKind.Array when value.RootElement.EnumerateArray().All(i => i.ValueKind == JsonValueKind.String) => string.Join(", ", value.RootElement.EnumerateArray().Select(i => i.GetString())),
+            _ => value.RootElement.GetRawText(),
+        };
+    }
+
+    public static string Document(string markdown) => Content.Markdown.ToRichText(markdown).Document.ToJsonString();
+}
+
 public sealed class Choices(string key, ColumnKind kind, string[] names, byte[] values) : Values(key, kind)
 {
     public override string? Text(int row) => values[row] < names.Length ? names[values[row]] : null;
@@ -85,8 +112,9 @@ public sealed class DemoType(string key, string label, string kind, string? abou
 
     private FieldInfo FieldInfoOf(Values field)
     {
+        if (field is Exact exact) { return exact.Info; }
         var schemaKind = SchemaKind(field);
-        return new FieldInfo(field.Key, schemaKind, false, field == Fields[0])
+        return new FieldInfo(field.Key, schemaKind, field == Fields[0] || field.Kind == ColumnKind.Rich || field.Key == "lead", field == Fields[0])
         {
             Editor = FieldValues.EditorOf(schemaKind),
             Many = schemaKind is "refs",
@@ -239,7 +267,20 @@ public sealed class DemoContent
         }
         End(plant, false);
         End(New("menu", "Menu", "entry", 6, i => new[] { "main", "footer", "legal", "docs", "social", "account" }[i], "key"), false);
-        End(New("siteSettings", "Site settings", "entry", 2, i => i == 0 ? "Example" : "Docs", "name"), false);
+        // One of every kind that the other types have none of.
+        var settings = New("siteSettings", "Site settings", "entry", 2, i => i == 0 ? "Example" : "Docs", "name");
+        void Any(string key, string kind, ColumnKind column, string? json, bool localized = false, string? item = null, string? readOnly = null) =>
+            settings.Fields.Add(new Exact(new(key, kind, localized, false) { Editor = FieldValues.EditorOf(kind, item), Many = kind == "list", ItemKind = item, ReadOnly = readOnly }, column, i => i == 0 ? json : null));
+        Any("address", "slug", ColumnKind.Text, "\"example-town\"");
+        Any("opensAt", "time", ColumnKind.Date, "\"09:30:00\"");
+        Any("launchedAt", "instant", ColumnKind.Date, "\"2026-03-01T08:00:00Z\"");
+        Any("price", "decimal", ColumnKind.Number, "\"12.50\"");
+        Any("keywords", "list", ColumnKind.Text, """["harbour","library","maps"]""", localized: true, item: "text");
+        Any("place", "geo", ColumnKind.Json, """{"lat":59.91,"lon":10.75}""");
+        Any("welcome", "richText", ColumnKind.Rich, """{"type":"doc","content":[{"type":"paragraph","attrs":{"align":"center"},"content":[{"type":"text","text":"Welcome to the harbour."}]}]}""", localized: true);
+        Any("legal", "text", ColumnKind.Text, "\"" + string.Concat(Enumerable.Repeat("These are the terms. ", 12_000)) + "\"");
+        Any("entries", "number", ColumnKind.Number, "128", readOnly: FieldValues.ReadOnlyReason("number", computed: true));
+        End(settings, false);
         End(New("event", "Event", "entry", 0, _ => null, "name", "Something that happens at a time and a place."), false);
 
         // One host fails for some entries, and one makes the reading wait.
@@ -294,7 +335,9 @@ public sealed class DemoContent
                     if (f.Kind == ColumnKind.Refs) { w.WriteStartArray(f.Key); foreach (var v in many.Of(row)) { w.WriteStringValue(many.Target.Id(v)); } w.WriteEndArray(); }
                     else if (many.Of(row) is [var one]) { w.WriteString(f.Key, many.Target.Id(one)); } else { w.WriteNull(f.Key); }
                 }
+                else if (f is Exact exact) { w.WritePropertyName(f.Key); w.WriteRawValue(exact.Json(row)); }
                 else if (!f.Has(row)) { w.WriteNull(f.Key); }
+                else if (f.Kind == ColumnKind.Rich) { w.WritePropertyName(f.Key); w.WriteRawValue(DemoValue.Document(f.Text(row)!)); }
                 else if (f.Kind == ColumnKind.Number) { w.WriteNumber(f.Key, (int)f.Number(row)); }
                 else if (f.Kind == ColumnKind.Json) { w.WritePropertyName(f.Key); w.WriteRawValue(f.Text(row)!); }
                 else if (f.Kind == ColumnKind.Boolean) { w.WriteBoolean(f.Key, f.Text(row) == "true"); }
@@ -318,6 +361,7 @@ public sealed class DemoContent
         return new(id, type.Key, locale ?? locales[0], type.Title(row), type.Status(row), url, locales, fields, Changes(type, row), json)
         {
             Actions = DemoActions.ForEntry(type, row, id, locale ?? locales[0]),
+            Open = type.Key == "article" && row % 10 == 3 ? [new("Tomas Berg", false, new(2026, 12, 29, 9, 12, 0, TimeSpan.Zero))] : [],
         };
     }
 

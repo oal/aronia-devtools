@@ -135,6 +135,11 @@ internal abstract class FieldColumnData : ColumnData
         return storage?.Get(row) ?? [];
     }
 
+    /// <summary>Takes the row's value away, before another one that may be null is written.</summary>
+    public abstract void Clear(int row);
+
+    protected void ClearRefs(int row) => Volatile.Read(ref _refs)?.Set(row, null);
+
     protected void CopyRefsFrom(FieldColumnData source, int sourceRow, int row)
     {
         var storage = source._refs;
@@ -166,6 +171,12 @@ internal sealed class TextData : FieldColumnData
 
     public override int Compare(int a, int b) => string.Compare(Pending(a) ? null : _values.Get(a), Pending(b) ? null : _values.Get(b), StringComparison.OrdinalIgnoreCase);
 
+    public override void Clear(int row)
+    {
+        _values.Set(row, null);
+        ClearRefs(row);
+    }
+
     public override void CopyRow(ColumnData source, int sourceRow, int row)
     {
         _values.Set(row, ((TextData)source)._values.Get(sourceRow));
@@ -193,6 +204,8 @@ internal sealed class NumberData : FieldColumnData
             : value.ToString("G", CultureInfo.InvariantCulture);
 
     public override int Compare(int a, int b) => _values.Get(a).CompareTo(_values.Get(b));
+
+    public override void Clear(int row) => _values.Set(row, double.NaN);
 
     public override void CopyRow(ColumnData source, int sourceRow, int row) => _values.Set(row, ((NumberData)source)._values.Get(sourceRow));
 }
@@ -242,6 +255,8 @@ internal sealed class DateData : FieldColumnData
 
     public override int Compare(int a, int b) => _values.Get(a).CompareTo(_values.Get(b));
 
+    public override void Clear(int row) => _values.Set(row, 0);
+
     public override void CopyRow(ColumnData source, int sourceRow, int row) => _values.Set(row, ((DateData)source)._values.Get(sourceRow));
 }
 
@@ -271,6 +286,8 @@ internal sealed class BoolData : FieldColumnData
     public override int Category(int row) => Pending(row) ? -1 : _values.Get(row);
 
     public override int Compare(int a, int b) => _values.Get(a).CompareTo(_values.Get(b));
+
+    public override void Clear(int row) => _values.Set(row, -1);
 
     public override void CopyRow(ColumnData source, int sourceRow, int row) => _values.Set(row, ((BoolData)source)._values.Get(sourceRow));
 }
@@ -302,6 +319,12 @@ internal sealed class EnumData : FieldColumnData
     public override string? Text(int row) => Pending(row) ? null : _values.Get(row);
 
     public override int Category(int row) => Pending(row) ? -1 : _categories.Get(row);
+
+    public override void Clear(int row)
+    {
+        _values.Set(row, null);
+        _categories.Set(row, -1);
+    }
 
     public override void CopyRow(ColumnData source, int sourceRow, int row)
     {
@@ -362,6 +385,14 @@ internal sealed class RefData : FieldColumnData
 
     public override int Category(int row) => Pending(row) ? -1 : _categories.Get(row);
 
+    public override void Clear(int row)
+    {
+        _ids.Set(row, Guid.Empty);
+        _types.Set(row, null);
+        _titles.Set(row, null);
+        _categories.Set(row, -1);
+    }
+
     public override void CopyRow(ColumnData source, int sourceRow, int row)
     {
         var other = (RefData)source;
@@ -386,6 +417,8 @@ internal sealed class RefsData : FieldColumnData
         !Pending(row) && _values.Get(row) is { Length: > 0 } refs ? string.Join(", ", refs.Select(r => r.Title ?? r.Id.ToString())) : null;
 
     public override IReadOnlyList<EntryRef> Refs(int row) => Pending(row) ? [] : _values.Get(row) ?? [];
+
+    public override void Clear(int row) => _values.Set(row, null);
 
     public override void CopyRow(ColumnData source, int sourceRow, int row) => _values.Set(row, ((RefsData)source)._values.Get(sourceRow));
 }

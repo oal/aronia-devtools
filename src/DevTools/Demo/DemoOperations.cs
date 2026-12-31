@@ -80,12 +80,16 @@ public sealed class DemoOperations
     private readonly Func<DateTimeOffset> _now;
     private readonly IReadOnlyList<Operation> _operations;
     private readonly Dictionary<string, string> _changesetTitles = [];
+    private readonly DemoChangesets? _changesets;
+    // The changesets that were made here, by the number of the review.
+    private readonly Dictionary<int, Guid> _made = [];
     private readonly Lock _lock = new();
     private int _reviewCounter;
 
     public DemoOperations(EnvironmentRef environment, string kind, DemoContent content,
-        Func<string, string, CancellationToken, Task> ask, Func<DateTimeOffset>? now = null)
+        Func<string, string, CancellationToken, Task> ask, Func<DateTimeOffset>? now = null, DemoChangesets? changesets = null)
     {
+        _changesets = changesets;
         (_environment, _kind, _content, _ask) = (environment, kind, content, ask);
         _now = now ?? (() => DateTimeOffset.UtcNow);
         _changesetTitles[SampleChangesetId.ToString()] = "Spring campaign";
@@ -248,6 +252,14 @@ public sealed class DemoOperations
             return Unknown("The connection closed before the host answered.");
         }
         var repeated = review.MayHaveRun;
+        if (operation.Name == "changesets.create" && _changesets is not null && Str(doc.RootElement, "id") is null)
+        {
+            lock (_lock) { if (!_made.ContainsKey(review.Number)) { _made[review.Number] = _changesets.Make(Str(doc.RootElement, "title")).Id; } }
+        }
+        if (operation.Name == "changesets.addEntry" && _changesets is not null && Guid.TryParse(Str(doc.RootElement, "changeset"), out var to) && Guid.TryParse(Str(doc.RootElement, "entry"), out var added))
+        {
+            try { _changesets.View(to).Add(added); } catch (DevToolsException e) { return new Outcome.Refused(e); }
+        }
         var json = BuildJson(operation, doc.RootElement, review.Number, dryRun: false, secret: !repeated);
         if (operation.Name == "changesets.create" && Str(doc.RootElement, "title") is { } title)
         {
@@ -853,7 +865,7 @@ public sealed class DemoOperations
         "entries.delete" => EntryWriteJson(operation, input, number, dryRun, "delete"),
         "entries.move" => EntryWriteJson(operation, input, number, dryRun, "move"),
         "drafts.resolveConflicts" => EntryWriteJson(operation, input, number, dryRun, "conflicts"),
-        "changesets.create" => ChangesetJson(input, number, "open"),
+        "changesets.create" or "changesets.addEntry" => ChangesetJson(input, number, "open"),
         "changesets.publish" => ChangesetPublishJson(input, number, dryRun),
         "changesets.approve" => ChangesetJson(input, number, "approved"),
         "jobs.run" => JobRunJson(input, number),
@@ -871,7 +883,7 @@ public sealed class DemoOperations
 
     private static Guid RunIdOf(int number) => IdOf(number, 0x30);
 
-    private static string ChangesetIdOf(int number) => "cs-" + (1000 + number).ToString(CultureInfo.InvariantCulture);
+    private string ChangesetIdOf(int number) => _made.TryGetValue(number, out var made) ? made.ToString() : "cs-" + (1000 + number).ToString(CultureInfo.InvariantCulture);
 
     private static string SecretOf(int number, string kind)
     {
@@ -1817,6 +1829,18 @@ public sealed class DemoOperations
             {
                 Layer = Layer.None,
                 Examples = [Example("A changeset for related work", """{ "title": "Spring campaign", "description": "Landing page and articles" }""")],
+            },
+            new("changesets.addEntry",
+                "Add an entry to a changeset with the draft it has now, so that it can be edited there.",
+                Effect.Write,
+                [
+                    new("changeset", InputKind.Changeset, true) { Description = "The changeset to add it to." },
+                    new("entry", InputKind.Entry, true) { Description = "The entry to add." },
+                    new("parts", InputKind.Text, false) { Many = true, Description = "The locales to add, and invariant for the fields that are the same in all of them. All when absent." },
+                ])
+            {
+                Layer = Layer.None,
+                Examples = [Example("An entry with its English text", """{ "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01", "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90", "parts": ["invariant", "en"] }""")],
             },
             new("changesets.publish",
                 "Publish a changeset atomically: validate its whole future published state, then publish every draft and structural change, or nothing. With contentHash, refused when the content changed since.",

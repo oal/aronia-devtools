@@ -27,6 +27,86 @@ public interface IEntries
     ChangesetPart? Part(Guid id);
     /// <summary>Makes the entries that refer to an entry the grid's query.</summary>
     void List(Incoming from, Step to);
+
+    /// <summary>The texts that aren't saved, and saving them.</summary>
+    Editing Editing { get; }
+    /// <summary>The language that an entry is asked for in. Null for its default.</summary>
+    string? Asked(Guid id);
+    /// <summary>What an editor needs from the window.</summary>
+    EditorHelp Help { get; }
+    /// <summary>Opens an operation's form with this filled in.</summary>
+    void Run(OperationCall call);
+    /// <summary>Reads what the drawer shows from the host again.</summary>
+    void Reread();
+}
+
+/// <summary>
+/// One field in the drawer. A click anywhere in it opens its editor, except on a reference, which is followed. A text in it can still be selected, since that
+/// moves the pointer. With the keyboard it is Enter.
+/// </summary>
+public sealed class FieldRow : Border
+{
+    private const string Pencil = "M3,13 L3.6,10.4 L10.8,3.2 L12.8,5.2 L5.6,12.4 Z";
+    /// <summary>For a field with something to choose in it first. It takes the focus, so that no key that is pressed once more makes the choice.</summary>
+    public static readonly Action Waits = () => { };
+    private readonly Action? _edit;
+    private readonly Control? _sign;
+    private bool _over, _ring;
+    public string Key { get; }
+    /// <summary>Whether its editor is open.</summary>
+    public bool Editing { get; }
+
+    public FieldRow(string key, Control inside, Action? edit, bool editing, string? tip)
+    {
+        (Key, _edit, Editing) = (key, editing ? null : edit, editing);
+        (BorderBrush, BorderThickness, Padding, Background, CornerRadius) = (Ui.Line, new(0, 0, 0, 1), new(8, 3, 4, 3), Brushes.Transparent, new(0));
+        Margin = new(-8, 0, -4, 0);
+        if (_edit is null) { Child = inside; return; }
+        _sign = Ui.Icon(tip is null ? Pencil : Ui.Info, Ui.Ink3, 13);
+        _sign.IsVisible = _edit != Waits;
+        (_sign.VerticalAlignment, _sign.HorizontalAlignment, _sign.Opacity) = (VerticalAlignment.Top, HorizontalAlignment.Right, 0);
+        _sign.Margin = new(0, 4, 2, 0);
+        _sign.IsHitTestVisible = false;
+        Child = new Panel { Children = { inside, _sign } };
+        Focusable = true;
+        Avalonia.Automation.AutomationProperties.SetControlTypeOverride(this, Avalonia.Automation.Peers.AutomationControlType.Button);
+        this.Named(_edit == Waits ? $"{key}: choose what to keep" : tip is null ? $"Edit {key}" : $"{key}: {tip}");
+        // A tap acts on the press, and what it showed may be gone by the release. So it is the press that says what was meant.
+        AddHandler(PointerPressedEvent, (_, e) => _pressed = e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && !InTap(e.Source as Visual) ? e.GetPosition(this) : null, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerReleasedEvent, (_, e) =>
+        {
+            var moved = _pressed is { } from ? e.GetPosition(this) - from : new Point(99, 0);
+            _pressed = null;
+            if (Math.Abs(moved.X) < 4 && Math.Abs(moved.Y) < 4) { e.Handled = true; _edit(); }
+        }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    private Point? _pressed;
+
+    private bool InTap(Visual? at)
+    {
+        while (at is not null and not Tap && at != this) { at = Avalonia.VisualTree.VisualExtensions.GetVisualParent(at); }
+        return at != this;
+    }
+
+    private void Paint()
+    {
+        Background = (_over || _ring) && _edit != Waits ? Ui.Hover : Brushes.Transparent;
+        BoxShadow = _ring ? new BoxShadows(new BoxShadow { IsInset = true, Spread = 1.5, Color = Ui.Accent.Color }) : default;
+        if (_sign is not null) { _sign.Opacity = _over || _ring ? 1 : 0; }
+    }
+
+    protected override void OnPointerEntered(PointerEventArgs e) { base.OnPointerEntered(e); _over = _edit is not null; Paint(); }
+    protected override void OnPointerExited(PointerEventArgs e) { base.OnPointerExited(e); _over = false; Paint(); }
+    protected override void OnGotFocus(FocusChangedEventArgs e) { base.OnGotFocus(e); _ring = e.Source == this && e.NavigationMethod != NavigationMethod.Pointer; Paint(); }
+    protected override void OnLostFocus(FocusChangedEventArgs e) { base.OnLostFocus(e); _ring = false; Paint(); }
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || e.Source != this || e.Key != Avalonia.Input.Key.Enter || e.KeyModifiers != KeyModifiers.None || _edit is null) { return; }
+        e.Handled = true;
+        _edit();
+    }
 }
 
 /// <summary>
@@ -54,8 +134,21 @@ public sealed class EntryPane : UserPanel
     private int _row = -1;
     private bool _referencesAsked, _historyAsked, _wide;
     private Tab _tab;
+    // The field whose editor is open, and the one to open once the entry is read.
+    private string? _open, _want;
+    private FieldEditor? _editor;
+    private FieldRow? _editing;
+    // What stands in the way of an edit, with what can be done about it.
+    private (string Text, string? Label, Action? Run)? _offer;
+    private readonly Dictionary<string, string> _whys = [];
+    private readonly Border _bar = new() { Background = Ui.Raised, BorderBrush = Ui.Line, BorderThickness = new(0, 1, 0, 0), Padding = new(16, 7) };
 
     public Step? Step { get; private set; }
+    /// <summary>The editor that is open.</summary>
+    public FieldEditor? Editor => _editor;
+    /// <summary>What stands under the entry about its texts: what isn't saved, and what became of a save.</summary>
+    public Control Bar => _bar;
+    public EntryEdit? Edit => _detail is { } d ? _entries.Editing.Of(d.Id, d.Locale) : null;
     public EntryDetail? Detail => _detail;
     public CodeView Json => _json;
     /// <summary>The reference that was followed from here, which stays marked.</summary>
@@ -86,7 +179,9 @@ public sealed class EntryPane : UserPanel
         }
         ToolTip.SetTip(_title, "");
         _headRow = Ui.Cells("Auto,*,Auto", "Auto", _icon.At(), _title.Margin(8).At(1), _state.Margin(12).At(2));
-        Content = Ui.Box(Ui.Cells("*", "Auto,Auto,*", _headRow.At(), _tabs.Margin(10, 5, 10, 5).At(0, 1), Ui.Box(_body, border: new(0, 1, 0, 0)).At(0, 2)), Ui.Surface);
+        _bar.IsVisible = false;
+        Avalonia.Automation.AutomationProperties.SetLiveSetting(_bar, Avalonia.Automation.AutomationLiveSetting.Polite);
+        Content = Ui.Box(Ui.Cells("*", "Auto,Auto,*,Auto", _headRow.At(), _tabs.Margin(10, 5, 10, 5).At(0, 1), Ui.Box(_body, border: new(0, 1, 0, 0)).At(0, 2), _bar.At(0, 3)), Ui.Surface);
         KeyDown += OnKeys;
     }
 
@@ -97,10 +192,11 @@ public sealed class EntryPane : UserPanel
     public void Show(Step step, ITable? table, int row, TimeSpan wait)
     {
         var same = Step?.Id == step.Id;
+        if (!same) { Put(); }
         _asked.Cancel();
         _asked = new();
         (Step, _table, _row, _referencesAsked, _historyAsked) = (step, table, row, false, false);
-        if (!same) { (_detail, Followed) = (null, null); _fieldsView.Offset = _referencesView.Offset = _historyView.Offset = default; }
+        if (!same) { (_detail, Followed, _want, _offer) = (null, null, null, null); _whys.Clear(); _back = null; _fieldsView.Offset = _referencesView.Offset = _historyView.Offset = default; }
         if (_entries.Known(step.Id) is { } known) { _detail = known; }
         Head();
         if (!same || _detail is not null) { Fields(null); Json_(null); }
@@ -109,12 +205,47 @@ public sealed class EntryPane : UserPanel
     }
 
     /// <summary>Drops what was read, so that the next <see cref="Show"/> starts as for another entry.</summary>
-    public void Forget() { _asked.Cancel(); (Step, _detail, _table, _row, Followed) = (null, null, null, -1, null); }
+    public void Forget() { Put(); _asked.Cancel(); (Step, _detail, _table, _row, Followed) = (null, null, null, -1, null); _whys.Clear(); }
+
+    /// <summary>Reads the same entry in another view. An editor that is open stays, and so does a field that waits to be opened.</summary>
+    public void Reread(Step step)
+    {
+        var want = _want;
+        if (_editor is null) { Forget(); }
+        Show(step, null, -1, TimeSpan.Zero);
+        (_want, _offer) = (want, null);
+    }
+
+    /// <summary>The entry is known to be like this now, whatever is still being asked.</summary>
+    public void Learn(EntryDetail now)
+    {
+        if (Step?.Id != now.Id || _detail is { } shown && shown.Locale != now.Locale) { return; }
+        _asked.Cancel();
+        _asked = new();
+        (_detail, _rested, _historyAsked, _offer) = (now, _asked.Token, false, null);
+        Head();
+        Fields(null);
+        Json_(null);
+        Rest();
+    }
+
+    /// <summary>The texts of the entry changed, or what became of them.</summary>
+    public void Edited(EntryEdit edit)
+    {
+        if (_detail is not { } d || d.Id != edit.Id || d.Locale != edit.Read.Locale) { return; }
+        // Typing changes nothing but the bar, and the other fields needn't be made again for it.
+        var now = string.Join('|', edit.Texts.Select(t => $"{t.Key}{(t.Key == _open ? "" : t.Value.IsChanged)}{edit.Conflicts.ContainsKey(t.Key)}{edit.Errors.GetValueOrDefault(t.Key)}"));
+        if (now != _drawn || (_open is not null && !edit.Texts.ContainsKey(_open))) { Fields(null); }
+        _drawn = now;
+        _editor?.Refuse(edit.Errors.GetValueOrDefault(_open ?? ""));
+        Bar_();
+    }
+    private string? _drawn;
 
     public void Marked() { Head(); if (_detail is not null || _table is not null) { Fields(null); } }
 
     /// <summary>Stops asking, for a pane that is no longer shown.</summary>
-    public void Stop() => _asked.Cancel();
+    public void Stop() { Put(); _asked.Cancel(); }
 
     public void Mark(Guid? followed) { Followed = followed; Fields(null); }
 
@@ -122,17 +253,19 @@ public sealed class EntryPane : UserPanel
     {
         try
         {
-            if (_detail is null)
+            if (_detail is null || _entries.Known(id) is null)
             {
                 if (wait > TimeSpan.Zero) { await Task.Delay(wait, ct); }
                 var detail = await _entries.GetAsync(id, ct);
                 if (ct.IsCancellationRequested) { return; }
                 _detail = detail;
+                _entries.Editing.Seen(detail);
                 Head();
                 Fields(null);
                 Json_(null);
             }
             else if (wait > TimeSpan.Zero) { await Task.Delay(wait, ct); }
+            if (_want is { } want) { _want = null; Open(want); }
             _rested = ct;
             Rest();
         }
@@ -198,6 +331,7 @@ public sealed class EntryPane : UserPanel
     /// <summary>Puts the focus in a part, or on the first thing in the pane that takes it.</summary>
     public void Enter(Tab? part = null)
     {
+        if (_editor is { } editor && part is null or Tab.Fields && editor.IsEffectivelyVisible) { editor.Enter(); return; }
         if ((part ?? (_wide ? Tab.Fields : _tab)) == Tab.Json) { _json.Surface.Focus(NavigationMethod.Directional); return; }
         Control from = part switch { Tab.References => _references, Tab.History => _history, Tab.Fields => _fields, _ => _body };
         if (Stops(from).FirstOrDefault() is { } first) { first.Focus(NavigationMethod.Directional); }
@@ -209,6 +343,12 @@ public sealed class EntryPane : UserPanel
     {
         if (!c.IsVisible) { yield break; }
         if (c is Tap { Focusable: true }) { yield return c; }
+        else if (c is FieldRow row)
+        {
+            if (row.Editing) { yield break; }
+            if (row.Focusable) { yield return row; }
+            if (row.Child is { } inside) { foreach (var s in Stops(inside)) { yield return s; } }
+        }
         else if (c is Panel p) { foreach (var x in p.Children) { foreach (var s in Stops(x)) { yield return s; } } }
         else if (c is Decorator { Child: { } d }) { foreach (var s in Stops(d)) { yield return s; } }
         else if (c is ScrollViewer { Content: Control v }) { foreach (var s in Stops(v)) { yield return s; } }
@@ -217,7 +357,7 @@ public sealed class EntryPane : UserPanel
     /// <summary>Up and Down go between references, and scroll when there are none in that direction. Left and Right change the tab.</summary>
     private void OnKeys(object? sender, KeyEventArgs e)
     {
-        if (e.Handled || e.KeyModifiers != KeyModifiers.None || Step is null) { return; }
+        if (e.Handled || e.KeyModifiers != KeyModifiers.None || Step is null || _editor?.IsKeyboardFocusWithin == true) { return; }
         if (e.Key is Key.Left or Key.Right && _tabs.IsKeyboardFocusWithin)
         {
             var tab = (Tab)(((int)_tab + (e.Key == Key.Right ? 1 : 3)) % 4);
@@ -227,7 +367,8 @@ public sealed class EntryPane : UserPanel
         }
         if (e.Key is not (Key.Up or Key.Down)) { return; }
         var stops = Stops(_body).ToList();
-        var now = stops.FindIndex(c => c.IsKeyboardFocusWithin);
+        // A link is inside its field, which comes before it.
+        var now = stops.FindLastIndex(c => c.IsKeyboardFocusWithin);
         var to = now + (e.Key == Key.Down ? 1 : -1);
         if (to >= 0 && to < stops.Count) { stops[to].Focus(NavigationMethod.Directional); } else if (to < 0 && now >= 0 && !_wide) { _heads[_tab].Focus(NavigationMethod.Directional); }
         e.Handled = true;
@@ -267,21 +408,56 @@ public sealed class EntryPane : UserPanel
         var said = new List<string>();
         if (_entries.Part(step.Id) is { } part and (ChangesetPart.Deletes or ChangesetPart.Unpublishes)) { said.Add(part == ChangesetPart.Deletes ? "Publishing the changeset deletes this entry." : "Publishing the changeset unpublishes this entry."); }
         if (Shared) { said.Add("The changeset has no draft of this entry, which was never published. These are the values of the shared draft."); }
-        if (said.Count > 0) { _fields.Children.Add(Ui.Box(Ui.Text(string.Join(' ', said), 12.5, Ui.Ink, wrap: true), Ui.WarnSoft, new(10, 6)).Margin(0, 6, 0, 6)); }
+        if (said.Count > 0) { _made.Add(Ui.Box(Ui.Text(string.Join(' ', said), 12.5, Ui.Ink, wrap: true), Ui.WarnSoft, new(10, 6)).Margin(0, 6, 0, 6)); }
+        // Elsewhere somebody has to say that the entry goes into the changeset. On this machine the first save sees to it.
+        if (Shared && _detail is not null && !_entries.Editing.Here && _entries.Editing.Off is null)
+        {
+            var add = Ui.Button("Add to the changeset", Add);
+            add.HorizontalAlignment = HorizontalAlignment.Left;
+            _made.Add(add.Margin(0, 0, 0, 6));
+        }
+        if (_detail is { Open: { Count: > 0 } open })
+        {
+            foreach (var by in open.DistinctBy(o => (o.Name, o.You)))
+            {
+                var since = by.Since == default ? "" : $" since {by.Since.ToLocalTime().ToString(by.Since.ToLocalTime().Date == DateTime.Today ? "HH:mm" : "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}";
+                _made.Add(Ui.Across(6, Ui.Icon(Ui.Info, by.You ? Ui.Ink3 : Ui.Warn, 14), Ui.Text(by.You ? $"You have it open in the admin{since}." : $"{by.Name} has it open in the admin{since}.", 12.5, by.You ? Ui.Ink2 : Ui.Warn)).Margin(0, 4, 0, 4));
+            }
+        }
     }
 
     // The fields.
 
+    // The rows as they are made, before they take the place of those that are shown.
+    private List<Control> _made = [];
+
     private void Fields(Exception? error)
     {
         var offset = _fieldsView.Offset;
-        _fields.Children.Clear();
-        if (error is not null) { _fields.Children.Add(Problem(error)); } else { Notes(); }
+        var focused = _fields.Children.OfType<FieldRow>().FirstOrDefault(r => r.IsFocused)?.Key;
+        if (_open is { } key && (_detail is null || Edit?.Texts.ContainsKey(key) != true || Edit.Conflicts.ContainsKey(key)))
+        {
+            // It was saved, or somebody else changed the field, which the row then tells.
+            if (_editor?.IsKeyboardFocusWithin == true) { focused = key; }
+            Drop();
+        }
+        _made = [];
+        if (error is not null) { _made.Add(Problem(error)); } else { Notes(); }
         if (_detail is { } detail)
         {
+            var type = _entries.Type(detail.Type);
             var changes = detail.Changes.DistinctBy(c => c.Key).ToDictionary(c => c.Key);
             var label = Label(detail.Fields.Select(f => f.Key).Concat(changes.Keys));
-            foreach (var f in detail.Fields) { changes.Remove(f.Key, out var change); Field(label, f.Key, change is null ? Value(f.Kind, f.Text, f.Refs) : Changed(f, change)); }
+            foreach (var f in detail.Fields)
+            {
+                changes.Remove(f.Key, out var change);
+                var info = type?.Fields.FirstOrDefault(i => i.Key == f.Key);
+                if (f.Key == _open && _editing is not null) { _made.Add(_editing); continue; }
+                var value = Edit is { } edit && edit.Texts.TryGetValue(f.Key, out var text) && (text.IsChanged || edit.Conflicts.ContainsKey(f.Key)) ? Written(edit, f.Key, text)
+                    : change is null ? Value(f.Kind, f.Text, f.Refs) : Changed(f, change);
+                if (_whys.TryGetValue(f.Key, out var why)) { value = Ui.Down(2, value, Ui.Text(why, 12.5, Ui.Ink2, wrap: true)); }
+                Field(label, f.Key, value, info is null ? null : Edit?.Conflicts.ContainsKey(f.Key) == true ? FieldRow.Waits : () => Open(f.Key), info?.ReadOnly);
+            }
             foreach (var c in changes.Values) { Field(label, c.Key, Changed(new(c.Key, ColumnKind.Text, c.Draft, []), c)); }
             Field(label, "locales", Plain(string.Join(", ", detail.Locales), ColumnKind.Id));
             if (detail.Url is not null) { Field(label, "url", Plain(detail.Url, ColumnKind.Id)); }
@@ -297,19 +473,248 @@ public sealed class EntryPane : UserPanel
                 Field(label, c.Key, state == Cell.Pending ? Pad(new Border { Width = 56, Height = 7, CornerRadius = new(3), Background = Ui.Sunken, Margin = new(0, 5) }) : Value(c.Kind, state == Cell.Null ? null : c.Text(_row), c.Refs(_row)));
             }
         }
-        else if (error is null) { _fields.Children.Add(Ui.Text("Reading", 13, Ui.Ink3).Margin(0, 6)); }
+        else if (error is null) { _made.Add(Ui.Text("Reading", 13, Ui.Ink3).Margin(0, 6)); }
+        Place();
         _fieldsView.Offset = offset;
+        if (focused is not null) { _back = (focused, null); }
+        // The row may come with the answer only. A person who has gone somewhere else meanwhile isn't taken back.
+        if (_back is { } back && _detail is not null && (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is not Control now || now is TopLevel || now == back.From))
+        {
+            _back = null;
+            if (RowOf(back.Key) is { Focusable: true } row) { row.Focus(NavigationMethod.Directional); }
+        }
+        else if (_detail is not null) { _back = null; }
+        Bar_();
     }
+
+    /// <summary>Puts the rows that were made on the screen. The one with an open editor isn't taken out for it, or the person would lose their place in the text.</summary>
+    private void Place()
+    {
+        var at = _editing is null || !_fields.Children.Contains(_editing) ? -1 : _made.IndexOf(_editing);
+        if (at < 0) { _fields.Children.Clear(); _fields.Children.AddRange(_made); return; }
+        for (var i = _fields.Children.Count - 1; i >= 0; i--) { if (_fields.Children[i] != _editing) { _fields.Children.RemoveAt(i); } }
+        _fields.Children.InsertRange(0, _made.Take(at));
+        _fields.Children.AddRange(_made.Skip(at + 1));
+    }
+
+    // The field that gets the focus once it is there, and what had it when that was asked for.
+    private (string Key, IInputElement? From)? _back;
+
+    /// <summary>Puts the focus on a field, also when the entry isn't read yet.</summary>
+    public void EnterField(string key, bool edit = false)
+    {
+        if (_tab != Tab.Fields && !_wide) { _tabbed(Tab.Fields); }
+        if (edit) { Open(key); return; }
+        if (_editor is not null && _open == key) { _editor.Enter(); return; }
+        if (_detail is null) { _back = (key, TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement()); return; }
+        if (RowOf(key) is { Focusable: true } row) { row.Focus(NavigationMethod.Directional); row.BringIntoView(); } else { Enter(); }
+    }
+
+    /// <summary>The field that has the focus.</summary>
+    public string? FocusedField => _fields.Children.OfType<FieldRow>().FirstOrDefault(r => r.IsKeyboardFocusWithin)?.Key;
+
+    private FieldRow? RowOf(string key) => _fields.Children.OfType<FieldRow>().FirstOrDefault(r => r.Key == key);
 
     private static double Label(IEnumerable<string> keys) => Math.Clamp(keys.Select(k => k.Length).DefaultIfEmpty(8).Max() * 7.3 + 16, 96, 190);
 
-    private void Field(double label, string key, Control value)
+    private FieldRow Field(double label, string key, Control value, Action? edit = null, string? readOnly = null, bool editing = false)
     {
         var name = Ui.Text(key, 12, Ui.Ink3, mono: true).Margin(0, 3, 8);
         name.VerticalAlignment = VerticalAlignment.Top;
         if (key.Length * 7.3 + 8 > label) { ToolTip.SetTip(name, key); }
-        _fields.Children.Add(Ui.Box(Ui.Cells($"{label.ToString(CultureInfo.InvariantCulture)},*", "Auto", name.At(), value.At(1)), padding: new(0, 3), border: new(0, 0, 0, 1)));
+        var row = new FieldRow(key, Ui.Cells($"{label.ToString(CultureInfo.InvariantCulture)},*", "Auto", name.At(), value.Margin(value.Margin.Left, value.Margin.Top, edit is null ? value.Margin.Right : 18, value.Margin.Bottom).At(1)), edit, editing, readOnly);
+        _made.Add(row);
+        return row;
     }
+
+    // Editing.
+
+    /// <summary>Takes the editor away. What is written stays in <see cref="Editing"/>.</summary>
+    private void Drop() => (_open, _editor, _editing) = (null, null, null);
+
+    /// <summary>Leaves the editor when the pane goes on to something else.</summary>
+    private void Put()
+    {
+        if (_open is not { } key) { return; }
+        var edit = Edit;
+        Drop();
+        if (edit is not null) { _entries.Editing.Close(edit, key); }
+    }
+
+    /// <summary>Opens the editor of a field, or says why it can't be edited.</summary>
+    public async void Open(string key)
+    {
+        var (step, editing) = (Step, _entries.Editing);
+        if (_detail is null) { _want = key; return; }
+        if (_open == key) { _editor!.Enter(); return; }
+        if (_entries.Type(_detail.Type)?.Fields.FirstOrDefault(f => f.Key == key) is not { } field) { return; }
+        var value = _detail.Fields.First(f => f.Key == key);
+        if ((field.ReadOnly ?? FieldValues.TooLongToEdit(value.Raw, field.Kind)) is { } why) { _whys[key] = why; Fields(null); return; }
+        if (editing.Off is { } off) { Offer(off); return; }
+        if (field.Localized && _detail is { Locale: { } locale, Locales: { } has } && !has.Contains(locale))
+        {
+            // The host would make the language on a write, with nothing in its other fields.
+            Offer($"This entry has no {locale} yet.", $"Add {locale}", () => _entries.Run(new("entries.addLocale", $$"""{"entry":"{{step!.Id}}","locale":{{JsonEdit.Text(locale).GetRawText()}}}""")));
+            return;
+        }
+        // It is opened with the answer when the entry is read through another changeset now.
+        _want = key;
+        if (!await editing.MayAsync()) { if (Step == step) { _want = null; RowOf(key)?.Focus(NavigationMethod.Directional); } return; }
+        if (Step?.Id != step?.Id || _want != key || _detail is not { } detail) { return; }
+        _want = null;
+        if (detail.FromSharedDraft && !editing.Here) { Offer($"{editing.Where} has no draft of this entry yet.", $"Add to {editing.Where}", Add); return; }
+        _offer = null;
+        if (_open is { } other && Edit is { } edit) { Drop(); editing.Close(edit, other); }
+        var text = editing.Open(detail, _entries.Asked(detail.Id), field);
+        if (Edit!.Conflicts.ContainsKey(key)) { Fields(null); return; }
+        var reach = !field.Localized && detail.Locales.Count > 1 ? $"For all {detail.Locales.Count} languages" : null;
+        _editor = new(text, _entries.Help with { Reach = reach });
+        _editor.Save += SaveNow;
+        _editor.Closed += () => Shut(true);
+        _open = key;
+        _made = [];
+        var reason = text.AsJson && field.Kind == "richText" ? value.Markdown?.Reason : null;
+        Control inside = reason is null ? _editor : Ui.Down(4, Ui.Text(reason, 12.5, Ui.Ink2, wrap: true), _editor);
+        _editing = Field(Label(detail.Fields.Select(f => f.Key)), key, inside, editing: true);
+        Fields(null);
+        _editor.Refuse(Edit.Errors.GetValueOrDefault(key));
+        _editing.UpdateLayout();
+        _editor.Enter(ask: true);
+        _editing.BringIntoView();
+    }
+
+    private void Offer(string text, string? label = null, Action? run = null) { _offer = (text, label, run); Bar_(); _bar.BringIntoView(); }
+
+    private void Shut(bool focus)
+    {
+        if (_open is not { } key || Edit is not { } edit) { return; }
+        Drop();
+        _entries.Editing.Close(edit, key);
+        Fields(null);
+        if (focus) { RowOf(key)?.Focus(NavigationMethod.Directional); }
+    }
+
+    /// <summary>Whether something here can be saved.</summary>
+    public bool CanSave => Edit is { Dirty: true, Saving: false };
+    public async void SaveNow()
+    {
+        if (Edit is not { } edit) { return; }
+        // Nothing was changed, so Enter only closes the editor.
+        if (!edit.Dirty && edit.Pending is null) { Shut(true); return; }
+        await _entries.Editing.SaveAsync(edit);
+    }
+
+    private async void Add()
+    {
+        if (_detail is not { } detail) { return; }
+        var want = _want;
+        var why = await _entries.Editing.AddAsync(detail);
+        if (Step?.Id != detail.Id) { return; }
+        if (why is not null) { Offer(why, "Try again", Add); return; }
+        _want = want;
+        _entries.Reread();
+    }
+
+    /// <summary>A field with a text that isn't saved. With a conflict it has the three texts, and a button for each way out.</summary>
+    private Control Written(EntryEdit edit, string key, FieldText text)
+    {
+        var kind = text.AsJson ? ColumnKind.Json : text.References || text.Field.Kind is "text" or "slug" or "richText" or "enum" ? ColumnKind.Text : ColumnKind.Number;
+        Control Words(FieldText t) => t.Words switch { null => Pad(Ui.Text("null", 12, Ui.Ink3, mono: true)), "" => Pad(Ui.Text(t.References ? "empty list" : "empty text", 12, Ui.Ink3, mono: true)), var words => Plain(words, kind) };
+        if (!edit.Conflicts.TryGetValue(key, out var now))
+        {
+            var discard = new Tap(Ui.Text("Discard", 12.5, Ui.Accent), () => _entries.Editing.Discard(edit, key), $"Discard {key}", new(5, 0));
+            var stack = Ui.Down(1, Ui.Across(6, Ui.Text("Not saved", 12, Ui.Warn, FontWeight.SemiBold), discard), Words(text));
+            if (edit.Errors.TryGetValue(key, out var wrong)) { stack.Children.Add(Ui.Text(wrong, 12.5, Ui.Bad, wrap: true)); }
+            return stack;
+        }
+        Control Side(string name, FieldText t)
+        {
+            var label = Ui.Text(name, 12, Ui.Ink2, FontWeight.Medium, wrap: true).Margin(0, 2, 8);
+            label.VerticalAlignment = VerticalAlignment.Top;
+            return Ui.Cells("86,*", "Auto", label.At(), Words(t).At(1));
+        }
+        var editing = _entries.Editing;
+        return new Border
+        {
+            Background = Ui.WarnSoft, CornerRadius = new(5), Padding = new(9, 6), Margin = new(0, 2),
+            Child = Ui.Down(5, Side("When you opened it", new(text.Field, text.Base)), Side("Now", new(text.Field, now)), Side("Yours", text),
+                new WrapPanel { ItemSpacing = 6, LineSpacing = 4, Margin = new(0, 3, 0, 0), Children =
+                {
+                    Ui.Button("Keep theirs", () => editing.KeepTheirs(edit, key)).Named($"Keep theirs in {key}"), Ui.Button("Use mine", () => editing.KeepMine(edit, key, go: true)).Named($"Use mine in {key}"),
+                    Ui.Button("Edit mine", () => { editing.KeepMine(edit, key, go: false); Open(key); }).Named($"Edit mine in {key}"),
+                } }),
+        };
+    }
+
+    /// <summary>What stands under the entry: what isn't saved and the way to save it, or what became of the last save.</summary>
+    private void Bar_()
+    {
+        var (edit, editing) = (Edit, _entries.Editing);
+        string? text = null;
+        var tone = Tone.Plain;
+        List<Control> buttons = [];
+        List<string> notes = [];
+        if (_offer is { } offer)
+        {
+            (text, tone) = (offer.Text, Tone.Attention);
+            if (offer is { Label: { } label, Run: { } run }) { buttons.Add(Ui.Button(label, run, true)); }
+            buttons.Add(Ui.Button("Close", () => { _offer = null; Bar_(); }));
+        }
+        else if (edit is { Saving: true }) { text = $"Saving in {editing.Where}"; }
+        else if (edit is { Pending: not null })
+        {
+            (text, tone) = (edit.Said, Tone.Attention);
+            buttons.Add(Ui.Button("Ask again", () => _ = editing.AskAgainAsync(edit), true));
+        }
+        else if (edit is { Dirty: true })
+        {
+            var changed = edit.Changed.ToList();
+            (text, tone) = edit.Said is { } said ? (said, edit.Tone) : ($"Not saved: {string.Join(", ", changed.Select(t => t.Field.Key))}", Tone.Attention);
+            if (edit.Conflicts.Count == 0)
+            {
+                if (edit.NeedsAdding) { buttons.Add(Ui.Button($"Add to {editing.Where}", Add, true)); }
+                else
+                {
+                    var save = Ui.Button(_detail!.Open.Any(o => !o.You) ? "Save anyway" : $"Save in {editing.Where}", SaveNow, true);
+                    ToolTip.SetTip(save, Ui.Keys("Save what is changed in this entry (Ctrl+S)"));
+                    buttons.Add(save);
+                }
+            }
+            if (edit.Conflicts.Count == 0) { buttons.Add(Ui.Button(changed.Count > 1 ? "Discard all" : "Discard", () => editing.Discard(edit))); }
+            // The open editor says it itself.
+            foreach (var t in changed.Where(t => t.Field.Key != _open)) { notes.AddRange(t.Notes.Select(n => $"{t.Field.Key}: {n}")); }
+        }
+        else if (edit is { Said: { } became })
+        {
+            (text, tone) = (became, edit.Tone);
+            notes.AddRange(edit.Notes);
+            if (edit.Undo is not null) { buttons.Add(Ui.Button(edit.Undone ? "Redo" : "Undo", () => _ = editing.UndoAsync(edit))); }
+        }
+        // The same words don't make the bar again, or a button would lose the focus.
+        var shows = $"{text}|{tone}|{string.Join('|', notes)}|{string.Join('|', buttons.Select(Avalonia.Automation.AutomationProperties.GetName))}";
+        if (shows == _bared) { return; }
+        var inside = _bar.IsKeyboardFocusWithin;
+        (_bared, _bar.IsVisible) = (shows, text is not null);
+        if (text is null) { _bar.Child = null; if (inside) { Enter(); } return; }
+        var words = Ui.Down(2, Ui.Text(text, 13, tone == Tone.Bad ? Ui.Bad : Ui.Ink, FontWeight.Medium, wrap: true));
+        foreach (var note in notes.Take(6)) { words.Children.Add(Ui.Text(note, 12.5, Ui.Ink2, wrap: true)); }
+        var sign = Ui.Sign(tone, 15) ?? new Panel();
+        sign.VerticalAlignment = VerticalAlignment.Top;
+        var side = new WrapPanel { ItemSpacing = 6, LineSpacing = 4 };
+        side.Children.AddRange(buttons);
+        side.VerticalAlignment = VerticalAlignment.Center;
+        var narrow = !_wide;
+        _bar.Child = Ui.Cells("Auto,*,Auto", "Auto,Auto", sign.Margin(0, 2, sign is Panel { Children.Count: 0 } ? 0 : 8).At(), words.At(1), (narrow ? side.Margin(0, 6, 0, 0).At(1, 1, 2) : side.Margin(12).At(2)));
+        // While something is sent there is no button, and the focus waits on a field.
+        if (inside || _parked is not null && FocusedField == _parked)
+        {
+            var to = Stops(side).FirstOrDefault();
+            _parked = null;
+            if (to is null && _fields.Children.OfType<FieldRow>().FirstOrDefault(r => r.Focusable) is { } row) { (to, _parked) = (row, row.Key); }
+            to?.Focus(NavigationMethod.Directional);
+        }
+    }
+    private string? _bared, _parked;
 
     private static Control Pad(Control c) { c.Margin = new(0, 1); c.HorizontalAlignment = HorizontalAlignment.Left; return c; }
 

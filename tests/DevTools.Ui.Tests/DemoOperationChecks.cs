@@ -49,7 +49,7 @@ public class DemoOperationChecks
         var (_, workspace) = await OpenAsync(DemoEnvironments.Local);
         using var ws = workspace;
         var operations = await ws.OperationsAsync(Ct);
-        Assert.InRange(operations.Count, 12, 21);
+        Assert.InRange(operations.Count, 12, 22);
         Assert.Equal(operations.Count, operations.Select(o => o.Name).Distinct(StringComparer.Ordinal).Count());
 
         var inputs = operations.SelectMany(o => AllInputs(o.Inputs)).ToList();
@@ -186,7 +186,7 @@ public class DemoOperationChecks
         Assert.False(outcome.Repeated);
         Assert.Null(outcome.Run);
         Assert.Equal("changesets.create", outcome.Answer.Title);
-        Assert.Equal("cs-1001", Fact(outcome.Answer, "id").Value.Text);
+        Assert.Equal("Spring campaign", (await ws.ChangesetAsync(Guid.Parse(Fact(outcome.Answer, "id").Value.Text!), Ct)).Title);
         Assert.Equal("Spring campaign", Fact(outcome.Answer, "title").Value.Text);
         Assert.Equal("open", Fact(outcome.Answer, "state").Value.Text);
     }
@@ -457,10 +457,10 @@ public class DemoOperationChecks
         var title = article.Title(0);
         var call = new OperationCall("changesets.create", """{"title":"Spring campaign","description":"Landing page and articles"}""");
         var first = Assert.IsType<Outcome.Done>(await ws.RunAsync(await ws.CheckAsync(call, Ct), null, Ct));
-        Assert.Equal("cs-1001", Fact(first.Answer, "id").Value.Text);
+        var made = Fact(first.Answer, "id").Value.Text;
         Assert.Equal(title, environments.Content["article"].Title(0));
 
-        var update = await ws.CheckAsync(new("entries.update", $"{{\"entry\":\"{article.Id(0)}\",\"set\":{{\"heading\":\"Hello\"}},\"changeset\":\"cs-1001\"}}"), Ct);
+        var update = await ws.CheckAsync(new("entries.update", $"{{\"entry\":\"{article.Id(0)}\",\"set\":{{\"heading\":\"Hello\"}},\"changeset\":\"{made}\"}}"), Ct);
         Assert.Equal("Spring campaign", update.Destination?.Title);
 
         var second = Assert.IsType<Outcome.Done>(await ws.RunAsync(await ws.CheckAsync(call, Ct), null, Ct));

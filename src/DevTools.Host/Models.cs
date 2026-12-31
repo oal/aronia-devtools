@@ -7,7 +7,7 @@ internal sealed record SchemaFieldInfo(string Key, string Kind, bool Localized, 
 internal sealed record SchemaTypeInfo(string Key, string Label, string Kind, string? Description, string? TitleField, IReadOnlyList<SchemaFieldInfo> Fields);
 
 internal sealed record MetaInfo(string Version, string Environment, string Actor,
-    IReadOnlyList<string>? Permissions = null, IReadOnlyList<string>? Scopes = null, string? ActorId = null);
+    IReadOnlyList<string>? Permissions = null, IReadOnlyList<string>? Scopes = null, string? ActorId = null, string? ActorName = null);
 
 /// <summary>One row as entries.find summarises it, kept apart from the JSON document it came from.</summary>
 /// <param name="EditedTicks">The last edit in the layer that was read. <paramref name="UpdatedTicks"/> doesn't move when a changeset's draft does.</param>
