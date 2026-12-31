@@ -1,7 +1,7 @@
 namespace Aronia.DevTools.Core;
 
 // What the UI knows of an Aronia host. The UI never sees HTTP, JSON contracts or tokens, and Core never sees Avalonia.
-// Everything in this file only reads. Operations.cs has what writes.
+// Everything in this file only reads, apart from what IWorkspace has of Operations.cs and Editing.cs.
 
 /// <summary>An environment a person can open: its name, its host, and where it came from (an aronia.json, or a sign-in the CLI stored).</summary>
 public sealed record EnvironmentRef(string Name, Uri Url, string? Project, bool SignedIn);
@@ -116,12 +116,28 @@ public interface IWorkspace : IDisposable
     Task<Review> CheckAsync(OperationCall call, CancellationToken ct);
 
     /// <summary>
-    /// Carries out what a person agreed to. This is the only way to write. A failure is an <see cref="Outcome"/> and not an exception. Once the call is
+    /// Carries out what a person agreed to. This and <see cref="SaveAsync"/> are the only ways to write. A failure is an <see cref="Outcome"/> and not an exception. Once the call is
     /// sent, cancelling stops the waiting and not the call, and gives <see cref="Outcome.Unknown"/>.
     /// </summary>
     /// <param name="typedName">What the person typed, when the review asks for <see cref="Consent.Name"/>. It must be the environment's name, or nothing is sent.</param>
     /// <param name="progress">Gets a sentence after each step of a call that takes several. Raised on any thread.</param>
     Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null);
+
+    /// <summary>
+    /// Asks for leave to save drafts in a changeset, and writes nothing. On this machine nobody is asked, and <paramref name="changeset"/> is the last one used
+    /// here, or null: the first save finds or makes another when it isn't open. Elsewhere, call it when the person has agreed, by a click or with the
+    /// name typed, as <see cref="Consents"/> says. Throws <see cref="DevToolsException"/> when the name is wrong, the changeset isn't open, or the host can't do it.
+    /// </summary>
+    Task<EditTarget> EditAsync(Guid? changeset, string? typedName, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "Drafts can't be saved here.");
+
+    /// <summary>
+    /// Saves all the edits or none, without a review. A failure is a <see cref="SaveOutcome"/> and not an exception. Saves go one at a time. Cancelling throws
+    /// while the text isn't sent, and afterwards gives <see cref="SaveOutcome.Unknown"/>. Edits that change nothing send nothing.
+    /// </summary>
+    Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "Drafts can't be saved here.");
+
+    /// <summary>Asks for the answer of a save that has none, by sending the same call with the same key.</summary>
+    Task<SaveOutcome> AskAgainAsync(PendingSave save, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "Drafts can't be saved here.");
 
     /// <summary>How long the latest answers from the host took, and how many there were, for the status line.</summary>
     (int Requests, double LastMilliseconds) Traffic { get; }
@@ -256,6 +272,9 @@ public sealed record EntryDetail(Guid Id, string Type, string? Locale, string Ti
 {
     /// <summary>Whether this is the shared draft, although it was read through a changeset. See <see cref="ITable.FromSharedDraft"/>.</summary>
     public bool FromSharedDraft { get; init; }
+
+    /// <summary>What a save goes by. Null when this host's answer can't be saved over.</summary>
+    public EntryReading? Reading { get; init; }
 
     public IReadOnlyList<DetailAction> Actions { get; init; } = [];
 }

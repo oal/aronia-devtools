@@ -18,11 +18,14 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 - **The header names it everywhere**, beside the environment. It says "No changeset" before there is one, and nothing about editing until package 2. Save buttons and reviews repeat the name.
 - **What is shown is what is written to.** The grid and the drawer read through the changeset. A revision belongs to the view it was read in, and the host refuses one from another view (`E/UpdateEntryHandler.cs:801-807`).
 - **On this machine (development or test, loopback) nothing is asked.** A person starts typing. The first save uses their last changeset on this host while it is open, and
-  otherwise makes one titled "DevTools edits" in the same action, without a review. After it is published or closed the next save does the same. A lost answer never makes two.
+  otherwise their own open "DevTools edits", also one from another window. Without that it makes one in the same action, without a review. After it is published or closed the
+  next save does the same. A lost answer never makes two.
 - **Elsewhere** the first try to edit opens the card, with the last changeset preselected. A new one is made there, and agreeing to the card is the only question.
 - **Choosing another:** Ctrl+E or the header. The card lists open changesets, one's own first.
 - **`aronia cs use` is read and never written** (`src/Aronia.Cli/Host/Credentials.cs:250`). It is preselected when DevTools has no last choice for the host. Writing it would redirect a script in a terminal. The window never starts in editing, but it says which changeset the next save would use.
 - **Entries with only a shared draft** show default values in a changeset, although a save would start from the shared draft (`E/BaseRevisions.cs:74-81`). `entries.find` marks them `layer: "shared"` (`E/FindEntries.cs:235`). On this machine the first save adds the entry (`changesets.addEntry`) by itself. Elsewhere **Add to changeset** does it with one click. Before typing starts, the drawer reads the shared draft's values, so that nobody edits over default values.
+- **A changeset can have a part of an entry:** the shared fields without a language, or the reverse. For a part that isn't there and isn't published, the host shows default values, or what was
+  last published. `changesets.get` lists the parts, so an unpublished entry is checked against that. The shared draft's values are shown for what is missing, and a save adds the part first.
 - **Only `open` changesets are edited.** The host also takes writes in review and approved (`C/ChangesetRules.cs:28`), and then drops the approval (`C/ReviewOperations.cs:553-564`).
 - **When it closes meanwhile:** the state is read when the window gets focus, and before a save if it is over 30 seconds old. The host's `changesetNotOpen` says the same. Editing stops, the header says why, and the text stays. In another changeset, a text whose old value differs there becomes a conflict.
 
@@ -31,9 +34,12 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 - **Losing focus saves nothing.** Enter saves a one-line field. Ctrl+S saves all changed fields of the entry in one call. Escape closes the editor and keeps the text as "Not saved".
 - **Only `entries.update` is saved without a question**, always with language, changeset and base revision.
 - **The base revision is from when the editor was opened**, also after a refresh. The host merges a save unless one of its fields changed since, and then refuses all of it (`E/UpdateEntryHandler.cs:797-827`). It doesn't protect against changes to different fields that disagree in meaning.
-- **Undo:** Ctrl+Z in the text. After a save, one Undo per entry, which sends the values in the host's `undo` as a normal save.
+- **Undo:** Ctrl+Z in the text. After a save, one Undo per entry, which sends the values in the host's `undo` as a normal save. Only values of fields that were saved are taken
+  from it. There is no Undo when somebody saved the entry again before it was read.
 - **Unsaved text** is kept in memory per host, changeset, entry and language, and never on disk. Leaving the changeset, the environment or the window lists it, with Save, Discard and Stay.
 - **Unreachable host:** the text stays. After a lost answer, the same call goes once more, then "It may have been saved" and Ask again with the same key. New text for that entry waits until this is settled.
+  A refused connection, as while the host restarts, means that nothing was sent, so the person just saves again.
+  A save that the host has no result of after ten minutes counts as not saved. A changeset or an added entry is then asked for again, since none of the text was sent. After 23 hours the host has forgotten the key, and the window says that it can't tell.
 - **Leases** (who has a form open) are shown. DevTools takes none, since they must be renewed every 30 seconds. If someone else has the entry open, the button says "Save anyway". One's own admin tab counts as the same holder (`E/EditLeases.cs:187`), so the window says "You have it open in the admin". Where the host blocks (`draftLeased`), the text stays.
 
 ### 3. Conflicts
@@ -41,6 +47,9 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 - After the host's 409 the window reads the entry again. The value shown and the new base revision come from that one answer.
 - Each field shows **When you opened it**, **Now** and **Yours**, with **Keep theirs**, **Use mine** and **Edit mine**. None is preselected. Other fields wait and go with the next save.
 - If the field changes again, there is a new conflict.
+- **One rule covers every case where the revision doesn't count:** the first save from the normal view, a shared draft that was added, the next changeset after a published one, and the
+  host's 409. The entry is read again in the changeset. A field is in conflict when its value there is neither what the person saw nor what they wrote. Otherwise the
+  save goes on with the new revision. So a field that was changed and changed back is no conflict, and neither is a reference whose title changed.
 
 ### 4. Fields
 
@@ -76,6 +85,10 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 **Without any question this would not be right for production and other remote hosts.** Webhooks can send a draft out on `entry.draftSaved` (`docs/spec/10-platform.md:270`). A colleague who publishes the changeset publishes your edit too. Where four-eyes is on, writing makes you an author who can't approve (`docs/spec/09-security.md:1025`).
 
 **So** choosing the changeset is the agreement, by the plan's own table: nothing on this machine, a click elsewhere, the typed name on production. It ends with the changeset, the environment or the sign-in, and on remote hosts after an hour without a save. `Writer` enforces it. Saves inside it aren't asked about.
+There is one agreement at a time, so choosing another changeset ends the first. After it has ended, a save without an answer can still be asked about, and is never carried out for the first time. Asking doesn't bring the agreement back.
+
+`Writer.CallAsync` is the only way past the dry run. It makes `entries.update`, and on this machine also `changesets.create` and `changesets.addEntry`. If the host's catalog says that one of
+them does more than write, it is refused. Elsewhere those two are reviewed like any other operation.
 
 ### 8. Older hosts
 
@@ -91,16 +104,18 @@ The catalog decides, never a version number. Editing needs `changeset` and `base
 ```csharp
 // Built in package 1: `changeset` on OpenAsync, GetAsync and ReferencesAsync, NoChangesetsAsync, ChangesetsAsync, ChangesetAsync,
 // ChangesetChoice, ITable.FromSharedDraft, EntryDetail.FromSharedDraft and DevToolsException.ChangesetGone.
-// EntryDetail: + Revision, Changeset, Leases, ReadOnly (why)
+// Built in package 2: Editing.cs, EditAsync, SaveAsync, AskAgainAsync and EntryDetail.Reading, which holds the revision, the changeset, the language and the values.
+// EntryDetail: + Leases, ReadOnly (why)
 // DetailField: + Raw (JSON), Markdown.  FieldInfo: + Editor, Targets, ReadOnly.  InputKind: + File
-abstract class EditTarget { ChangesetChoice Changeset; }            // made only by Writer
+abstract class EntryReading;                                        // made only by the host side, follows the EntryDetail
+abstract class EditTarget { ChangesetChoice? Changeset; }           // made only by Writer. Null on this machine until a save has found or made one
 record FieldEdit(string Key, string Json);
 record DraftSave(EntryDetail Read, IReadOnlyList<FieldEdit> Edits); // Read has language and revision
 abstract class PendingSave;                                         // keeps its key
-abstract record SaveOutcome; // Saved(Entry, Undo, Notes), Conflict(Keys, Now), Closed, Refused, Unknown(PendingSave)
+abstract record SaveOutcome; // Saved(Entry?, Undo?, Notes), Conflict(Keys, Now), Closed(Message), Refused(Problem), Unknown(Save, Message)
 
 // IWorkspace, each with a CancellationToken
-Task<EditTarget> EditAsync(Guid changeset, string? typedName);
+Task<EditTarget> EditAsync(Guid? changeset, string? typedName);     // null only on this machine
 Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save);
 Task<SaveOutcome> AskAgainAsync(PendingSave save);
 Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit);
@@ -114,8 +129,8 @@ Raw values are kept only for the entry in the drawer, so the table's memory does
 | # | What | Files | Tests | Needs | Who |
 |---|---|---|---|---|---|
 | 1 | **Read content as a changeset has it.** *Built* | `Workspace`, `EntryTable`, `MainWindow`, new `ChangesetReading`, `Changesets` | `layer: "shared"`, a late answer after a switch | | Opus |
-| 2 | **Saving**, conflicts, lost answers | new `Editing`, `Writer`, `HostSession` | Attacks 1 to 6 | 1 | Opus |
-| 3 | **Field values:** schema, raw JSON, Markdown | `Workspace`, new `FieldValues`, `copy-cli.sh` | Each kind there and back | 1 | Savant |
+| 2 | **Saving**, conflicts, lost answers. *Built* | new `Editing`, `Saving`, `DemoSaves`, `Writer` | Attacks 1 to 8 | 1 | Opus |
+| 3 | **Field values:** schema, raw JSON, Markdown. *Built* | `Workspace`, new `FieldValues`, `copy-cli.sh` | Each kind there and back | 1 | Savant |
 | 4 | **Editing in the drawer** | `EntryPane`, `Drawer`, new `FieldEditor`, `Unsaved` | UI checks, pictures, `--bench` | 2, 3 | Opus |
 | 5 | **New entry and language** | `Form`, `FormView` | Errors at `/fields/x` | 3 | Savant |
 | 6 | **Files** | `Writer`, `HostSession`, `OperationCatalog` | A changed file, 100 MB unbuffered | 2, 5 | Opus |
@@ -128,6 +143,18 @@ What package 1 leaves for the others:
 - `Changesets.Check` reads the state again. A save calls it first when the state is over 30 seconds old.
 - An entry with `FromSharedDraft` has the shared draft's revision. It is never a base revision in the changeset, so the entry is added first.
 - `EntryDetail` in a changeset offers no Publish. Its other buttons name the changeset, and a shared draft has no Update.
+
+What package 2 leaves for package 4:
+
+- `DraftSave.Read` is the `EntryDetail` from when the editor opened. After a save it is `Saved.Entry`, and after a conflict it is `Conflict.Now`. Wait for the answer before the
+  next save of the same entry. If `Saved.Entry` is null, it was saved, and the entry must be read before the next edit.
+- Look at `EditTarget.Changeset` after each save. When it is another one, the window switches to it.
+- Elsewhere a new changeset is made by a reviewed `changesets.create`, and `EditAsync` then takes the name that was typed for it. So it stays one question. **Add to changeset** is a
+  reviewed `changesets.addEntry`.
+- `Closed` opens the card. The text stays after every outcome but `Saved`. `Refused` has its errors at `/set/key`.
+- A save without an answer is lost when the environment closes, so closing asks first.
+- In the demo the first save of the articles in rows 4, 14 and so on is a conflict, and in rows 7, 17 and so on its answer is lost. A check turns that off with `DemoSaves.Surprises`
+  and says itself what goes wrong. `Pace` has the kind `save`.
 
 ## What the review must try
 

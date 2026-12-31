@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Sockets;
 using System.Text.Json;
 using Aronia.DevTools.Core;
 
@@ -6,9 +7,9 @@ namespace Aronia.DevTools.Host;
 
 /// <summary>
 /// Every call of an operation: reads, dry runs and the calls a person agreed to. Nothing else may write to a host
-/// (docs/plan.md, "Rules for writing"). All that writes goes through <see cref="SendAsync"/> below.
+/// (docs/plan.md, "Rules for writing"). All that writes goes through <see cref="SendAsync"/> below. Saving.cs has the drafts, which are saved without a review.
 /// </summary>
-internal sealed class Writer(EnvironmentRef environment, string environmentKind, HostSession session, Func<string, CancellationToken, Task<HostOperation>> find,
+internal sealed partial class Writer(EnvironmentRef environment, string environmentKind, HostSession session, Func<string, CancellationToken, Task<HostOperation>> find,
     Func<OperationCall, CancellationToken, Task<Section?>>? contents = null)
 {
     private const int MaxWaits = 3;
@@ -38,6 +39,15 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
 
         /// <summary>Whether any sending so far may have been carried out without its result being known.</summary>
         internal bool MayHaveRun;
+
+        /// <summary>Whether it may only be asked about, and never carried out for the first time: the leave that it was sent with has ended.</summary>
+        internal bool AskOnly;
+
+        /// <summary>Whether the host said at the latest asking that it has no result of the key.</summary>
+        internal bool NoResult;
+
+        /// <summary>Whether the host refused the sign-in at the latest sending, which may be hidden behind an earlier one without an answer.</summary>
+        internal bool SignedOut;
 
         /// <summary>What has come of a pull so far. Null for every other operation, which is one call.</summary>
         internal Pull? Pull;
@@ -249,8 +259,13 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
             (review.FirstSent, review.FirstElapsed) = (session.Now, session.Elapsed);
         }
 
+        review.NoResult = false;
         var (operation, request) = (review.Operation, review.Request);
         var answer = await SendAsync(() => Agreed(review), review, ct).ConfigureAwait(false);
+        if (!review.MayHaveRun && NeverSent(answer))
+        {
+            return new Outcome.Refused(session.Unreachable(answer));
+        }
         if (answer.Lost != Lost.None)
         {
             return Unknown(review, answer.Lost == Lost.Cancelled ? "The waiting was stopped, and not the call." : session.Unreachable(answer).Message);
@@ -264,6 +279,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
                     RunOf(operation, answer, json.RootElement));
         }
         var problem = HostSession.Problem(answer, request.Method, request.Url, operation.NeedsAdmin);
+        review.SignedOut = problem.Failure == Failure.NotSignedIn;
         if (MayHaveRun(operation, answer, request.Url))
         {
             return Unknown(review, problem.Message, problem.Hint);
@@ -272,6 +288,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         var said = (HostStatusException)problem.InnerException!;
         if (review.MayHaveRun && said.Reason == "badConfirmToken")
         {
+            review.NoResult = true;
             // The token was good when it was first sent. That sending may still be running, and has no result until it ends.
             return Unknown(review, "The host has no result of it so far.", "Ask again in a while, or look at what it changes before you check it again.");
         }
@@ -295,7 +312,7 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
     /// the host looks the key up first and answers with the result, and refuses the token if there is none. So an old review is asked
     /// about, and never carried out for the first time.
     /// </summary>
-    private WriteCall Agreed(Checked review) => WriteCall.Agreed(review.Request, review.Key, review.ConfirmToken ?? (TooOld(review) ? "arc_too-old" : null));
+    private WriteCall Agreed(Checked review) => WriteCall.Agreed(review.Request, review.Key, review.ConfirmToken ?? (review.AskOnly || TooOld(review) ? "arc_too-old" : null));
 
     private static Outcome.Unknown Unknown(Checked review, string why, string? hint = null)
     {
@@ -361,12 +378,22 @@ internal sealed class Writer(EnvironmentRef environment, string environmentKind,
         }
     }
 
+    /// <summary>
+    /// Whether there was no connection to send the call on, as while a host restarts. Only a refused connection counts: any other failure may have come after
+    /// the host got the call.
+    /// </summary>
+    internal static bool NeverSent(HostAnswer answer) => answer is
+    {
+        Lost: Lost.Broken,
+        Failure: HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError, InnerException: SocketException { SocketErrorCode: SocketError.ConnectionRefused } },
+    };
+
     /// <summary>Whether a call may have been carried out although this answer isn't its result.</summary>
     private static bool MayHaveRun(Operation operation, HostAnswer answer, Uri url)
     {
         if (answer.Lost != Lost.None)
         {
-            return true;
+            return !NeverSent(answer);
         }
         var problem = HostSession.Problem(answer, HttpMethod.Post, url);
         var said = (HostStatusException)problem.InnerException!;

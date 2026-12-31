@@ -536,6 +536,31 @@ public class FieldValuesTests
         Assert.False(FieldValues.Changed(field, detail, text));
     }
 
+    /// <summary>The host may write a value in a way that this wouldn't.</summary>
+    [Theory(Timeout = 20000)]
+    [InlineData("instant", "\"2027-03-01T10:30:00.000+01:00\"")]
+    [InlineData("time", "\"09:30\"")]
+    [InlineData("date", "\"soon\"")]
+    [InlineData("number", "1.0")]
+    [InlineData("decimal", "\"01.50\"")]
+    [InlineData("json", "{ \"a\": 1, \"a\": 2 }")]
+    public void AValueThatNobodyTouchedIsNoChange(string kind, string raw)
+    {
+        var field = Info(kind);
+        Assert.False(FieldValues.Changed(field, Detail(field, raw), FieldValues.Text(field, raw)));
+        var list = Info("list", kind);
+        Assert.False(FieldValues.ChangedItems(list, $"[{raw}]", FieldValues.ItemTexts(list, $"[{raw}]")));
+    }
+
+    [Fact(Timeout = 20000)]
+    public void WhatMarkdownWouldLoseIsSaidWithItsLine()
+    {
+        Assert.Empty(FieldValues.MarkdownNotes("# Hello\n\nSome **bold** text and [a link](https://example.com)."));
+        var notes = FieldValues.MarkdownNotes("Hello\n\n![A cat](https://example.com/cat.png)\n\n[x](javascript:alert)");
+        Assert.Contains(notes, n => n.StartsWith("Line 3: An image is left out", StringComparison.Ordinal));
+        Assert.Contains(notes, n => n.StartsWith("Line 5: A link with an unsafe address", StringComparison.Ordinal));
+    }
+
     // A key with a dot.
 
     [Fact(Timeout = 20000)]

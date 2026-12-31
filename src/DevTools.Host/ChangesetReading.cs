@@ -75,6 +75,25 @@ internal static class ChangesetReading
         return choice with { Entries = Entries(root) };
     }
 
+    /// <summary>What the changeset has drafts of in the entry: the languages, and "" for the fields that every language shares.</summary>
+    public static async Task<IReadOnlySet<string>> PartsAsync(HostSession session, Guid id, Guid entry, CancellationToken ct)
+    {
+        using var doc = await session.GetJsonAsync($"{Path}/{id}", ct).ConfigureAwait(false);
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        if (!doc.RootElement.TryGetProperty("entries", out var entries) || entries.ValueKind != JsonValueKind.Array)
+        {
+            return found;
+        }
+        foreach (var item in entries.EnumerateArray().Where(e => JsonValues.GuidOf(e, "id") == entry))
+        {
+            if (item.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array)
+            {
+                found.UnionWith(parts.EnumerateArray().Select(p => JsonValues.String(p, "locale") ?? ""));
+            }
+        }
+        return found;
+    }
+
     private static ChangesetChoice? Choice(JsonElement item, string? actor, Guid? cli)
     {
         if (JsonValues.GuidOf(item, "id") is not { } id)

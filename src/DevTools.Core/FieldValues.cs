@@ -641,6 +641,40 @@ public static class FieldValues
         }
     }
 
+    /// <summary>
+    /// What the text says in Markdown that rich text can't hold, one sentence for each kind, with the line of the first. A save goes through and leaves it out
+    /// or keeps it as plain text, so the person must see this before.
+    /// </summary>
+    public static IReadOnlyList<string> MarkdownNotes(string text)
+    {
+        MarkdownResult parsed;
+        try
+        {
+            parsed = Markdown.ToRichText(text);
+        }
+        catch (MarkdownTooLargeException)
+        {
+            // Reading it as the value says so.
+            return [];
+        }
+        return [.. parsed.Unsupported.Select(kind =>
+        {
+            var line = parsed.Issues.FirstOrDefault(i => i.Kind == kind)?.Line;
+            var what = kind switch
+            {
+                "directive" => "A component that isn't well formed or at the top level is kept as text",
+                "html" => "HTML is kept as text or left out",
+                "image" => "An image is left out. Use a component for it",
+                "keyLink" => "A link to a key only works in a plan. Link with aronia: and the entry's id",
+                "nesting" => "Something is nested too deep, and is kept as text",
+                "tableAlignment" => "The alignment of a table's columns is left out",
+                "unsafeLink" => "A link with an unsafe address is left out",
+                _ => $"Something isn't supported ({kind})",
+            };
+            return line is { } at ? $"Line {at.ToString(CultureInfo.InvariantCulture)}: {what}." : $"{what}.";
+        })];
+    }
+
     private static bool ReadId(string text, out string json, out string error)
     {
         var trimmed = text.Trim();
@@ -831,6 +865,11 @@ public static class FieldValues
         {
             return true;
         }
+        if (asJson ? text == raw : field.Kind != "richText" && text == Text(field, raw))
+        {
+            // Nothing was typed. The host may write a value in another way than this does, or hold one that this can't read.
+            return false;
+        }
         if (!TryRead(field, text, asJson, out var json, out _))
         {
             // Something is typed that can't be saved yet; the editor shows the error.
@@ -884,6 +923,10 @@ public static class FieldValues
         if (raw is null)
         {
             return texts.Count > 0;
+        }
+        if (!IsNull(raw) && texts.SequenceEqual(ItemTexts(field, raw)))
+        {
+            return false;
         }
         if (!TryReadItems(field, texts, out var json, out _))
         {

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Aronia.Cli;
 using Aronia.DevTools.Core;
 
@@ -48,7 +49,10 @@ public sealed class Workspace : IWorkspace
         _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
         Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
         _catalog = new OperationCatalog(session);
-        _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync, (call, ct) => Contents.ReadAsync(this, call, ct));
+        _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync, (call, ct) => Contents.ReadAsync(this, call, ct))
+        {
+            Workspace = this,
+        };
     }
 
     /// <summary>A site's display name, or its id when the host gives no name.</summary>
@@ -392,58 +396,82 @@ public sealed class Workspace : IWorkspace
         }
     }
 
+    private static readonly IReadOnlySet<string> NoFields = new HashSet<string>();
+
     /// <summary>
-    /// The entry as the changeset has it, unless that has nothing of it: then the host answers with the fields' default values, and with no mark
-    /// that says so. A variant that was never published and isn't in the changeset has revision 0, or is missing among the locales.
+    /// The entry as the changeset has it. An entry has a part for the fields that every language shares and one for each language, and a changeset can have
+    /// some of them. For one that isn't there and isn't published, the host answers with default values or with what was last published, and with no mark that
+    /// says so, while a save there starts from the shared draft. So the shared draft is shown instead when the changeset lacks the language, or everything of
+    /// it. When it lacks only the shared fields, those are the shared draft's, and they are named.
     /// </summary>
-    private async Task<(JsonDocument Document, Guid? Changeset)> ReadEntryAsync(Guid id, string? locale, Guid? changeset, CancellationToken ct)
+    private async Task<(JsonDocument Document, Guid? Changeset, IReadOnlySet<string> Shared)> ReadEntryAsync(Guid id, string? locale, Guid? changeset, CancellationToken ct)
     {
         var document = await _session.GetJsonAsync(EntryPath(id, "", locale, changeset), ct).ConfigureAwait(false);
-        if (changeset is null || HasDraftOrVersion(document.RootElement))
-        {
-            return (document, changeset);
-        }
         try
         {
-            var shared = await _session.GetJsonAsync(EntryPath(id, "", locale, null), ct).ConfigureAwait(false);
-            if (HasDraftOrVersion(shared.RootElement))
+            var root = document.RootElement;
+            if (changeset is not { } layer || !root.TryGetProperty("sys", out var sys) || JsonValues.String(sys, "status") is not ("unpublished" or "draft")
+                || !_schemaTypes.TryGetValue(JsonValues.String(root, "type") ?? "", out var type))
+            {
+                return (document, changeset, NoFields);
+            }
+            var parts = await ChangesetReading.PartsAsync(_session, layer, id, ct).ConfigureAwait(false);
+            var language = type.Fields.Any(f => f.Localized) ? JsonValues.String(root, "locale") : null;
+            // A language that is there without a draft is published, and so are the fields it shares with the others.
+            var hasFields = parts.Contains("") || RecordReader.Strings(sys, "locales").Any(l => !parts.Contains(l));
+            var hasLanguage = language is null || parts.Contains(language);
+            if (hasFields && hasLanguage)
+            {
+                return (document, changeset, NoFields);
+            }
+            JsonDocument shared;
+            try
+            {
+                shared = await _session.GetJsonAsync(EntryPath(id, "", locale, null), ct).ConfigureAwait(false);
+            }
+            catch (DevToolsException e) when (e.Failure == Failure.NotFound)
+            {
+                // It was made in the changeset, and is nowhere else.
+                return (document, changeset, NoFields);
+            }
+            var lacksLanguage = !hasLanguage && shared.RootElement.TryGetProperty("sys", out var its) && RecordReader.Strings(its, "locales").Contains(language!);
+            if (lacksLanguage || (!hasFields && (language is null || !hasLanguage)))
             {
                 document.Dispose();
-                return (shared, null);
+                return (shared, null, NoFields);
             }
-            shared.Dispose();
-        }
-        catch (DevToolsException e) when (e.Failure == Failure.NotFound)
-        {
-            // It was made in the changeset, and is nowhere else.
+            using (shared)
+            {
+                if (hasFields)
+                {
+                    // The entry doesn't have the language anywhere.
+                    return (document, changeset, NoFields);
+                }
+                var both = JsonNode.Parse(root.GetRawText(), null, new JsonDocumentOptions { MaxDepth = 1000 })!;
+                var keys = type.Fields.Where(f => !f.Localized).Select(f => f.Key).ToHashSet(StringComparer.Ordinal);
+                if (both["fields"] is JsonObject fields && shared.RootElement.TryGetProperty("fields", out var from) && from.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var field in from.EnumerateObject().Where(f => keys.Contains(f.Name)))
+                    {
+                        fields[field.Name] = JsonNode.Parse(field.Value.GetRawText(), null, new JsonDocumentOptions { MaxDepth = 1000 });
+                    }
+                }
+                document.Dispose();
+                return (JsonDocument.Parse(both.ToJsonString(new JsonSerializerOptions { MaxDepth = 1000 }), new JsonDocumentOptions { MaxDepth = 1000 }), changeset, keys);
+            }
         }
         catch
         {
             document.Dispose();
             throw;
         }
-        return (document, changeset);
-    }
-
-    private static bool HasDraftOrVersion(JsonElement root)
-    {
-        if (!root.TryGetProperty("sys", out var sys) || JsonValues.String(sys, "status") is not ("unpublished" or "draft"))
-        {
-            return true;
-        }
-        if (RecordReader.Long(sys, "revision") == 0)
-        {
-            return false;
-        }
-        var locales = RecordReader.Strings(sys, "locales");
-        return locales.Count == 0 || JsonValues.String(root, "locale") is not { } read || locales.Contains(read);
     }
 
     public async Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null)
     {
         // The catalog is read beside the entry itself, and a failed one leaves the entry without buttons.
         var catalogTask = _catalog.ListAsync(ct);
-        var (doc, layer) = await ReadEntryAsync(id, locale, changeset, ct).ConfigureAwait(false);
+        var (doc, layer, sharedFields) = await ReadEntryAsync(id, locale, changeset, ct).ConfigureAwait(false);
         using var read = doc;
         var root = doc.RootElement;
         var typeKey = JsonValues.String(root, "type") ?? "";
@@ -511,6 +539,7 @@ public sealed class Workspace : IWorkspace
         var detail = new EntryDetail(id, typeKey, entryLocale ?? locale, title, status, url, locales, fields, changes, JsonValues.Pretty(root))
         {
             FromSharedDraft = changeset is not null && layer is null,
+            Reading = Writer.Read(_session, id, typeKey, layer, sharedFields, root),
         };
         var actions = await DetailActions.ForEntryAsync(catalogTask, detail, root, changeset, ct).ConfigureAwait(false);
         return actions.Count == 0 ? detail : detail with { Actions = actions };
@@ -656,6 +685,12 @@ public sealed class Workspace : IWorkspace
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => _writer.CheckAsync(call, ct);
 
     public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => _writer.RunAsync(review, typedName, ct, progress);
+
+    public Task<EditTarget> EditAsync(Guid? changeset, string? typedName, CancellationToken ct) => _writer.EditAsync(changeset, typedName, ct);
+
+    public Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save, CancellationToken ct) => _writer.SaveAsync(target, save, ct);
+
+    public Task<SaveOutcome> AskAgainAsync(PendingSave save, CancellationToken ct) => _writer.AskAgainAsync(save, ct);
 
     public IReadOnlyList<Listing> Listings => _listings;
 
