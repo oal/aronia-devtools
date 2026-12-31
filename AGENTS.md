@@ -17,5 +17,6 @@ demo, which draws its answers with `Answers`. Change the contract on purpose, an
   into a file, a picture, a commit message, a branch name, an issue or a pull request. Use `example.com` and made-up content. A later commit doesn't take it out again.
 - `.github/workflows/checks.yml` runs every test on Linux, macOS and Windows, and opens the native program there. It has no secrets and a token that only reads. Use only
   GitHub's own actions, pinned to a commit. `release.yml` makes the downloads for a tag, and is the only one that may write.
+- What a person sees is described in [docs/guide.md](docs/guide.md). The README stays short. `ReadmeShots` takes its pictures, and you copy them to `docs/images`.
 - UI is built in C#, without XAML. Warnings are errors.
 - The three layouts it was chosen from are on the branch `spike/gui`.
