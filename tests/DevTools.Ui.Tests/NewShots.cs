@@ -29,6 +29,51 @@ public class NewShots
     public Task Entry(int width, bool dark) => EditShots.Run(Name("entry", width, dark), Fill, width: width, dark: dark);
 
     [Theory]
+    [InlineData(1280, false), InlineData(1280, true), InlineData(760, false), InlineData(760, true)]
+    public async Task With_a_file(int width, bool dark)
+    {
+        var folder = Directory.CreateTempSubdirectory("devtools-files-").FullName;
+        try
+        {
+            await EditShots.Run(Name("file", width, dark), async bed =>
+            {
+                await UploadChecks.Review(bed, UploadChecks.Picture(folder, "quay-at-dusk.png"));
+                await UploadChecks.Send(bed);
+                await UploadChecks.Filled(bed);
+                await bed.Type("The quay at dusk, with its lanterns lit");
+            }, width: width, dark: dark);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Fact]
+    public async Task With_another_file()
+    {
+        var folder = Directory.CreateTempSubdirectory("devtools-files-").FullName;
+        try
+        {
+            await EditShots.Run(Name("files", 760, false), async bed =>
+            {
+                foreach (var name in (string[])["quay-at-dusk.png", "greenhouse-in-the-early-morning-light.png"])
+                {
+                    await UploadChecks.Review(bed, UploadChecks.Picture(folder, name, name.Length));
+                    await UploadChecks.Send(bed);
+                    await UploadChecks.Filled(bed);
+                }
+            }, width: 760);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Theory]
+    [InlineData(1280, false), InlineData(760, true)]
+    public Task Without_its_file(int width, bool dark) => EditShots.Run(Name("nofile", width, dark), async bed =>
+    {
+        await List(bed, "image");
+        await bed.Press(PhysicalKey.N, Bed.Ctrl);
+    }, width: width, dark: dark);
+
+    [Theory]
     [InlineData(1280, false), InlineData(760, true)]
     public Task Missing(int width, bool dark) => EditShots.Run(Name("missing", width, dark), async bed =>
     {

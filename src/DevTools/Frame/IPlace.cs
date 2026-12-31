@@ -54,11 +54,11 @@ public interface IFrame
     /// <param name="path">Null lets the person choose it.</param>
     void Upload(string? path = null, FileUse? use = null);
 
+    /// <summary>Opens the form of a new entry with a file that the host has. Back leads here again.</summary>
+    void New(TypeInfo type, HostFile file);
+
     /// <summary>Goes back to where the person came from, when they came here from another place.</summary>
     void Return();
-
-    /// <summary>The changeset that content is shown through.</summary>
-    Guid? Changeset { get; }
 
     /// <summary>Lets the person choose a file on this machine. Null when they don't.</summary>
     Task<string?> PickFileAsync();

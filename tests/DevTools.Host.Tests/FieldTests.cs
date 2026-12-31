@@ -47,6 +47,17 @@ public class FieldTests
     // The check and the review.
 
     [Fact]
+    public async Task Of_many_old_values_the_most_common_are_counted()
+    {
+        using var b = await Open(Notes([.. Enumerable.Range(1, 12), 12]));
+        var review = await b.Check(Words(70), [.. Enumerable.Range(1, 13)]);
+        var from = Assert.IsType<RecordsSection>(review.Preview.Sections.Single(s => s.Key == "from"));
+        Assert.Equal((8, 12), (from.Records.Count, from.Total));
+        Assert.Equal(("12", "2"), (from.Records[0].Cells[0].Text, from.Records[0].Cells[1].Text));
+        Assert.Equal(13, Listed(review).Count);
+    }
+
+    [Fact]
     public async Task One_plan_sets_the_field_where_it_differs_and_nothing_is_written_before_a_person_agrees()
     {
         using var b = await Open(Notes(1, 2, 7, 1));
@@ -64,6 +75,9 @@ public class FieldTests
         Assert.Equal(new EntryTarget(new(FieldHost.Id(1), "note", "Note 1"), null, Spring.ToString()), Listed(review)[0].Target);
         var from = Assert.IsType<RecordsSection>(review.Preview.Sections.Single(s => s.Key == "from"));
         Assert.Equal([("1", "2"), ("2", "1")], from.Records.Select(r => (r.Cells[0].Text, r.Cells[1].Text)));
+        // What sums it up comes before the entries, and is shown so in a review too.
+        Assert.True(review.Preview.Ordered);
+        Assert.Equal(["from", "entries"], review.Preview.Sections.Select(s => s.Key));
         Assert.Contains(review.Preview.Facts, f => f is { Label: "Entries that change", Value.Text: "3" });
         Assert.Contains(review.Preview.Facts, f => f is { Label: "Entries that have it already", Value.Text: "1" });
         Assert.Contains(review.NotShown, s => s.Contains("short gap", StringComparison.Ordinal));

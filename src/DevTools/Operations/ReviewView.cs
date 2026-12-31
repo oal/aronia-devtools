@@ -99,7 +99,7 @@ public sealed class ReviewView : UserPanel
         }
         if (takeOut is null && Loud(review.Preview) is > 0 and var loud)
         {
-            foot.Children.Add(Ui.Across(6, Ui.Icon(Ui.Warning, Ui.Warn, 14), Ui.Text($"{(review.Work is null ? "The host warns" : "The check warns")} of {loud:N0} {(loud == 1 ? "thing" : "things")}. {(loud == 1 ? "It stands" : "They stand")} first in what changes.", 13, Ui.Warn, FontWeight.Medium, wrap: true)));
+            foot.Children.Add(Ui.Across(6, Ui.Icon(Ui.Warning, Ui.Warn, 14), Ui.Text($"{(review.Work is null ? "The host warns" : "The check warns")} of {loud:N0} {(loud == 1 ? "thing" : "things")}. {(loud == 1 ? "It" : "They")} {(review.Preview.Ordered ? loud == 1 ? "is marked" : "are marked" : loud == 1 ? "stands first" : "stand first")} in what changes.", 13, Ui.Warn, FontWeight.Medium, wrap: true)));
         }
         if (review.Consent == Consent.Name && !named && review.NothingToDo is null)
         {

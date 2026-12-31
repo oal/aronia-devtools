@@ -25,6 +25,7 @@ public class NewEntriesTests
     [InlineData("leaf", "main,docs", "landing", true)]
     [InlineData("author", "", "", false)]
     [InlineData("settings", "main,docs", "", false)]
+    [InlineData("image", "", "", false)]
     public void SaysWhereAnEntryCanBe(string key, string sites, string parents, bool required)
     {
         using var manifest = JsonDocument.Parse(Manifest);
@@ -33,12 +34,10 @@ public class NewEntriesTests
         Assert.Equal(key == "article" ? ["body"] : [], made.Starts);
     }
 
-    [Theory]
-    [InlineData("old", "retired")]
-    [InlineData("image", "file")]
-    public void SaysWhyNoneCanBeMade(string key, string why)
+    [Fact]
+    public void SaysWhyNoneCanBeMade()
     {
         using var manifest = JsonDocument.Parse(Manifest);
-        Assert.Contains(why, NewEntries.Of(manifest.RootElement.GetProperty("types").EnumerateArray().First(t => t.GetProperty("key").GetString() == key), manifest.RootElement).WhyNot);
+        Assert.Contains("retired", NewEntries.Of(manifest.RootElement.GetProperty("types").EnumerateArray().First(t => t.GetProperty("key").GetString() == "old"), manifest.RootElement).WhyNot);
     }
 }

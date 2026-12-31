@@ -20,6 +20,9 @@ public sealed class FieldPage(TypeInfo type, FieldInfo field, string? locale, Gu
     /// <summary>The most characters of one value in the review, which may have a thousand of them.</summary>
     private const int MostShown = 2000;
 
+    /// <summary>The most old values that are counted. Each entry has its own value too, and the entries must come soon after.</summary>
+    private const int MostValues = 8;
+
     private static readonly JsonDocumentOptions Deep = new() { MaxDepth = 1000 };
     private readonly List<Change> _out = [];
     private readonly Dictionary<Guid, List<Value>> _notes = [];
@@ -87,15 +90,15 @@ public sealed class FieldPage(TypeInfo type, FieldInfo field, string? locale, Gu
         }
         if (steps.Count > 0)
         {
+            var before = steps.GroupBy(s => Plain(field, s.Value), StringComparer.Ordinal).OrderByDescending(g => g.Count()).ToList();
             sections.Add(new RecordsSection("from", "Values that are replaced", [new("value", ColumnKind.Text), new("entries", ColumnKind.Number)],
-                [.. steps.GroupBy(s => Plain(field, s.Value), StringComparer.Ordinal).OrderByDescending(g => g.Count())
-                    .Select(g => new Record(null, [Words(Shown(field, g.First().Value)), new Value(g.Count().ToString("N0", CultureInfo.InvariantCulture), g.Count())]))]));
+                [.. before.Take(MostValues).Select(g => new Record(null, [Words(Shown(field, g.First().Value)), new Value(g.Count().ToString("N0", CultureInfo.InvariantCulture), g.Count())]))]) { Total = before.Count });
             sections.Add(new ChangesSection("entries", "Entries", [.. steps.Select(s => new Change(s.Title, new Value("update"), Of(s), [new FieldChange(field.Key, Shown(field, s.Value), text)])
             {
                 Notes = [.. Notes(s, moved)],
             })]) { Total = steps.Count });
         }
-        return new RecordDetail("", $"Set {field.Key} in {steps.Count.ToString("N0", CultureInfo.InvariantCulture)} {(steps.Count == 1 ? "entry" : "entries")}", null, facts, sections, json);
+        return new RecordDetail("", $"Set {field.Key} in {steps.Count.ToString("N0", CultureInfo.InvariantCulture)} {(steps.Count == 1 ? "entry" : "entries")}", null, facts, sections, json) { Ordered = true };
     }
 
     private IEnumerable<Value> Notes(FieldEntry entry, IReadOnlyDictionary<Guid, string?> moved)

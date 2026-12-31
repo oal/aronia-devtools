@@ -83,8 +83,8 @@ public sealed class NewPage : UserPanel
             _start = Place("start with", [Empty, .. entry.Locales.Select(l => Copy + l)], Empty, true);
         }
         var fields = type.Fields.Where(f => f.ReadOnly is null && (entry is null || f.Localized)).ToList();
-        // What it can't be published without comes first.
-        foreach (var field in fields.Where(f => f.Required).Concat(fields.Where(f => !f.Required))) { _parts.Add(new($"fields/{field.Key}", new(field) { EmptyIsNothing = true }, field.Required)); }
+        // The file comes first, and then what it can't be published without.
+        foreach (var field in fields.OrderBy(f => f.Kind == "blob" ? 0 : f.Required ? 1 : 2)) { _parts.Add(new($"fields/{field.Key}", new(field) { EmptyIsNothing = true }, field.Required)); }
         foreach (var part in _parts)
         {
             part.Text.Changed += () =>
@@ -157,6 +157,29 @@ public sealed class NewPage : UserPanel
         if (at is not null) { UpdateLayout(); at.Editor!.Enter(); }
     }
 
+    /// <summary>The field that holds the entry's file.</summary>
+    private Part? File => _parts.Find(p => p.Text.Field.Kind == "blob");
+
+    /// <summary>Puts a file that the host has into the form. The one that is there already keeps its name and its focal point.</summary>
+    public void Put(HostFile file)
+    {
+        if (File is not { } part || HostFiles.Is(part.Text.Text, file)) { return; }
+        part.Text.Text = file.Json;
+        Editors();
+    }
+
+    /// <summary>Asks what to do with a file when the form was begun with another one. What is written may be about that.</summary>
+    /// <returns>Whether there was anything to ask.</returns>
+    public bool Offer(HostFile file)
+    {
+        if (File is not { } part || part.Text.Null || HostFiles.Is(part.Text.Text, file)) { return false; }
+        Say($"This form was begun with {HostFiles.Told(part.Text.Text).Name}. {file.Name} is uploaded too.", Tone.Attention,
+            ($"Use {Short(file.Name)} here", () => { _said = null; Put(file); Tell(); Enter(); }),
+            ($"Start over with {Short(file.Name)}", () => { _said = null; Clear(); Put(file); Tell(); Enter(); }));
+        return true;
+        static string Short(string name) => name.Length > 28 ? name[..27] + "…" : name;
+    }
+
     private void Next(Part from)
     {
         if (_parts.ElementAtOrDefault(_parts.IndexOf(from) + 1) is { } next) { next.Editor!.Enter(); } else { _foot.Enter(); }
@@ -181,11 +204,12 @@ public sealed class NewPage : UserPanel
         }
     }
 
-    /// <summary>To what the host said something about, or to the first line that is needed and empty.</summary>
+    /// <summary>To what the host said something about, to the file that is missing, or to the first line that is needed and empty.</summary>
     public void Enter()
     {
         UpdateLayout();
-        var at = _parts.Find(p => p.Editor!.Error.Length > 0) ?? _parts.Find(p => p.Note.IsVisible) ?? _parts.Find(p => p.Needed && p.Text.Null && !p.Text.Said) ?? _parts.Find(p => p.Pointer.StartsWith("fields/", StringComparison.Ordinal)) ?? _parts.FirstOrDefault();
+        var at = _parts.Find(p => p.Editor!.Error.Length > 0) ?? _parts.Find(p => p.Note.IsVisible) ?? (File is { Text.Null: true } file ? file : null)
+            ?? _parts.Find(p => p.Needed && p.Text.Null && !p.Text.Said) ?? _parts.Find(p => p.Pointer.StartsWith("fields/", StringComparison.Ordinal) && p != File) ?? _parts.FirstOrDefault();
         if (at is null) { _foot.Enter(); return; }
         at.Editor!.Enter();
         at.Editor.BringIntoView();

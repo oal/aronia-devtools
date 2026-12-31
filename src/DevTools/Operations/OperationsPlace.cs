@@ -47,8 +47,8 @@ public sealed class Work(Operation operation)
 /// <summary>A field that waits for a file to be uploaded.</summary>
 /// <param name="For">What it is for, as in "To replace the file of ...".</param>
 /// <param name="AssetKind">What the field's type holds, as <see cref="TypeInfo.AssetKind"/>.</param>
-/// <param name="Take">Gets the file when the host has it. False when the entry has it already.</param>
-public sealed record FileUse(string For, string? AssetKind, Func<HostFile, bool> Take);
+/// <param name="Take">Gets the file when the host has it, and gives a sentence that tells the person what came of it.</param>
+public sealed record FileUse(string For, string? AssetKind, Func<HostFile, string> Take);
 
 /// <summary>
 /// What a pull or a file says while it is sent, and the wish to stop it. A file stops at once. A pull stops after the step that is on its way, because only then is it known what was done.
@@ -488,23 +488,15 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         // It is shown when the person comes here again, as an empty form.
         work.Draft.Take("{}");
         Show(work);
-        var taken = use.Take(file);
+        var told = use.Take(file);
         if (shown) { _frame.Return(); }
-        _frame.Say(taken ? $"{file.Name} is chosen. Save it in the entry." : "The entry has this file already. Its name and focal point are kept.");
+        _frame.Say(told);
     }
 
     /// <summary>A button for each type of asset that can have the file.</summary>
     private List<(string Label, Action Run)> Uses(HostFile file) =>
         _workspace is { } workspace && _all.Any(o => o is { Name: "entries.create", Blocked: null })
-            ? [.. HostFiles.TypesFor(workspace.Types, file.MediaType).Take(4).Select(t => ($"New {t.Label}", (Action)(() => NewEntry(t, file))))] : [];
-
-    /// <summary>Opens the form of a new entry with the file in it.</summary>
-    private void NewEntry(TypeInfo type, HostFile file)
-    {
-        var place = _frame.Changeset is { } changeset ? ",\"changeset\":\"" + changeset + "\"" : "";
-        var fields = "{" + JsonEdit.Text(HostFiles.Field(type)!.Key).GetRawText() + ":" + file.Json + "}";
-        Open(new OperationCall("entries.create", $$"""{"type":{{JsonEdit.Text(type.Key).GetRawText()}},"fields":{{fields}}{{place}}}"""), form: true);
-    }
+            ? [.. HostFiles.TypesFor(workspace.Types, file.MediaType).Where(t => t.New.WhyNot is null).Take(4).Select(t => ($"New {t.Label}", (Action)(() => _frame.New(t, file))))] : [];
 
     /// <summary>Asks what the file is, then the person where to save it, and saves it there.</summary>
     private async Task SaveAsAsync(Work work, IWorkspace workspace, OperationCall call, CancellationTokenSource waiting)
@@ -595,7 +587,8 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         var doubt = work.Doubt;
         // The host has a file once, so a second sending does no harm.
         work.Doubt = !upload && outcome is Core.Outcome.Unknown || (doubt && outcome is not Core.Outcome.Done);
-        if (work.Moved || outcome is Core.Outcome.Done or Core.Outcome.Unknown) { _frame.Written(); }
+        // A file that no entry has yet changes nothing that a list shows.
+        if (!upload && (work.Moved || outcome is Core.Outcome.Done or Core.Outcome.Unknown)) { _frame.Written(); }
         if (outcome is not Core.Outcome.Unknown) { work.Review = null; }
         if (outcome is Core.Outcome.Refused { Problem: { Failure: Failure.NotSignedIn } lost }) { work.Stage = Stage.Input; Lost(lost); return; }
         if (outcome is Core.Outcome.Refused { Problem: var refused }) { work.Draft.Found(refused.Errors); }
@@ -616,7 +609,6 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             if (_work == work && _view.IsEffectivelyVisible && !_frame.Overlays.Open && Uses(taken) is [var only])
             {
                 only.Run();
-                _frame.Say($"{review.Upload!.Name} is uploaded. Fill in the entry for it.");
                 return;
             }
         }

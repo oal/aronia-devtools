@@ -69,14 +69,14 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 
 ### 5. New entries, languages and files
 
-- **New entry** and **Add a language** are a form with the type's own editors, reviewed as today. The host lets an entry be made with required fields missing, so those are warnings at their field.
-- **On this machine** the changeset is made when Review is pressed, since the host's check needs one. An empty one that is left behind is found again the next time.
+- **New entry** and **Add a language** are a form with the type's own editors, reviewed as today. An asset's file is its first field, and an upload by itself opens the same form with the file in it. The host lets an entry be made with required fields missing, so those are warnings at their field.
+- **On this machine** the changeset is made when Review is pressed, since the host's check needs one. An empty one is found again the next time.
 - A field that is left out gets the type's starting content, and an emptied one doesn't. So the form sends only what was filled in.
 - A new language takes only the fields that languages have of their own. The host gives none to an entry that only the shared draft has, so Review adds the entry to the changeset first. Elsewhere the person is asked for that.
 - **Upload** takes one file, and its review is the file's name, size, type and SHA-256. A file that the host has isn't sent. The hash is checked again before the last block and the
-  end of the body go out, and the host keeps nothing of a body without its end. An idempotency key doesn't help: the host answers a repeated one with the first file, whatever is sent
+  end of the body go out, and the host keeps nothing of a body without its end. A repeated idempotency key gives the first file, whatever is sent
   now. So the answer's hash is compared, and Ask again asks for the file before it sends. A picture with a location is kept without it, and the host finds it by both hashes.
-- **Replace file** uploads for a field. The new file is then a text like any other. The file that is there already keeps its name and focal point. `uploads.file` and other operations that give a file have "Save as".
+- **Replace file** uploads for a field. The file that is there already keeps its name and focal point. `uploads.file` and other operations that give a file have "Save as".
 
 ### 6. One field in many entries
 
@@ -87,7 +87,7 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 - Up to 500 steps are one transaction (`src/Aronia.Core/Plans/PlanRuns.cs`). A host with a lower limit refuses the dry run, and the window never splits the plan.
 - **On this machine without a changeset** the plan makes "DevTools edits" itself, in the same transaction. So nothing is written before the review, and the review says that the call makes it.
 - **On this machine the list is read through the changeset** before the check, or what stands there already would look like somebody's change.
-- **The review** counts entries by old value and lists each with both values. It names entries changed since the list was read, open leases, and the host's warnings and refusals by title.
+- **The review** has the field, the value and the counts first (`RecordDetail.Ordered`), then the eight most common old values, and then each entry with both values. It names entries changed since the list was read, open leases, and the host's warnings and refusals by title.
 - **Changes after the review:** a `set` step has no base revision. So all chosen entries are read again before every sending, also after a wait, a broken connection or Ask again. If the field changed in one,
   nothing is sent, and a call that may have arrived is only asked about. A short gap remains, which change A closes.
 - **An entry that can't be part** is named with the reason, and nothing can be run until the person takes it out. The host names one refused entry at a time.

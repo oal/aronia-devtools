@@ -361,7 +361,7 @@ public sealed class FieldEditor : UserPanel
         {
             stack.Children.Clear();
             var (name, about) = HostFiles.Told(_text.Text);
-            stack.Children.Add(Ui.Text(name ?? "null", 13, name is null ? Ui.Ink3 : Ui.Ink, wrap: true));
+            stack.Children.Add(Ui.Text(name ?? (_help.Form ? "No file yet" : "null"), 13, name is null ? Ui.Ink3 : Ui.Ink, wrap: true));
             if (about is not null) { stack.Children.Add(Ui.Text(about, 12, Ui.Ink3, wrap: true)); }
         }
         _tell = Say;

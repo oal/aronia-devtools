@@ -212,7 +212,7 @@ public sealed class DemoContent
             t.Fields.Add(new Choices("locales", ColumnKind.Enum, ["en", "en, nb", "nb"], Make(n, _ => (byte)(r.Next(10) switch { < 5 => 0, < 9 => 1, _ => 2 }))) { Listed = true });
             foreach (var f in t.Fields) { f.Rows = n; }
             t.Fields.Add(new Texts("id", ColumnKind.Id, i => t.Id(i).ToString()) { Listed = true });
-            t.New = new(site ? ["main", "docs"] : [], []) { WhyNot = t.Info.Kind == "asset" ? "A new entry of this type starts with its file, and not with a form." : null };
+            t.New = new(site ? ["main", "docs"] : [], []);
         }
 
         string[] qualifiers = ["", " history", " today", " in winter", " and people", " guide", " projects", " by the sea", " basics", " notes"];

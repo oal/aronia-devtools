@@ -30,7 +30,7 @@ public sealed class UploadShots : IDisposable
             await Shot("sending");
             bed.Pace.Hold.Clear();
             bed.Pace.Release();
-            await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form");
+            await UploadChecks.Filled(bed);
             await Shot("new-entry");
             await UploadChecks.Review(bed, UploadChecks.Picture(_folder, "known.png", 1));
             await Shot("known");

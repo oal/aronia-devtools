@@ -55,7 +55,7 @@ public sealed class RecordPane : UserPanel
     /// <summary>What stands before the record on its page.</summary>
     public IReadOnlyList<Block> Lead { get; init; } = [];
 
-    /// <summary>For something to agree to: warnings come before everything else, and what changes before the single facts.</summary>
+    /// <summary>For something to agree to: warnings come before everything else, and what changes before the single facts, unless the detail has an order of its own.</summary>
     public bool Weighed { get; init; }
 
     /// <param name="headed">Whether it has the record's title over it. A page that says what it is about has its own.</param>
@@ -176,13 +176,14 @@ public sealed class RecordPane : UserPanel
     {
         List<Block> blocks = [new(6, (_, _) => new Border { Height = 6 }), .. Lead];
         var before = blocks.Count;
-        var (first, rest) = Weighed ? (detail.Facts.Where(f => Needs(f.Value.Tone)).ToList(), detail.Facts.Where(f => !Needs(f.Value.Tone)).ToList()) : ([.. detail.Facts], []);
+        var weighed = Weighed && !detail.Ordered;
+        var (first, rest) = weighed ? (detail.Facts.Where(f => Needs(f.Value.Tone)).ToList(), detail.Facts.Where(f => !Needs(f.Value.Tone)).ToList()) : ([.. detail.Facts], []);
         blocks.AddRange(Facts(first));
         // Nobody scrolls past hundreds of changes to what sums them up.
-        var @long = detail.Sections.Where(s => Weighed && s is ChangesSection { Changes.Count: > Many }).ToList();
-        foreach (var section in detail.Sections.Where(s => Weighed && Weighs(s) && !@long.Contains(s)).OrderBy(s => s is ChangesSection or LinesSection)) { blocks.AddRange(Part(detail, section)); }
+        var @long = detail.Sections.Where(s => weighed && s is ChangesSection { Changes.Count: > Many }).ToList();
+        foreach (var section in detail.Sections.Where(s => weighed && Weighs(s) && !@long.Contains(s)).OrderBy(s => s is ChangesSection or LinesSection)) { blocks.AddRange(Part(detail, section)); }
         blocks.AddRange(Facts(rest));
-        foreach (var section in (Weighed ? detail.Sections.Where(s => !Weighs(s)) : detail.Sections).OrderBy(s => @long.Count > 0 && s is TextSection)) { if (section is TextSection) { Changes(); } blocks.AddRange(Part(detail, section)); }
+        foreach (var section in (weighed ? detail.Sections.Where(s => !Weighs(s)) : detail.Sections).OrderBy(s => @long.Count > 0 && s is TextSection)) { if (section is TextSection) { Changes(); } blocks.AddRange(Part(detail, section)); }
         Changes();
         if (blocks.Count == before) { blocks.Add(Words("The host says nothing more of this.", Ui.Ink3)); }
         blocks.Add(new(20, (_, _) => new Border { Height = 20 }));

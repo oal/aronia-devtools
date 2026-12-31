@@ -82,13 +82,13 @@ Before you leave the changeset, the host or the app, it asks.
 Select rows with Shift and the arrows, by dragging, or with Ctrl+A. Ctrl+Space or Ctrl+click adds one row, or takes it out. The line over the grid counts them, and Escape clears them.
 "Set a field", or F2, opens a panel with the field and its new value. Up to 500 entries can be changed at once. Markdown, JSON and files can't be set this way.
 
-"Review the change" reads the entries again and asks the host what would happen. The review lists each entry with both values. All of them are changed in one call, or none. An entry
+"Review the change" reads the entries again and asks the host what would happen. The review begins with the field, the new value and how many entries have which value now. Then it lists each entry with both values. All of them are changed in one call, or none. An entry
 that can't be part is named with the reason, and one click takes it out and checks again. When somebody changes the field in one of the entries after the review, nothing is written
 and you review it again.
 
 ### A new entry, or a new language
 
-"New" over the grid, or Ctrl+N, opens a form for the type on the screen. What is needed to publish comes first, and Enter goes to the next field. "Add a language" in the drawer opens the
+"New" over the grid, or Ctrl+N, opens a form for the type on the screen. What is needed to publish comes first, and Enter goes to the next field. An image or another file has "Choose a file" at the top. "Add a language" in the drawer opens the
 same form for an entry's other languages, with the text to translate over each field, or with a copy to start from.
 
 "Review", or Ctrl+S, asks the host what would happen. What the host refuses or warns about stands at its field. The entry goes into a changeset as a draft, by the same rules as a save, and
@@ -137,7 +137,7 @@ call, and says so. A secret, such as a new token, is shown once, with a button t
 ## Files
 
 The arrow in the top bar uploads a file, and so does dropping one on the window. The review shows its name, size and type, and whether the host has it already. Then the
-form of a new entry with the file opens. The host removes a file that no entry has after a day. "Replace file" in the drawer uploads one for the field it is in, and
+form of a new entry opens with the file in it. If you had begun that form with another file, it asks which one to use. The host removes a file that no entry has after a day. "Replace file" in the drawer uploads one for the field it is in, and
 you save it like any other change. An operation that gives a file, such as `uploads.file`, has "Save as".
 
 ## What is read, and when

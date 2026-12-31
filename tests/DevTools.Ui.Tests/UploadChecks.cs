@@ -33,6 +33,9 @@ public sealed class UploadChecks : IDisposable
 
     internal static async Task Send(Bed bed) { await bed.Rest(750); await bed.Click(bed.Ops.Review!.Agree); }
     internal static string Page(Bed bed) => bed.Texts(bed.Ops.View);
+    /// <summary>The form of the new entry is open, and has the file.</summary>
+    internal static Task Filled(Bed bed) => bed.Until(() => bed.Window.Place == bed.Place && bed.Place.New?.Editor("blob")?.Text.Text is not null, "the form of the entry");
+    private static string InForm(Bed bed) => bed.Texts(NewChecks.Form(bed).Editor("blob")!);
     private static string Said(Bed bed) => bed.Texts(bed.Window);
     private static int Sent(Bed bed) => bed.Pace.Count("upload");
 
@@ -47,12 +50,18 @@ public sealed class UploadChecks : IDisposable
         Assert.DoesNotContain("The input that is sent", page);
         Assert.Equal((0, 0), (Sent(bed), bed.Pace.Count("check")));
         await Send(bed);
-        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
-        var json = bed.Ops.Work!.Draft.Json;
-        Assert.Contains("\"image\"", json);
-        Assert.Contains("\"blob\"", json);
-        Assert.Contains("\"quay.png\"", json);
+        await Filled(bed);
+        Assert.Contains("quay.png", InForm(bed));
         Assert.Equal(4, Sent(bed));
+        // What is left to fill in has the keyboard, and the entry is made as any other.
+        Assert.True(NewChecks.Form(bed).Editor("alt")!.IsKeyboardFocusWithin);
+        await bed.Type("The quay at dusk");
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await NewChecks.Agreed(bed);
+        await bed.Press(PhysicalKey.Enter);
+        await NewChecks.Made(bed);
+        Assert.Equal(("image", "The quay at dusk"), (bed.Drawer.Pane!.Detail!.Type, bed.Drawer.Pane.Detail.Title));
+        Assert.Contains("quay.png", Value(bed, "blob"));
     });
 
     [Fact]
@@ -62,9 +71,97 @@ public sealed class UploadChecks : IDisposable
         Assert.Contains("already there, as an-older-name.png", Page(bed));
         Assert.False(bed.Ops.Review!.Agree.IsVisible);
         await bed.Click(bed.Button("New Image"));
-        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
-        Assert.Contains("an-older-name.png", bed.Ops.Work!.Draft.Json);
+        await Filled(bed);
+        Assert.Contains("an-older-name.png", InForm(bed));
         Assert.Equal(0, Sent(bed));
+    });
+
+    [Fact]
+    public Task New_for_a_type_with_a_file_asks_for_it_in_the_form() => TestApp.Run(async bed =>
+    {
+        await NewChecks.List(bed, "image");
+        bed.Window.PickFile = () => Task.FromResult<string?>(Picture("quay.png"));
+        await bed.Press(PhysicalKey.N, Bed.Ctrl);
+        Assert.Contains("No file yet", InForm(bed));
+        // The file comes first, and Enter chooses it.
+        await bed.Press(PhysicalKey.Enter);
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        Assert.Contains("The file goes into its form", Page(bed));
+        await Send(bed);
+        await Filled(bed);
+        Assert.Contains("quay.png is chosen. Fill in the rest.", Said(bed));
+        Assert.True(NewChecks.Form(bed).Editor("alt")!.IsKeyboardFocusWithin);
+        await bed.Type("The quay at dusk");
+        // Another file takes its place, and what was written stays.
+        bed.Window.PickFile = () => Task.FromResult<string?>(Picture("known.png", 1));
+        await bed.Click(bed.Button("blob: Replace file"));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        await bed.Click(bed.Button("Use this file"));
+        await Filled(bed);
+        Assert.Contains("an-older-name.png", InForm(bed));
+        Assert.Equal("The quay at dusk", NewChecks.Form(bed).Editor("alt")!.Text.Text);
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await NewChecks.Agreed(bed);
+        await bed.Click(bed.Place.Reviewing.Review!.Agree);
+        await NewChecks.Made(bed);
+        Assert.Contains("an-older-name.png", Value(bed, "blob"));
+        Assert.Equal("The quay at dusk", bed.Place.Table!.Title(bed.Grid.SelectedEntry));
+    });
+
+    [Fact]
+    public Task A_file_never_changes_a_form_that_was_begun_with_another() => TestApp.Run(async bed =>
+    {
+        await Review(bed, Picture("one.png"));
+        await Send(bed);
+        await Filled(bed);
+        await bed.Type("The first");
+        await Review(bed, Picture("two.png", 2));
+        await Send(bed);
+        await bed.Until(() => NewChecks.Form(bed).Said.Contains("begun with one.png"), "the question");
+        Assert.Contains("one.png", InForm(bed));
+        await bed.Click(bed.Button("Use two.png here"));
+        Assert.Contains("two.png", InForm(bed));
+        Assert.Equal("The first", NewChecks.Form(bed).Editor("alt")!.Text.Text);
+
+        await Review(bed, Picture("three.png", 3));
+        await Send(bed);
+        await bed.Until(() => NewChecks.Form(bed).Said.Contains("begun with two.png"), "the question");
+        await bed.Click(bed.Button("Start over with three.png"));
+        Assert.Contains("three.png", InForm(bed));
+        Assert.Null(NewChecks.Form(bed).Editor("alt")!.Text.Text);
+
+        // A form without a file takes it, with what is written there.
+        await bed.Click(bed.Button("Start over"));
+        NewChecks.Form(bed).Editor("alt")!.Text.Text = "Written first";
+        await bed.Press(PhysicalKey.Escape);
+        await Review(bed, Picture("four.png", 4));
+        await Send(bed);
+        await Filled(bed);
+        Assert.Contains("four.png is in the form that you had begun", Said(bed));
+        Assert.Equal("Written first", NewChecks.Form(bed).Editor("alt")!.Text.Text);
+    });
+
+    [Fact]
+    public Task A_form_gets_its_file_wherever_the_person_has_gone() => TestApp.Run(async bed =>
+    {
+        await NewChecks.List(bed, "image");
+        bed.Window.PickFile = () => Task.FromResult<string?>(Picture("late.png"));
+        bed.Pace.Hold.Add("upload:late.png:3");
+        await bed.Press(PhysicalKey.N, Bed.Ctrl);
+        await bed.Press(PhysicalKey.Enter);
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        await Send(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the sending");
+        await bed.Press(PhysicalKey.ArrowLeft, Bed.Alt);
+        await bed.Press(PhysicalKey.Escape);
+        await bed.Go("article");
+        bed.Pace.Hold.Clear();
+        bed.Pace.Release();
+        await bed.Until(() => Said(bed).Contains("\"New\" in the list of image opens its form"), "the word");
+        Assert.Null(bed.Place.New);
+        await bed.Go("image");
+        await bed.Press(PhysicalKey.N, Bed.Ctrl);
+        Assert.Contains("late.png", InForm(bed));
     });
 
     [Fact]
@@ -73,7 +170,7 @@ public sealed class UploadChecks : IDisposable
         var path = Picture("again.png");
         await Review(bed, path);
         await Send(bed);
-        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
+        await Filled(bed);
         await Review(bed, path);
         Assert.Contains("already there", Page(bed));
     });
@@ -101,7 +198,7 @@ public sealed class UploadChecks : IDisposable
         var sent = Sent(bed);
         await bed.Rest(750);
         await bed.Click(bed.Ops.Outcome!.Again!);
-        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
+        await Filled(bed);
         Assert.Equal(sent, Sent(bed));
     });
 
@@ -118,7 +215,7 @@ public sealed class UploadChecks : IDisposable
         await bed.Until(() => bed.Ops.Review is not null, "the review");
         Assert.Contains("the host has kept nothing", Said(bed));
         await Send(bed);
-        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
+        await Filled(bed);
     });
 
     [Fact]
@@ -367,8 +464,8 @@ public sealed class UploadChecks : IDisposable
         await bed.Until(() => Said(bed).Contains("Another file is still being sent"), "the word");
         bed.Pace.Hold.Clear();
         bed.Pace.Release();
-        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
-        Assert.Contains("one.png", bed.Ops.Work!.Draft.Json);
+        await Filled(bed);
+        Assert.Contains("one.png", InForm(bed));
         Assert.DoesNotContain("two.png", string.Join('\n', bed.Pace.Asked));
 
         var link = Path.Combine(_folder, "link.png");
@@ -399,7 +496,7 @@ public sealed class UploadChecks : IDisposable
         Assert.InRange(at.X, 0, width - agree.Bounds.Width);
         Assert.InRange(at.Y, 0, height - agree.Bounds.Height);
         await Send(bed);
-        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
+        await Filled(bed);
         // No text is wider than the window.
         foreach (var text in bed.Window.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>().Where(t => t.IsEffectivelyVisible && t.Text?.Contains("WWWWWWWW") == true))
         {
@@ -415,7 +512,7 @@ public sealed class UploadChecks : IDisposable
         {
             await Review(bed, Picture("secret-plan.png"));
             await Send(bed);
-            await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
+            await Filled(bed);
         }, settings: Settings.Load(kept));
         foreach (var file in Directory.GetFiles(_folder, "*", SearchOption.AllDirectories).Where(f => !f.EndsWith(".png", StringComparison.Ordinal))) { Assert.DoesNotContain("secret-plan", File.ReadAllText(file)); }
     }

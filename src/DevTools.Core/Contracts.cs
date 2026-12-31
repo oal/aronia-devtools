@@ -407,6 +407,9 @@ public sealed record RecordDetail(string Id, string Title, Value? State, IReadOn
 {
     public IReadOnlyList<DetailAction> Actions { get; init; } = [];
 
+    /// <summary>Whether the facts and sections are in the order to read them also in a review, which otherwise shows changes before the facts.</summary>
+    public bool Ordered { get; init; }
+
     /// <summary>Only the name: an answer may hold a secret that is shown once, and must not end up in a log.</summary>
     public override string ToString() => $"RecordDetail {Title}";
 }

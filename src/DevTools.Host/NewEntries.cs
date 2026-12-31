@@ -15,8 +15,7 @@ internal static class NewEntries
         {
             ParentRequired = InTree(type) && Strings(type, "parentTypes") is not null,
             Starts = type.TryGetProperty("startingContent", out var start) && start.ValueKind == JsonValueKind.Object ? [.. start.EnumerateObject().Select(p => p.Name)] : [],
-            WhyNot = JsonValues.Bool(type, "retired") ? "This type is retired, so no new entries of it are made."
-                : JsonValues.String(type, "kind") == "asset" ? "A new entry of this type starts with its file, and not with a form." : null,
+            WhyNot = JsonValues.Bool(type, "retired") ? "This type is retired, so no new entries of it are made." : null,
         };
     }
 

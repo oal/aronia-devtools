@@ -495,8 +495,6 @@ public sealed class MainWindow : Window, IProjectFrame
         catch (Exception e) { Say($"No place can be chosen: {e.Message}"); return null; }
     }
 
-    public Guid? Changeset => _changesets.Current?.Id;
-
     public async void Upload(string? path = null, FileUse? use = null)
     {
         if (_workspace is not { } workspace) { return; }
@@ -505,6 +503,15 @@ public sealed class MainWindow : Window, IProjectFrame
         if (Place != _operations) { _past.Add((Place, FocusManager?.GetFocusedElement())); }
         Show(Operations);
         await Operations.UploadAsync(path, use);
+        Update();
+    }
+
+    public void New(TypeInfo type, HostFile file)
+    {
+        if (_content.WhyNoNew(type) is { } why) { Say(why); return; }
+        if (Place != _content) { _past.Add((Place, FocusManager?.GetFocusedElement())); }
+        Show(_content);
+        _content.NewWith(type, file);
         Update();
     }
 

@@ -814,13 +814,49 @@ public sealed class ContentPlace : IPlace, IEntries
 
     // Something new.
 
-    private string? NoNew => _editing.Off ?? _type?.New.WhyNot;
+    private string? NoNew => _type is { } type ? WhyNoNew(type) : null;
+
+    /// <summary>Why no entry of a type can be made here. Null when one can.</summary>
+    public string? WhyNoNew(TypeInfo type) => _making.Stage == Stage.Sending ? "Another entry is being made. Wait for it, or stop it." : _editing.Off ?? type.New.WhyNot;
 
     private void NewEntry()
     {
         if (_workspace is not { } workspace || _type is not { } type) { return; }
         if (NoNew is { } why) { _frame.Say(why); return; }
-        Open(type.Key, () => new(_frame, _editing, Help, _making, type, workspace.Sites, workspace.Locales, _locale ?? workspace.Locales.FirstOrDefault(), null, null, () => CloseNew(), Made));
+        Open(type.Key, () => Form(workspace, type));
+    }
+
+    private NewPage Form(IWorkspace workspace, TypeInfo type)
+    {
+        // A file that its own button asked for takes the place of the one before it.
+        var help = Help with { Replace = Help.Upload is not { } upload ? null : () => upload(new($"For a new entry of the type {type.Key}. The file goes into its form.", type.AssetKind, file => Took(type, file))) };
+        return new(_frame, _editing, help, _making, type, workspace.Sites, workspace.Locales, _locale ?? workspace.Locales.FirstOrDefault(), null, null, () => CloseNew(), Made);
+    }
+
+    /// <summary>The host has the file that a form asked for, wherever the person has gone since.</summary>
+    /// <returns>What came of it.</returns>
+    private string Took(TypeInfo type, HostFile file)
+    {
+        if (_workspace is not { } workspace) { return ""; }
+        if (_editing.New.GetValueOrDefault(type.Key) is not { } page) { _editing.New[type.Key] = page = Form(workspace, type); }
+        else if (page == _new && _making.Stage == Stage.Sending) { return $"{file.Name} is uploaded, but the entry is being made without it. Replace the file there afterwards."; }
+        page.Put(file);
+        return page == _new ? $"{file.Name} is chosen. Fill in the rest." : $"{file.Name} is chosen. \"New\" in the list of {type.Key} opens its form.";
+    }
+
+    /// <summary>Opens the form of a new entry with a file that was uploaded by itself. One that the person has begun with another file isn't changed without a word.</summary>
+    public void NewWith(TypeInfo type, HostFile file)
+    {
+        if (_workspace is not { } workspace) { return; }
+        var begun = _editing.New.GetValueOrDefault(type.Key);
+        Open(type.Key, () => Form(workspace, type));
+        var page = _editing.New[type.Key];
+        var offered = begun is not null && page.Offer(file);
+        if (!offered) { page.Put(file); }
+        // An earlier form may have to be answered for first.
+        if (page != _new) { return; }
+        if (!offered) { _frame.Say(begun is { Written: true } ? $"{file.Name} is in the form that you had begun" : $"{file.Name} is uploaded. Fill in the entry for it."); }
+        page.Enter();
     }
 
     /// <summary>The languages of the host that an entry hasn't got.</summary>

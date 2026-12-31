@@ -55,7 +55,7 @@ public class BulkChecks
     });
 
     internal static Task Reviewed(Bed bed) => bed.Until(() => Call(bed).Review is not null, "the review. The pane says: " + Bulk(bed).Said);
-    internal static async Task Agreed(Bed bed) { await Reviewed(bed); await bed.Until(() => Call(bed).Review!.Agree.Allowed, "the button"); }
+    internal static async Task Agreed(Bed bed) { await Reviewed(bed); await bed.Until(() => Call(bed).Review!.Agree is { Allowed: true, Opacity: 1 }, "the button"); }
     private static Task Done(Bed bed) => bed.Until(() => Bulk(bed).Said.Contains(" is set in "), "the end. The page says: " + Call(bed).Outcome?.Heading);
 
     [Fact]
@@ -103,6 +103,22 @@ public class BulkChecks
         Assert.Null(bed.Place.Bulk);
         await bed.Press(PhysicalKey.Escape);
         Assert.False(bed.Grid.Picks);
+    });
+
+    [Theory]
+    [InlineData(4, "kind"), InlineData(200, "kind"), InlineData(200, "words")]
+    public Task The_review_sums_it_up_before_the_entries(int count, string field) => TestApp.Run(async bed =>
+    {
+        await List(bed);
+        await Field(bed, field, count);
+        Bulk(bed).Editor!.Text.Text = field == "kind" ? "guide" : "7";
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await Agreed(bed);
+        var view = Call(bed).Review!;
+        double At(string text) => view.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>().First(t => t.IsEffectivelyVisible && t.Text == text).TranslatePoint(new(0, 0), view)!.Value.Y;
+        // All of it is in sight without scrolling, however many entries there are.
+        double[] order = [At("Field"), At("New value"), At("Entries that change"), At("Values that are replaced"), At("Entries"), view.Agree.TranslatePoint(new(0, 0), view)!.Value.Y];
+        Assert.Equal(order.Order(), order);
     });
 
     [Fact]

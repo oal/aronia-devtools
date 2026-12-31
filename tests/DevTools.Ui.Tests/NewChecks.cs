@@ -25,7 +25,7 @@ public class NewChecks
     internal static async Task Agreed(Bed bed)
     {
         await bed.Until(() => Call(bed).Review is not null, "the review. The form says: " + bed.Place.New?.Said);
-        await bed.Until(() => Call(bed).Review!.Agree.Allowed, "the button");
+        await bed.Until(() => Call(bed).Review!.Agree is { Allowed: true, Opacity: 1 }, "the button");
     }
 
     internal static Task Made(Bed bed) => bed.Until(() => bed.Place.New is null && !bed.Place.Busy && bed.Drawer.Pane?.Detail is not null, "what was made. The page says: " + Call(bed).Outcome?.Heading);
@@ -101,10 +101,6 @@ public class NewChecks
         await bed.Press(PhysicalKey.N, Bed.Ctrl);
         await bed.Press(PhysicalKey.S, Bed.Ctrl);
         Assert.Equal("Choose a site first.", Form(bed).Editor("site")!.Error);
-        // A type whose entries aren't made with a form says so.
-        await bed.Go("image");
-        await bed.Press(PhysicalKey.N, Bed.Ctrl);
-        Assert.Null(bed.Place.New);
     });
 
     [Fact]
