@@ -49,7 +49,10 @@ public sealed class Workspace : IWorkspace
         _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
         Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
         _catalog = new OperationCatalog(session);
-        _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync, (call, ct) => Contents.ReadAsync(this, call, ct));
+        _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync, (call, ct) => Contents.ReadAsync(this, call, ct))
+        {
+            Workspace = this,
+        };
     }
 
     /// <summary>A site's display name, or its id when the host gives no name.</summary>
@@ -487,6 +490,7 @@ public sealed class Workspace : IWorkspace
         var detail = new EntryDetail(id, typeKey, entryLocale ?? locale, title, status, url, locales, fields, changes, JsonValues.Pretty(root))
         {
             FromSharedDraft = changeset is not null && layer is null,
+            Reading = Writer.Read(_session, id, typeKey, layer, root),
         };
         var actions = await DetailActions.ForEntryAsync(catalogTask, detail, root, changeset, ct).ConfigureAwait(false);
         return actions.Count == 0 ? detail : detail with { Actions = actions };
@@ -614,6 +618,12 @@ public sealed class Workspace : IWorkspace
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => _writer.CheckAsync(call, ct);
 
     public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => _writer.RunAsync(review, typedName, ct, progress);
+
+    public Task<EditTarget> EditAsync(Guid? changeset, string? typedName, CancellationToken ct) => _writer.EditAsync(changeset, typedName, ct);
+
+    public Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save, CancellationToken ct) => _writer.SaveAsync(target, save, ct);
+
+    public Task<SaveOutcome> AskAgainAsync(PendingSave save, CancellationToken ct) => _writer.AskAgainAsync(save, ct);
 
     public IReadOnlyList<Listing> Listings => _listings;
 
