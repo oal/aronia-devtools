@@ -234,8 +234,7 @@ internal sealed class EntryTable : ITable, IDisposable
         _schema = schema;
         _locale = locale;
         _enums = new Dictionary<string, string[]>(enums, StringComparer.Ordinal);
-        _type = new TypeInfo(schema.Key, schema.Label, schema.Kind, schema.Description, null,
-            [.. schema.Fields.Select(f => new FieldInfo(f.Key, f.Kind, f.Localized, f.Required))]);
+        _type = new TypeInfo(schema.Key, schema.Label, schema.Kind, schema.Description, null, FieldListing.Info(schema.Fields, enums));
 
         var list = new List<Column>();
         var titleField = schema.TitleField;
@@ -253,7 +252,8 @@ internal sealed class EntryTable : ITable, IDisposable
         for (var i = 0; i < schema.Fields.Count; i++)
         {
             var field = schema.Fields[i];
-            if (i == titleFieldIndex)
+            // Computed values are shown with an entry in the drawer, not as grid columns.
+            if (i == titleFieldIndex || field.Computed)
             {
                 _fieldColumns[i] = -1;
                 continue;

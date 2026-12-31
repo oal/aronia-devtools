@@ -42,7 +42,7 @@ allow 1,200 a minute. The rows on screen are read first, and part of the limit i
    First: run it, check its setup, and pull content from another environment. *Built.*
    Then: apply a plan, reset the content to the seed, and write content back into the seed. *Built.* CLI: `seed`, `reset`, `apply`, `export --into`.
 5. **Editing content** in a changeset that the window always names: fields in the drawer, new entries, files, and one field for up to 500 entries.
-   The design and its parts are in [editing.md](editing.md). Reading content as a changeset has it is *built*. Saving isn't.
+   The design and its parts are in [editing.md](editing.md). Reading content as a changeset has it, and the field values an editor works with, are *built*. Saving isn't.
    CLI: `set`, `create`, `upload`, `locale add`, `cs use`.
 6. **Between environments.** Push local changes, fetch files, apply a plan to a remote host, and browse a site's tree.
    CLI: `sync push`, `sync files`, `apply`, `env status`, `env adopt`, `tree`.

@@ -1,6 +1,8 @@
 namespace Aronia.DevTools.Host;
 
-internal sealed record SchemaFieldInfo(string Key, string Kind, bool Localized, bool Required, string? Enum);
+internal sealed record SchemaFieldInfo(string Key, string Kind, bool Localized, bool Required, string? Enum = null,
+    string? Format = null, IReadOnlyList<string>? Targets = null, string? ItemKind = null, string? ItemEnum = null,
+    string? ItemFormat = null, bool ReadOnly = false, bool Retired = false, bool Computed = false);
 
 internal sealed record SchemaTypeInfo(string Key, string Label, string Kind, string? Description, string? TitleField, IReadOnlyList<SchemaFieldInfo> Fields);
 

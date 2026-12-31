@@ -41,9 +41,10 @@ public sealed record OperationExample(string Summary, string Json);
 /// <summary>
 /// The control an input gets. <see cref="Text"/>, <see cref="Id"/> and the numbers come from the schema, and so does <see cref="Entry"/>.
 /// <see cref="Type"/>, <see cref="Site"/>, <see cref="Locale"/> and <see cref="Changeset"/> are known by the property's name only, so they
-/// suggest values and accept others. <see cref="Json"/> is everything without a control of its own.
+/// suggest values and accept others. <see cref="Json"/> is everything without a control of its own. <see cref="File"/> is a file to
+/// upload or replace.
 /// </summary>
-public enum InputKind { Text, Integer, Number, Switch, Time, Choice, Id, Entry, Type, Site, Locale, Changeset, Object, Json }
+public enum InputKind { Text, Integer, Number, Switch, Time, Choice, Id, Entry, Type, Site, Locale, Changeset, Object, Json, File }
 
 /// <summary>One property of an operation's input. <see cref="Key"/> is its name in the JSON.</summary>
 public sealed record Input(string Key, InputKind Kind, bool Required)

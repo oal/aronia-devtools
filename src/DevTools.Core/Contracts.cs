@@ -149,7 +149,29 @@ public sealed record ChangesetList(IReadOnlyList<ChangesetChoice> Items, bool Mo
 /// <summary>A content type. <see cref="Kind"/> is <c>page</c>, <c>entry</c> or <c>asset</c>. <see cref="Count"/> is null while it isn't known.</summary>
 public sealed record TypeInfo(string Key, string Label, string Kind, string? Description, int? Count, IReadOnlyList<FieldInfo> Fields);
 
-public sealed record FieldInfo(string Key, string Kind, bool Localized, bool Required);
+public sealed record FieldInfo(string Key, string Kind, bool Localized, bool Required)
+{
+    /// <summary>
+    /// The control its editor uses, reusing the form's <see cref="InputKind"/>. A kind this version doesn't know gets
+    /// <see cref="InputKind.Json"/>, never a guess.
+    /// </summary>
+    public InputKind Editor { get; init; } = InputKind.Json;
+
+    /// <summary>Whether the value is a list of the editor's values: a list of scalars, or a list of references.</summary>
+    public bool Many { get; init; }
+
+    /// <summary>For a list of scalars, the kind of its items, whose editor <see cref="Editor"/> is.</summary>
+    public string? ItemKind { get; init; }
+
+    /// <summary>For a reference, the type keys it may point to. Empty when the host named none.</summary>
+    public IReadOnlyList<string> Targets { get; init; } = [];
+
+    /// <summary>For an enum, the values it takes, in the host's order.</summary>
+    public IReadOnlyList<Choice> Choices { get; init; } = [];
+
+    /// <summary>Why the field can't be edited, as one short sentence. Null when it can.</summary>
+    public string? ReadOnly { get; init; }
+}
 
 /// <summary>How far a table has come. <see cref="Detailed"/> counts the entries whose fields are read; until then their cells are <see cref="Cell.Pending"/>.</summary>
 public sealed record Loading(int Listed, int Detailed, bool Complete, bool Truncated, DevToolsException? Error)
@@ -238,8 +260,26 @@ public sealed record EntryDetail(Guid Id, string Type, string? Locale, string Ti
     public IReadOnlyList<DetailAction> Actions { get; init; } = [];
 }
 
-/// <summary>A field for reading: <see cref="Text"/> may have several lines. <see cref="Refs"/> are the entries it refers to, at any depth.</summary>
-public sealed record DetailField(string Key, ColumnKind Kind, string? Text, IReadOnlyList<EntryRef> Refs);
+/// <summary>
+/// Rich text as Markdown when the Markdown reads back as the same document. <see cref="Text"/> is null when it can't,
+/// and <see cref="Reason"/> is then one short sentence for the person saying why it is edited as JSON.
+/// </summary>
+public sealed record FieldMarkdown(string? Text, string? Reason);
+
+/// <summary>
+/// A field for reading: <see cref="Text"/> may have several lines. <see cref="Refs"/> are the entries it refers to, at any depth.
+/// </summary>
+public sealed record DetailField(string Key, ColumnKind Kind, string? Text, IReadOnlyList<EntryRef> Refs)
+{
+    /// <summary>
+    /// The value exactly as the host sent it, as JSON, kept only here and never in a table. Null when the host left the
+    /// field out; a value the host sent as null is <c>"null"</c>.
+    /// </summary>
+    public string? Raw { get; init; }
+
+    /// <summary>For rich text: its Markdown when it reads back as the same document, or why it is edited as JSON instead. Null for other kinds.</summary>
+    public FieldMarkdown? Markdown { get; init; }
+}
 
 public sealed record FieldChange(string Key, string? Published, string? Draft);
 

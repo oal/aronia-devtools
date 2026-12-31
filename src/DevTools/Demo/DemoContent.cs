@@ -81,7 +81,34 @@ public sealed class DemoType(string key, string label, string kind, string? abou
     public string Title(int row) => Fields[0].Text(row) ?? "(untitled)";
     public Values? Find(string name) => Fields.Find(c => c.Key == name);
     public string Status(int row) => Find("status")!.Text(row)!;
-    public TypeInfo Info => new(key, label, kind, about, count, [.. Fields.Where(f => !f.Listed || f == Fields[0]).Select(f => new FieldInfo(f.Key, f.Kind.ToString().ToLowerInvariant(), false, f == Fields[0]))]);
+    public TypeInfo Info => new(key, label, kind, about, count, [.. Fields.Where(f => !f.Listed || f == Fields[0]).Select(FieldInfoOf)]);
+
+    private FieldInfo FieldInfoOf(Values field)
+    {
+        var schemaKind = SchemaKind(field);
+        return new FieldInfo(field.Key, schemaKind, false, field == Fields[0])
+        {
+            Editor = FieldValues.EditorOf(schemaKind),
+            Many = schemaKind is "refs",
+            Targets = field is References reference ? [reference.Target.Key] : [],
+            Choices = field is Choices choice && schemaKind == "enum" && choice.Categories is { } categories
+                ? [.. categories.Select(v => new Aronia.DevTools.Core.Choice(v, JsonEdit.Text(v).GetRawText()))]
+                : [],
+        };
+    }
+
+    private static string SchemaKind(Values field) => field.Kind switch
+    {
+        ColumnKind.Boolean => "boolean",
+        ColumnKind.Enum => "enum",
+        ColumnKind.Number => "number",
+        ColumnKind.Date => "date",
+        ColumnKind.Ref => "ref",
+        ColumnKind.Refs => "refs",
+        ColumnKind.Rich => "richText",
+        ColumnKind.Json => "json",
+        _ => "text",
+    };
 
     public Guid Id(int row)
     {
@@ -249,7 +276,6 @@ public sealed class DemoContent
     {
         var (type, row) = Find(id);
         var kept = type.Fields.Where(f => f.Key is not ("id" or "locales" or "status")).ToList();
-        var fields = kept.Select(f => new DetailField(f.Key, f.Kind, f.Text(row), f.Refs(row))).ToList();
         var locales = type.Find("locales")!.Text(row)!.Split(", ");
         var url = type.Info.Kind == "page" ? $"https://www.example.com/{type.Title(row).ToLowerInvariant().Replace(",", "").Replace(' ', '-')}" : null;
         using var stream = new MemoryStream();
@@ -277,7 +303,19 @@ public sealed class DemoContent
             w.WriteEndObject();
             w.WriteEndObject();
         }
-        return new(id, type.Key, locale ?? locales[0], type.Title(row), type.Status(row), url, locales, fields, Changes(type, row), Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length))
+        var json = Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+        using var read = JsonDocument.Parse(json);
+        var rawFields = read.RootElement.GetProperty("fields");
+        var fields = kept.Select(f =>
+        {
+            var raw = rawFields.GetProperty(f.Key).GetRawText();
+            return new DetailField(f.Key, f.Kind, f.Text(row), f.Refs(row))
+            {
+                Raw = raw,
+                Markdown = f.Kind == ColumnKind.Rich ? FieldValues.MarkdownFor(raw) : null,
+            };
+        }).ToList();
+        return new(id, type.Key, locale ?? locales[0], type.Title(row), type.Status(row), url, locales, fields, Changes(type, row), json)
         {
             Actions = DemoActions.ForEntry(type, row, id, locale ?? locales[0]),
         };

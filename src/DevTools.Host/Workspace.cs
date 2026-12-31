@@ -44,8 +44,7 @@ public sealed class Workspace : IWorkspace
         }
         Locales = locales;
         _siteNames = siteNames;
-        Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null,
-            [.. t.Fields.Select(f => new FieldInfo(f.Key, f.Kind, f.Localized, f.Required))]))];
+        Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null, FieldListing.Info(t.Fields, enums)))];
         _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
         Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
         _catalog = new OperationCatalog(session);
@@ -206,22 +205,53 @@ public sealed class Workspace : IWorkspace
             {
                 foreach (var field in fieldArray.EnumerateArray())
                 {
-                    var fieldKey = JsonValues.String(field, "key");
-                    if (fieldKey is null)
+                    if (field.ValueKind == JsonValueKind.Object && ParseField(field, computed: false) is { } parsed)
                     {
-                        continue;
+                        fields.Add(parsed);
                     }
-                    fields.Add(new SchemaFieldInfo(
-                        fieldKey,
-                        JsonValues.String(field, "kind") ?? "text",
-                        JsonValues.Bool(field, "localized"),
-                        JsonValues.Bool(field, "required"),
-                        JsonValues.String(field, "enum")));
+                }
+            }
+            if (item.TryGetProperty("computed", out var computedArray) && computedArray.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var field in computedArray.EnumerateArray())
+                {
+                    if (field.ValueKind == JsonValueKind.Object && ParseField(field, computed: true) is { } parsed)
+                    {
+                        fields.Add(parsed);
+                    }
                 }
             }
             types.Add(new SchemaTypeInfo(key, label, kind, description, JsonValues.String(item, "titleField"), fields));
         }
         return (enums, types);
+    }
+
+    private static SchemaFieldInfo? ParseField(JsonElement field, bool computed)
+    {
+        if (field.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+        var key = JsonValues.String(field, "key");
+        if (key is null)
+        {
+            return null;
+        }
+        var hasItem = field.TryGetProperty("item", out var item) && item.ValueKind == JsonValueKind.Object;
+        return new SchemaFieldInfo(
+            key,
+            JsonValues.String(field, "kind") ?? "text",
+            computed ? false : JsonValues.Bool(field, "localized"),
+            computed ? false : JsonValues.Bool(field, "required"),
+            JsonValues.String(field, "enum"),
+            JsonValues.String(field, "format"),
+            StringList(field, "targets"),
+            hasItem ? JsonValues.String(item, "kind") : null,
+            hasItem ? JsonValues.String(item, "enum") : null,
+            hasItem ? JsonValues.String(item, "format") : null,
+            JsonValues.Bool(field, "readOnly"),
+            JsonValues.Bool(field, "retired"),
+            computed);
     }
 
     private static (IReadOnlyList<string> Locales, Dictionary<string, string> SiteNames) ParseSites(JsonElement root)
@@ -441,22 +471,16 @@ public sealed class Workspace : IWorkspace
             foreach (var field in schema.Fields)
             {
                 var kind = EntryTable.MapKind(field.Kind);
-                if (hasFields && fieldsElement.TryGetProperty(field.Key, out var value) && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
-                {
-                    fields.Add(new DetailField(field.Key, kind, DetailText(value, field.Kind), [.. JsonValues.AllRefs(value)]));
-                }
-                else
-                {
-                    fields.Add(new DetailField(field.Key, kind, null, []));
-                }
+                fields.Add(hasFields && fieldsElement.TryGetProperty(field.Key, out var value)
+                    ? DetailOf(field.Key, kind, value, field.Kind)
+                    : new DetailField(field.Key, kind, null, []));
             }
         }
         else if (hasFields)
         {
             foreach (var property in fieldsElement.EnumerateObject())
             {
-                fields.Add(new DetailField(property.Name, ColumnKind.Text, JsonValues.Summary(property.Value, "text"),
-                    property.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? [] : [.. JsonValues.AllRefs(property.Value)]));
+                fields.Add(DetailOf(property.Name, ColumnKind.Text, property.Value, "text"));
             }
         }
 
@@ -490,6 +514,24 @@ public sealed class Workspace : IWorkspace
         };
         var actions = await DetailActions.ForEntryAsync(catalogTask, detail, root, changeset, ct).ConfigureAwait(false);
         return actions.Count == 0 ? detail : detail with { Actions = actions };
+    }
+
+    /// <summary>
+    /// One field of an entry, with the raw JSON exactly as the host sent it. Rich text also gets Markdown when it
+    /// reads back as the same document. Only the entry in the drawer keeps this, never a table.
+    /// </summary>
+    private static DetailField DetailOf(string key, ColumnKind kind, JsonElement value, string fieldKind)
+    {
+        var raw = value.GetRawText();
+        if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return new DetailField(key, kind, null, []) { Raw = raw };
+        }
+        return new DetailField(key, kind, DetailText(value, fieldKind), [.. JsonValues.AllRefs(value)])
+        {
+            Raw = raw,
+            Markdown = fieldKind == "richText" ? FieldValues.MarkdownFor(raw) : null,
+        };
     }
 
     private static string? DetailText(JsonElement value, string fieldKind)
