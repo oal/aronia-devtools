@@ -5,12 +5,12 @@ namespace Aronia.DevTools.Demo;
 /// <summary>How slow the made-up hosts are. The checks replace it to decide when each answer comes.</summary>
 public class Pace
 {
-    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>changesets</c>, <c>changeset</c>, <c>save</c>, <c>check</c>, <c>run</c>, <c>file</c> or <c>upload</c>.</param>
+    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>changesets</c>, <c>changeset</c>, <c>save</c>, <c>check</c>, <c>run</c>, <c>file</c>, <c>upload</c> or <c>push</c>.</param>
     /// <param name="about">The environment, type or id that is asked for, with <c>@2</c> after it when it is read through the third changeset.</param>
     public virtual Task Wait(string what, string about, CancellationToken ct) => Task.Delay(what switch
     {
         "list" => 10, "open" => 350, "signin" => 2500, "table" => 120, "refresh" => 400, "entry" => 70, "references" => 160, "history" => 110, "listing" => 180, "record" => 90, "more" => 150,
-        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "changesets" => 110, "changeset" => 60, "save" => 130, "check" => 140, "run" => 220, "file" => 90, "upload" => 160, _ => 0,
+        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "changesets" => 110, "changeset" => 60, "save" => 130, "check" => 140, "run" => 220, "file" => 90, "upload" => 160, "push" => 110, _ => 0,
     }, ct);
 
     /// <summary>Loads a table a bit at a time.</summary>
@@ -60,16 +60,28 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, 
 
     public async Task SignInAsync(EnvironmentRef environment, bool admin, CancellationToken ct) { await _pace.Wait("signin", environment.Name, ct); _signedIn = true; }
 
-    public async Task<IWorkspace> OpenAsync(EnvironmentRef environment, CancellationToken ct)
+    public async Task<ISource> SourceAsync(EnvironmentRef environment, CancellationToken ct)
+    {
+        await AnswersAsync(environment, ct);
+        return DemoPush.Source(environment, Content, _pace);
+    }
+
+    /// <summary>Throws when a host doesn't let the person in.</summary>
+    private async Task AnswersAsync(EnvironmentRef environment, CancellationToken ct)
     {
         await _pace.Wait("open", environment.Name, ct);
         if (environment.Url == Partner && !_signedIn) { throw new DevToolsException(Failure.NotSignedIn, "The host asks who you are.", "Sign in with the account you use in its admin."); }
         if (environment.Url == Guarded) { throw new DevToolsException(Failure.Refused, "Your account may not use the Authoring API.", "Ask an administrator of this host for the role Developer."); }
-        if (environment.Url == Local || environment.Url == Staging || environment.Url == Production || environment.Url == Partner)
+        if (environment.Url != Local && environment.Url != Staging && environment.Url != Production && environment.Url != Partner)
         {
-            return new DemoWorkspace(environment, environment.Url == Local ? "development" : environment.Url == Production ? "production" : "staging", Content, _pace, uncounted);
+            throw new DevToolsException(Failure.Unreachable, $"No answer from {environment.Url.Host}.", "Is the host running, and are you on the right network?");
         }
-        throw new DevToolsException(Failure.Unreachable, $"No answer from {environment.Url.Host}.", "Is the host running, and are you on the right network?");
+    }
+
+    public async Task<IWorkspace> OpenAsync(EnvironmentRef environment, CancellationToken ct)
+    {
+        await AnswersAsync(environment, ct);
+        return new DemoWorkspace(environment, environment.Url == Local ? "development" : environment.Url == Production ? "production" : "staging", Content, _pace, uncounted);
     }
 }
 
@@ -172,11 +184,14 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public Task<Review> CheckUploadAsync(string file, CancellationToken ct, IProgress<string>? progress = null) => Uploads.CheckAsync(file, ct, progress);
     public Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => Uploads.LookAsync(call, ct);
     public Task<FileAnswer> SaveFileAsync(OperationCall call, string path, bool replace, CancellationToken ct, IProgress<string>? progress = null) => Uploads.SaveAsync(path, replace, ct, progress);
+    private DemoPush? _push;
+    private DemoPush Pushes => LazyInitializer.EnsureInitialized(ref _push, () => new DemoPush(this, Ask, now));
+    public Task<Review> CheckPushAsync(ISource source, PushChoice choice, CancellationToken ct, IProgress<string>? progress = null) => Pushes.CheckAsync(source, choice, ct, progress);
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => Operations.CheckAsync(call, ct);
     public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) =>
-        Uploads.RunAsync(review, typedName, ct, progress) ?? Saves.RunAsync(review, typedName, ct) ?? Operations.RunAsync(review, typedName, ct, progress);
+        Pushes.RunAsync(review, typedName, ct, progress) ?? Uploads.RunAsync(review, typedName, ct, progress) ?? Saves.RunAsync(review, typedName, ct) ?? Operations.RunAsync(review, typedName, ct, progress);
 
-    public void Dispose() => _closed.Cancel();
+    public void Dispose() { _closed.Cancel(); _push?.Dispose(); }
 }
 
 /// <summary>A type's entries, of which the first ones are listed. Their fields come from the top, after those of the preferred rows.</summary>
