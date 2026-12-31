@@ -443,6 +443,66 @@ public class ListingShapeTests
     }
 
     [Fact(Timeout = 20000)]
+    public void SyncListingKeepsTheHostsShapeAndSaysWhenAValueIsMissing()
+    {
+        var sources = """
+            {
+              "items": [
+                { "name": "staging", "direction": "pull", "environment": null, "cursor": "1.1",
+                  "pendingChangeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c000000", "caughtUp": true,
+                  "lastSyncedAt": "2026-01-02T10:00:00Z", "lastPublishedAt": null },
+                { "name": "production", "direction": "push", "environment": null, "cursor": null,
+                  "pendingChangeset": null, "caughtUp": false, "lastSyncedAt": null, "lastPublishedAt": null }
+              ],
+              "configured": ["staging"]
+            }
+            """;
+        var status = """
+            {
+              "environment": "staging",
+              "restored": "restored",
+              "identity": {
+                "id": "0195f3a0-1a2b-7c3d-8e4f-5a6b7c8d9e02", "name": "production", "kind": "production",
+                "configuredName": "staging", "configuredKind": "staging", "restored": true, "outboundOn": false
+              }
+            }
+            """;
+        using var sourcesDocument = JsonDocument.Parse(sources);
+        using var statusDocument = JsonDocument.Parse(status);
+        var list = SyncListing.Read(sourcesDocument.RootElement, statusDocument.RootElement);
+        Assert.Equal(["name", "direction", "state", "lastSyncedAt", "lastPublishedAt", "pendingChangeset"], list.Columns.Select(c => c.Key));
+        Assert.Equal(2, list.Records.Count);
+        Assert.Equal(("pulled from here", "waiting for approval"), (PlaceSample.Cell(list, 0, "direction").Text, PlaceSample.Cell(list, 0, "state").Text));
+        Assert.Equal("pushes to here", PlaceSample.Cell(list, 1, "direction").Text);
+        Assert.Equal(("up to date", Tone.Good), (PlaceSample.Cell(list, 1, "state").Text, PlaceSample.Cell(list, 1, "state").Tone));
+        var about = Assert.IsType<RecordDetail>(list.About);
+        Assert.Equal("yes", PlaceSample.Fact(about, "Restored").Value.Text);
+        Assert.Equal("production (production)", PlaceSample.Fact(about, "Database from").Value.Text);
+        Assert.Equal("staging (staging)", PlaceSample.Fact(about, "This host").Value.Text);
+        Assert.Equal("0195f3a0-1a2b-7c3d-8e4f-5a6b7c8d9e02", PlaceSample.Fact(about, "Database id").Value.Text);
+        Assert.Equal("Jobs, webhooks, email and other outbound work are off until the database is adopted.",
+            PlaceSample.Fact(about, "Off until adopted").Value.Text);
+        Assert.Equal("1 pending: staging", PlaceSample.Fact(about, "Waiting work").Value.Text);
+        Assert.All(about.Facts, f => Assert.False(string.IsNullOrEmpty(f.Value.Text)));
+    }
+
+    [Fact(Timeout = 20000)]
+    public void SyncListingWithoutAnIdentitySaysNotKnownAndNeverZero()
+    {
+        using var sourcesDocument = JsonDocument.Parse("""{"configured":[]}""");
+        using var statusDocument = JsonDocument.Parse("""{"restored":"notChecked"}""");
+        var list = SyncListing.Read(sourcesDocument.RootElement, statusDocument.RootElement);
+        var about = Assert.IsType<RecordDetail>(list.About);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "Restored").Value.Text);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "Database from").Value.Text);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "This host").Value.Text);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "Database id").Value.Text);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "Off until adopted").Value.Text);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "Waiting work").Value.Text);
+        Assert.All(about.Facts, f => Assert.NotEqual("0", f.Value.Text));
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task ConflictNotesQuoteOnlyAShortStartWithoutSplittingASurrogatePair()
     {
         var theirs = new string('a', 59) + "😀" + new string('b', 30);

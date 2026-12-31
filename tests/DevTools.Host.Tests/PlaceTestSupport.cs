@@ -12,13 +12,13 @@ internal static class PlaceSample
     public const string RunId = "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f91";
     public const string WebhookId = "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f92";
 
-    public static string Meta(string? permissionsJson = "[\"*\"]", string? scopesJson = "[\"*\"]")
+    public static string Meta(string? permissionsJson = "[\"*\"]", string? scopesJson = "[\"*\"]", bool restored = false)
     {
         var scopes = scopesJson is null ? "" : $"\"scopes\":{scopesJson},";
         var permissions = permissionsJson is null ? "" : $"\"permissions\":{permissionsJson},";
         return "{\"version\":\"9.9.9\",\"environment\":\"test\",\"catalogHash\":\"h\",\"schemaHash\":\"h\","
             + "\"schemaApplied\":true,\"actor\":{\"kind\":\"user\",\"id\":\"u1\",\"name\":\"Ada\",\"client\":\"aronia-cli\",\"agent\":false,\"token\":\"t1\"},"
-            + scopes + permissions + "\"features\":[]}";
+            + scopes + permissions + $"\"restored\":{(restored ? "true" : "false")},\"features\":[]}}";
     }
 
     public static FakeHandler Host(Func<HttpRequestMessage, HttpResponseMessage?> handle, string? meta = null,

@@ -88,6 +88,9 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
 
     public EnvironmentRef Environment => environment;
     public string EnvironmentKind => kind;
+    public bool Restored => environment.Url == DemoEnvironments.Staging;
+    public string? RestoredFrom => Restored ? "production" : null;
+    public string? RestoredFromKind => Restored ? "production" : null;
     public string HostVersion => "0.1.0";
     public string Actor => "Ines Moe";
     public IReadOnlyList<string> Locales => ["en", "nb"];
@@ -157,7 +160,7 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null) { await Ask("references", id.ToString(), ct); return content.IncomingTo(id); }
     public async Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) { await Ask("history", id.ToString(), ct); return content.History(id); }
 
-    private readonly Lazy<DemoListings> _listings = new(() => new(content, kind));
+    private readonly Lazy<DemoListings> _listings = new(() => new(content, kind, environment.Name, environment.Url == DemoEnvironments.Staging, environment.Url == DemoEnvironments.Staging ? "production" : null, environment.Url == DemoEnvironments.Staging ? "production" : null));
     public IReadOnlyList<Listing> Listings => _listings.Value.All;
     public async Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct) { await Ask("listing", listing, ct); return _listings.Value.List(listing, after); }
     public async Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct) { await Ask("record", id, ct); return _listings.Value.Record(listing, id); }

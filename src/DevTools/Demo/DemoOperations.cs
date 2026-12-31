@@ -364,20 +364,7 @@ public sealed class DemoOperations
         w.WriteEndObject();
     });
 
-    /// <summary>Local has one source, staging has two, and production has none, so that each way to open the form can be seen.</summary>
-    private string SyncSourcesJson() => Json(w =>
-    {
-        w.WriteStartObject();
-        w.WriteStartArray("items");
-        w.WriteEndArray();
-        w.WriteStartArray("configured");
-        foreach (var name in _kind switch { "development" => ["staging"], "staging" => ["archive", "production"], _ => Array.Empty<string>() })
-        {
-            w.WriteStringValue(name);
-        }
-        w.WriteEndArray();
-        w.WriteEndObject();
-    });
+    private string SyncSourcesJson() => DemoListings.SyncSourcesJson(_kind, _environment.Name);
 
     private static Outcome.Unknown Unknown(string why) =>
         new($"It may have been carried out. {why}", "Ask again: the call is sent with the same key, so that it isn't done twice.");

@@ -20,25 +20,32 @@ public sealed class Workspace : IWorkspace
     private readonly Dictionary<string, string[]> _enums = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string? Locale, Guid? Changeset), EntryTable> _tables = [];
     private readonly object _tableLock = new();
-    private readonly IReadOnlyList<Listing> _listings;
+    private readonly Lazy<IReadOnlyList<Listing>> _listings;
     private readonly Dictionary<string, string> _siteNames;
     private readonly OperationCatalog _catalog;
     private readonly Writer _writer;
     private readonly FileAnswers _files;
     private readonly string? _actorId;
+    private readonly IReadOnlyList<string>? _metaPermissions;
+    private readonly IReadOnlyList<string>? _metaScopes;
     private readonly Func<string?>? _cliTarget;
     private int _selectSupport;
     private int _disposed;
 
     private Workspace(EnvironmentRef environment, HostSession session, MetaInfo meta, List<SchemaTypeInfo> schema,
-        Dictionary<string, string[]> enums, IReadOnlyList<string> locales, Dictionary<string, string> siteNames, Func<string?>? cliTarget)
+        Dictionary<string, string[]> enums, IReadOnlyList<string> locales, Dictionary<string, string> siteNames, Func<string?>? cliTarget,
+        string? restoredFrom, string? restoredFromKind)
     {
         (_actorId, ActorName, _cliTarget) = (meta.ActorId, meta.ActorName, cliTarget);
+        (_metaPermissions, _metaScopes) = (meta.Permissions, meta.Scopes);
         Environment = environment;
         _session = session;
         EnvironmentKind = meta.Environment;
         HostVersion = meta.Version;
         Actor = meta.Actor;
+        Restored = meta.Restored;
+        RestoredFrom = restoredFrom;
+        RestoredFromKind = restoredFromKind;
         _enums = enums;
         foreach (var type in schema)
         {
@@ -47,9 +54,9 @@ public sealed class Workspace : IWorkspace
         Locales = locales;
         _siteNames = siteNames;
         Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null, FieldListing.Info(t.Fields, enums)) { New = t.New, AssetKind = t.AssetKind })];
-        _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
-        Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
         _catalog = new OperationCatalog(session);
+        _listings = new Lazy<IReadOnlyList<Listing>>(ReadListings);
+        Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
         _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync, (call, ct) => Contents.ReadAsync(this, call, ct))
         {
             Workspace = this,
@@ -91,6 +98,9 @@ public sealed class Workspace : IWorkspace
 
     public EnvironmentRef Environment { get; }
     public string EnvironmentKind { get; }
+    public bool Restored { get; }
+    public string? RestoredFrom { get; }
+    public string? RestoredFromKind { get; }
     public string HostVersion { get; }
     public string Actor { get; }
     public IReadOnlyList<string> Locales { get; }
@@ -106,9 +116,51 @@ public sealed class Workspace : IWorkspace
         var schemaTask = ReadAsync(session, "api/authoring/v1/schema", ParseSchema, ct);
         var sitesTask = ReadAsync(session, "api/authoring/v1/sites", ParseSites, ct);
         await Task.WhenAll(metaTask, schemaTask, sitesTask).ConfigureAwait(false);
+        var meta = await metaTask.ConfigureAwait(false);
         var (enums, types) = await schemaTask.ConfigureAwait(false);
         var (locales, siteNames) = await sitesTask.ConfigureAwait(false);
-        return new Workspace(environment, session, await metaTask.ConfigureAwait(false), types, enums, locales, siteNames, cliTarget);
+        // Only a restored database costs one more request: the name of the environment it came from.
+        string? restoredFrom = null, restoredFromKind = null;
+        if (meta.Restored)
+        {
+            try
+            {
+                using var status = await session.GetJsonAsync("api/authoring/v1/status", ct).ConfigureAwait(false);
+                if (status.RootElement.ValueKind == JsonValueKind.Object
+                    && status.RootElement.TryGetProperty("identity", out var identity) && identity.ValueKind == JsonValueKind.Object)
+                {
+                    restoredFrom = JsonValues.String(identity, "name");
+                    restoredFromKind = JsonValues.String(identity, "kind");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (DevToolsException e) when (e.Failure == Failure.NotSignedIn)
+            {
+                throw;
+            }
+            catch (DevToolsException)
+            {
+                // The host still opens; the restored strip names the state without a name.
+            }
+        }
+        return new Workspace(environment, session, meta, types, enums, locales, siteNames, cliTarget, restoredFrom, restoredFromKind);
+    }
+
+    private IReadOnlyList<Listing> ReadListings()
+    {
+        IReadOnlyList<string>? operations = null;
+        try
+        {
+            operations = _catalog.ListAsync(CancellationToken.None).GetAwaiter().GetResult().Select(o => o.Name).ToList();
+        }
+        catch (Exception e) when (e is DevToolsException or InvalidOperationException or FormatException)
+        {
+            // A host whose catalog can't be read has only the listings that don't need it.
+        }
+        return Places.ListingsFor(_metaPermissions, _metaScopes, operations);
     }
 
     private static async Task<T> ReadAsync<T>(HostSession session, string path, Func<JsonElement, T> parse, CancellationToken ct, bool meta = false)
@@ -151,7 +203,8 @@ public sealed class Workspace : IWorkspace
         {
             label += ", an agent";
         }
-        return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"), JsonValues.String(actor, "id"), name);
+        return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"), JsonValues.String(actor, "id"), name,
+            RecordReader.Bool(root, "restored") ?? false);
     }
 
     private static IReadOnlyList<string>? StringList(JsonElement root, string name)
@@ -739,12 +792,16 @@ public sealed class Workspace : IWorkspace
     public Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit, CancellationToken ct) =>
         _writer.CheckFieldAsync(target, table, entries, edit, ct);
 
-    public IReadOnlyList<Listing> Listings => _listings;
+    public IReadOnlyList<Listing> Listings => _listings.Value;
 
     public Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
+        if (listing == "sync" && !Listings.Any(l => l.Key == "sync"))
+        {
+            throw new DevToolsException(Failure.NotFound, "There is no listing 'sync'.");
+        }
         return Places.ListAsync(this, listing, after, ct);
     }
 
@@ -752,7 +809,11 @@ public sealed class Workspace : IWorkspace
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
-        var hasActions = listing is "changesets" or "jobs" or "webhooks" or "handlers";
+        if (listing == "sync" && !Listings.Any(l => l.Key == "sync"))
+        {
+            throw new DevToolsException(Failure.NotFound, "There is no listing 'sync'.");
+        }
+        var hasActions = listing is "changesets" or "jobs" or "webhooks" or "handlers" or "sync";
         var catalogTask = hasActions ? _catalog.ListAsync(ct) : null;
         var detail = await Places.RecordAsync(this, listing, id, ct).ConfigureAwait(false);
         if (catalogTask is null)

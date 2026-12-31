@@ -51,6 +51,15 @@ public interface IWorkspace : IDisposable
 
     /// <summary><c>development</c>, <c>test</c>, <c>staging</c> or <c>production</c>, as the host says.</summary>
     string EnvironmentKind { get; }
+
+    /// <summary>Whether the database was restored from another environment and not adopted here, from the host's meta.</summary>
+    bool Restored => false;
+
+    /// <summary>The environment the database came from when it is restored; null otherwise, or when the host doesn't say.</summary>
+    string? RestoredFrom => null;
+
+    /// <summary>The kind of the environment the database came from when it is restored; null otherwise.</summary>
+    string? RestoredFromKind => null;
     string HostVersion { get; }
     string Actor { get; }
     IReadOnlyList<string> Locales { get; }
