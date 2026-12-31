@@ -17,6 +17,9 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     private const string NotReset = "The content was deleted. The seed wasn't applied.";
     private const string FilesChanged = "The plan's files have changed";
 
+    /// <summary>How the name of an agent ends in <see cref="IWorkspace.Actor"/>.</summary>
+    private const string Agent = ", an agent";
+
     /// <summary>A token that no host gives. The host looks the key up first, so an old call is asked about and never carried out for the first time.</summary>
     private const string NoToken = "arc_too-old";
 
@@ -52,15 +55,43 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         public bool MayHaveRun;
     }
 
+    /// <summary>A review of the files that trying a plan sends. It can't be run. The copy goes on to the review of the plan.</summary>
+    private sealed class Sendable : Review
+    {
+        public required PlanWork Maker;
+        public required Project Project;
+        public required IWorkspace Workspace;
+        public required PlanCopy Copy;
+        public required IReadOnlyList<PlanCopy.Original> Named;
+        public required IReadOnlySet<string> Agreed;
+        public required bool Publish;
+        public required Moment Made;
+        public readonly Lock Lock = new();
+        public bool Busy, Over, Left;
+
+        /// <summary>The hashes of the files that were sent, or that may have been before it broke off.</summary>
+        public readonly HashSet<string> Sent = [];
+        public string Nothing => Sent.Count == 0 ? "Nothing was sent." : "Nothing more was sent.";
+    }
+
     /// <summary>The only kind of review that can be run.</summary>
     private sealed class Checked : Review
     {
+        /// <summary>Whether the plan is published when it says so.</summary>
+        public bool Publish = true;
         public required PlanWork Maker;
         public required Project Project;
         public required IWorkspace Workspace;
         public required PlanCopy Copy;
         public required Moment Made;
         public readonly Lock Lock = new();
+
+        /// <summary>Elsewhere: the files that the plan names, and the hashes of those that a person agreed to send. The CLI sends what the host lacks when it applies, too.</summary>
+        public IReadOnlyList<PlanCopy.Original> Named = [];
+        public IReadOnlySet<string> Agreed = new HashSet<string>();
+
+        /// <summary>Elsewhere: how the CLI's answers name the person in the window.</summary>
+        public string? Who;
 
         /// <summary>The run that goes on, or the latest one.</summary>
         public Task<Outcome>? Run;
@@ -90,6 +121,10 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         {
             return "The environment isn't open.";
         }
+        if (work == ProjectWork.ApplyPlan)
+        {
+            return project.Environments.Any(e => e.Url == workspace.Environment.Url) ? null : "The environment that is open isn't one of the project's.";
+        }
         if (project.Environments.FirstOrDefault(e => e.Name == "local") is not { } local)
         {
             return "aronia.json has no local environment.";
@@ -107,7 +142,13 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             : $"The host says that it is {ProjectReader.Name(workspace.EnvironmentKind)}. This is only for development and test.";
     }
 
-    public async Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct)
+    /// <summary>
+    /// Whether an environment is another than a development or test one on this machine. There a plan's files are asked about before they are sent, and the CLI
+    /// must be signed in as the person in the window.
+    /// </summary>
+    private static bool Elsewhere(IWorkspace workspace) => !ProjectReader.IsLoopback(workspace.Environment.Url) || workspace.EnvironmentKind is not ("development" or "test");
+
+    public async Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct, bool publish = true)
     {
         if (WhyNot(project, workspace, work) is { } why)
         {
@@ -117,13 +158,18 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         {
             await SameHostAsync(workspace, ct).ConfigureAwait(false);
         }
+        if (!publish && work != ProjectWork.ApplyPlan)
+        {
+            throw new ArgumentException("Only ApplyPlan can leave out the publishing.", nameof(publish));
+        }
         var file = work == ProjectWork.ApplyPlan ? PlanIn(project, plan) : plan is null ? project.Seed! : throw new ArgumentException("Only ApplyPlan takes a plan.", nameof(plan));
         var copy = await PlanCopy.MakeAsync(file, rules, ct).ConfigureAwait(false);
         try
         {
             var review = work switch
             {
-                ProjectWork.ApplyPlan => await CheckApplyAsync(project, workspace, copy, ct).ConfigureAwait(false),
+                ProjectWork.ApplyPlan when Elsewhere(workspace) => await CheckElsewhereAsync(project, workspace, copy, publish, ct).ConfigureAwait(false),
+                ProjectWork.ApplyPlan => await CheckApplyAsync(project, workspace, copy, publish, null, 0, ct).ConfigureAwait(false),
                 ProjectWork.Reset => await CheckResetAsync(project, workspace, copy, ct).ConfigureAwait(false),
                 ProjectWork.WriteSeed => await CheckWriteAsync(project, workspace, copy, ct).ConfigureAwait(false),
                 _ => throw new ArgumentOutOfRangeException(nameof(work)),
@@ -138,8 +184,62 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         }
     }
 
-    public async Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress)
+    public async Task<Review> SendFilesAsync(Review review, string? typedName, CancellationToken ct)
     {
+        if (review is not Sendable mine || !ReferenceEquals(mine.Maker, this))
+        {
+            throw new ArgumentException("The review isn't one of files that was made here. Nothing was sent.", nameof(review));
+        }
+        if (WrongName(mine, typedName) is { } wrong)
+        {
+            throw Refuse($"{wrong} {mine.Nothing}");
+        }
+        lock (mine.Lock)
+        {
+            if (mine.Left || mine.Over || mine.Busy)
+            {
+                throw Refuse(mine.Busy ? "The files are being sent already." : "The review was left, or its files were sent. Check the plan again.");
+            }
+            mine.Busy = true;
+        }
+        Checked? made = null;
+        var (left, applied) = (false, false);
+        try
+        {
+            made = await SendThenCheckAsync(mine, ct).ConfigureAwait(false);
+        }
+        catch (DevToolsException e) when (e.MayHaveRun)
+        {
+            // Another try could apply the plan once more.
+            applied = true;
+            throw;
+        }
+        finally
+        {
+            lock (mine.Lock)
+            {
+                (mine.Busy, left) = (false, mine.Left);
+                mine.Over = applied || (made is not null && !left);
+            }
+            if (left || applied)
+            {
+                await Task.Run(mine.Copy.Delete, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        return left ? throw Refuse("The review was left while the files were sent. The plan wasn't applied.") : made;
+    }
+
+    /// <summary>What is wrong with the name that a person typed for this review, or null.</summary>
+    private static string? WrongName(Review review, string? typedName) =>
+        review.Consent == Consent.Name && !string.Equals(typedName, review.Environment.Name, StringComparison.Ordinal)
+            ? $"Type the environment's name, {OneLine(review.Environment.Name)}, to agree to this." : null;
+
+    public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<WorkStep>? progress)
+    {
+        if (review is Sendable)
+        {
+            return new Outcome.Refused(Refuse("This review is of the plan's files, and not of the plan. Nothing was done."));
+        }
         if (review is not Checked mine || !ReferenceEquals(mine.Maker, this))
         {
             throw new ArgumentException("The review wasn't made here. Nothing was done.", nameof(review));
@@ -151,11 +251,16 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         Task<Outcome> run;
         lock (mine.Lock)
         {
+            if (WrongName(mine, typedName) is { } wrong)
+            {
+                return mine.Run is null ? new Outcome.Refused(Refuse($"{wrong} Nothing was sent.")) : new Outcome.Unknown($"It may have been carried out. It wasn't sent again. {wrong}");
+            }
             if (mine.Run is null || (mine.Run.IsCompleted && mine.Run.Result is Outcome.Unknown))
             {
                 if (mine.Left)
                 {
-                    return new Outcome.Stale("The review was left. Nothing was done.");
+                    return mine.Run is null ? new Outcome.Stale("The review was left. Nothing was done.")
+                        : new Outcome.Unknown("It may have been carried out. The review was left, so it can't be asked about again.", "Look at the content before you check it again.");
                 }
                 mine.Run = Task.Run(() => CarryOutAsync(mine, progress, ct), CancellationToken.None);
             }
@@ -166,6 +271,24 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
 
     public void Leave(Review review)
     {
+        if (review is Sendable files && ReferenceEquals(files.Maker, this))
+        {
+            lock (files.Lock)
+            {
+                if (files.Left)
+                {
+                    return;
+                }
+                files.Left = true;
+                if (files.Busy || files.Over)
+                {
+                    // Who sends deletes the copy when it ends, or the review of the plan has it.
+                    return;
+                }
+            }
+            _ = Task.Run(files.Copy.Delete);
+            return;
+        }
         if (review is not Checked mine || !ReferenceEquals(mine.Maker, this))
         {
             return;
@@ -230,19 +353,175 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         }
     }
 
-    private async Task<Checked> CheckApplyAsync(Project project, IWorkspace workspace, PlanCopy copy, CancellationToken ct)
+    /// <summary>
+    /// The name that the CLI's answers have when it is signed in at the open environment as the person in the window. Refuses otherwise. It goes by the person's
+    /// id, since two can have the same name.
+    /// </summary>
+    private async Task<string> SamePersonAsync(Project project, IWorkspace workspace, CancellationToken ct)
+    {
+        using var answer = await runner.WhoAsync(project, workspace.Environment.Url, ct).ConfigureAwait(false);
+        var (data, meta) = Answered(project, workspace, null, answer);
+        var address = ProjectReader.Safe(workspace.Environment.Url.Authority);
+        var (place, actor) = (Part(meta, "environment"), Part(data, "actor"));
+        if (JsonValues.String(place, "kind") is null || !Uri.TryCreate(JsonValues.String(place, "name"), UriKind.Absolute, out var asked) || asked != workspace.Environment.Url)
+        {
+            throw Refuse($"The project's CLI didn't say that it asked the host at {address}, so nothing is sent.");
+        }
+        if (JsonValues.String(actor, "id") is not { Length: > 0 } id || JsonValues.String(meta, "actor") is not { Length: > 0 } name || workspace.ActorId is not { Length: > 0 } window)
+        {
+            throw Refuse($"It can't be told whether the project's CLI and this window are signed in to {address} as the same person, so nothing is sent.");
+        }
+        // An agent has the id of its person, and other rights.
+        if (!actor.TryGetProperty("agent", out var said) || said.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            throw Refuse($"It can't be told whether the project's CLI is signed in to {address} as a person or as an agent, so nothing is sent.");
+        }
+        var (agent, windowAgent) = (said.ValueKind == JsonValueKind.True, workspace.Actor.EndsWith(Agent, StringComparison.Ordinal));
+        if (id == window && agent != windowAgent)
+        {
+            throw new DevToolsException(Failure.Refused, $"The project's CLI is signed in to {address} as {Kind(agent)}, and this window as {Kind(windowAgent)}. A plan is only applied there when both are the same.");
+        }
+        return id == window ? name : throw new DevToolsException(Failure.Refused,
+            $"The project's CLI is signed in to {address} as {OneLine(name)}, and this window as {OneLine(workspace.Actor)}. A plan is only applied there when both are the same person.",
+            SignIn(project, workspace));
+
+        static string Kind(bool agent) => agent ? "an agent" : "a person";
+        static JsonElement Part(JsonElement from, string name) => from.ValueKind == JsonValueKind.Object && from.TryGetProperty(name, out var part) ? part : default;
+    }
+
+    /// <summary>How the CLI signs in to the open environment. A name that a shell could read as something else isn't put into a command.</summary>
+    private static string SignIn(Project project, IWorkspace workspace) =>
+        project.Environments.FirstOrDefault(e => e.Url == workspace.Environment.Url)?.Name is { } name && SimpleName().IsMatch(name)
+            ? $"Sign in as the same person with {project.Tool!.Command} login --env {name}" : "Sign in as the same person with the login command of the project's CLI.";
+
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SimpleName();
+
+    /// <summary>A name from a project or a host inside a sentence. A line break in it could make it read as a sentence of this window's.</summary>
+    private static string OneLine(string text) => Joined(ProjectReader.Name(text));
+
+    /// <summary>The same for a file, whose whole path is shown.</summary>
+    private static string FileLine(string name) => Joined(ProjectReader.Safe(name));
+
+    private static string Joined(string text) => string.Join(' ', text.Split((char[])['\n', '\r', '\t', '\u2028', '\u2029', '\u0085'], StringSplitOptions.RemoveEmptyEntries));
+
+    private async Task<Review> CheckElsewhereAsync(Project project, IWorkspace workspace, PlanCopy copy, bool publish, CancellationToken ct)
+    {
+        var made = At();
+        var who = await SamePersonAsync(project, workspace, ct).ConfigureAwait(false);
+        var named = await copy.KeepNamedAsync(ct).ConfigureAwait(false);
+        var missing = await MissingAsync(workspace, named, ct).ConfigureAwait(false);
+        if (missing.Count == 0)
+        {
+            var plan = await CheckApplyAsync(project, workspace, copy, publish, who, 0, ct).ConfigureAwait(false);
+            plan.Named = named;
+            return plan;
+        }
+        var operation = new Operation(HostFiles.Upload, "Sends the plan's files that the host doesn't have.", Effect.Write, []);
+        var bytes = missing.Sum(f => f.Size);
+        return new Sendable
+        {
+            Maker = this,
+            Project = project,
+            Workspace = workspace,
+            Copy = copy,
+            Named = named,
+            Agreed = missing.Select(f => f.Hash).ToHashSet(StringComparer.Ordinal),
+            Publish = publish,
+            Made = made,
+            Work = ProjectWork.ApplyPlan,
+            Environment = workspace.Environment,
+            EnvironmentKind = workspace.EnvironmentKind,
+            Operation = operation,
+            Call = new OperationCall(operation.Name, "{}"),
+            Sends = [.. missing.Select(f => new PlanFile(FileLine(f.Name), f.Size))],
+            Preview = new RecordDetail("", operation.Name, null, [new("files", new(missing.Count.ToString(CultureInfo.InvariantCulture), missing.Count)), new("bytes", new(bytes.ToString(CultureInfo.InvariantCulture), bytes))],
+            [
+                new RecordsSection("files", "Files", [new("file", ColumnKind.Text), new("bytes", ColumnKind.Number)],
+                    [.. missing.Select(f => new Record(null, [new Value(FileLine(f.Name)), new Value(f.Size.ToString(CultureInfo.InvariantCulture), f.Size)]))]) { Total = missing.Count },
+            ], "{}"),
+            Consent = Consents.For(workspace.EnvironmentKind, workspace.Environment.Url, operation),
+            Until = made.Now + ReviewLifetime,
+            NotShown = ["The plan can't be tried before the host has these files. The plan has a review of its own after that.", "If you don't go on, the host removes them after a day."],
+        };
+    }
+
+    /// <summary>The files that the host doesn't have, in the order they were given.</summary>
+    private static async Task<IReadOnlyList<PlanCopy.Original>> MissingAsync(IWorkspace workspace, IReadOnlyList<PlanCopy.Original> named, CancellationToken ct)
+    {
+        var there = new bool[named.Count];
+        await Parallel.ForAsync(0, named.Count, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (i, stop) =>
+            there[i] = await workspace.FindFileAsync(named[i].Hash.ToLowerInvariant(), stop).ConfigureAwait(false) is not null).ConfigureAwait(false);
+        return [.. named.Where((_, i) => !there[i])];
+    }
+
+    private async Task<Checked> SendThenCheckAsync(Sendable review, CancellationToken ct)
+    {
+        var (project, workspace, copy) = (review.Project, review.Workspace, review.Copy);
+        if (await Task.Run(() => copy.Changed(ct), CancellationToken.None).ConfigureAwait(false) is { } changed)
+        {
+            throw Refuse($"{FilesChanged}: {FileLine(changed)}. {review.Nothing} Check again.");
+        }
+        if (Age(review.Made) >= ReviewLifetime || Now() >= review.Until)
+        {
+            throw Refuse($"The review is too old. {review.Nothing} Check again.");
+        }
+        await WholeAsync(copy, ct).ConfigureAwait(false);
+        await SameHostAsync(workspace, ct).ConfigureAwait(false);
+        var who = await SamePersonAsync(project, workspace, ct).ConfigureAwait(false);
+        var missing = await AgreedAsync(workspace, review.Named, review.Agreed, ct).ConfigureAwait(false);
+        // Also those of an earlier try that broke off, which the host may have by now.
+        review.Sent.UnionWith(missing.Select(f => f.Hash));
+        var plan = await CheckApplyAsync(project, workspace, copy, review.Publish, who, review.Sent.Count, ct).ConfigureAwait(false);
+        (plan.Named, plan.Agreed) = (review.Named, review.Agreed);
+        return plan;
+    }
+
+    /// <summary>Refuses when the private copy isn't what was reviewed. The CLI reads it again for each call, and the host compares a plan only when it gave a token.</summary>
+    private static async Task WholeAsync(PlanCopy copy, CancellationToken ct)
+    {
+        if (!await Task.Run(() => copy.IsWhole(ct), CancellationToken.None).ConfigureAwait(false))
+        {
+            throw Refuse("The private copy of the plan that was reviewed has changed or is gone. Check again.");
+        }
+    }
+
+    /// <summary>
+    /// The files that the host lacks now. The CLI sends whatever that is when it runs, and a person has only agreed to those that were listed, so any other
+    /// is refused.
+    /// </summary>
+    private static async Task<IReadOnlyList<PlanCopy.Original>> AgreedAsync(IWorkspace workspace, IReadOnlyList<PlanCopy.Original> named, IReadOnlySet<string> agreed, CancellationToken ct)
+    {
+        var missing = await MissingAsync(workspace, named, ct).ConfigureAwait(false);
+        return missing.FirstOrDefault(f => !agreed.Contains(f.Hash)) is { } other
+            ? throw Refuse($"The host no longer has {FileLine(other.Name)}, and nobody has agreed to send it. Check again.") : missing;
+    }
+
+    /// <param name="who">As the CLI's answers name the person in the window. Null on this machine, where another person is only said.</param>
+    /// <param name="sends">How many files the CLI sends first, of those that were agreed to.</param>
+    private async Task<Checked> CheckApplyAsync(Project project, IWorkspace workspace, PlanCopy copy, bool publish, string? who, int sends, CancellationToken ct)
     {
         var made = At();
         JsonElement data = default, meta = default;
         var tried = false;
-        using (var answer = await runner.TryPlanAsync(project, workspace.Environment.Url, copy.Plan, ct).ConfigureAwait(false))
+        using (var answer = await runner.TryPlanAsync(project, workspace.Environment.Url, copy.Plan, ct, publish, sends > 0).ConfigureAwait(false))
         {
             // A person's plan that is too large is refused, and an agent's that publishes gets an answer that says it wasn't tried.
             if (Said.Of(answer, copy) is not { Ok: false, Reason: "notSupported" })
             {
-                (data, meta) = Answered(project, workspace, copy, answer);
+                (data, meta) = Answered(project, workspace, copy, answer, who);
                 tried = !Items(data, "warnings").Any(w => JsonValues.String(w, "code") == "notDryRun");
             }
+        }
+        if (sends > 0)
+        {
+            // The files may have taken longer than a review lives, and the plan was tried after them.
+            made = At();
+        }
+        if (tried && !JsonValues.Bool(data, "dryRun"))
+        {
+            // The CLI only asks for a dry run, and doesn't look whether it got one.
+            throw new DevToolsException(Failure.Unexpected, "The host didn't say that this was a dry run, so the plan may have been applied.", "Look at the content before you try again.") { MayHaveRun = true };
         }
         // It goes with the real call, also when the plan was too large to try.
         var token = JsonValues.String(meta, "confirmToken") is { Length: > 0 } given ? given : null;
@@ -253,6 +532,10 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         {
             var outcomes = Items(data, "steps").Select(s => JsonValues.String(s, "outcome")).ToList();
             // An outcome that this version doesn't know may be a deletion too.
+            if (!publish && JsonValues.Bool(data, "published"))
+            {
+                throw Refuse("The project's CLI or the host would publish the plan, although it was told not to. The plan wasn't applied.");
+            }
             deletes = outcomes.Exists(o => o is not ("created" or "updated" or "unchanged" or "moved"));
             nothing = outcomes.TrueForAll(o => o == "unchanged") && !Has(data, "changeset") && !JsonValues.Bool(data, "published") && !Has(data, "run");
             preview = Applied(data);
@@ -260,16 +543,27 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         }
         else
         {
-            (var form, meta) = await FormAsync(project, workspace, copy, "The plan has {0}.", ct).ConfigureAwait(false);
+            (var form, meta) = await FormAsync(project, workspace, copy, "The plan has {0}.", ct, publish: publish, who: who).ConfigureAwait(false);
             preview = CheckedPlan(form);
             sentences.Add("The plan is too large to try. Its form was checked, and not what it does to the content.");
         }
+        if (!publish)
+        {
+            sentences.Add("Nothing is published, whatever the plan says. Its changeset stays open.");
+        }
+        if (sends > 0)
+        {
+            sentences.Add($"{Files(sends)} {(sends == 1 ? "was" : "were")} sent to try the plan. The host removes files that nothing uses after a day.");
+        }
         // The CLI uploads them before it asks, so also when the plan was too large to try.
-        if (NamesFiles(await File.ReadAllTextAsync(copy.Plan, ct).ConfigureAwait(false)))
+        else if (who is null && NamesFiles(await File.ReadAllTextAsync(copy.Plan, ct).ConfigureAwait(false)))
         {
             sentences.Add("The plan names files. Those that the host didn't have were uploaded for this check, and stay there.");
         }
-        SignedInAs(workspace, meta, sentences);
+        if (who is null)
+        {
+            SignedInAs(workspace, meta, sentences);
+        }
         var operation = new Operation("plans.apply", "Applies a plan to the content.", Effect.Write, []) { Destructive = deletes };
         return new Checked
         {
@@ -278,6 +572,8 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             Workspace = workspace,
             Copy = copy,
             Made = made,
+            Publish = publish,
+            Who = who,
             Apply = new Sending { ConfirmToken = token, Made = made },
             Work = ProjectWork.ApplyPlan,
             Environment = workspace.Environment,
@@ -448,10 +744,10 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     /// <summary>What <c>apply --check</c> says of a plan without errors. One with errors throws them.</summary>
     /// <param name="message">What to say of errors, with their number in it.</param>
     /// <param name="gone">Given for a reset. Gets the entries that the plan makes and that are deleted now, when nothing else is wrong.</param>
-    private async Task<(JsonElement Data, JsonElement Meta)> FormAsync(Project project, IWorkspace workspace, PlanCopy copy, string message, CancellationToken ct, HashSet<string>? gone = null)
+    private async Task<(JsonElement Data, JsonElement Meta)> FormAsync(Project project, IWorkspace workspace, PlanCopy copy, string message, CancellationToken ct, HashSet<string>? gone = null, bool publish = true, string? who = null)
     {
-        using var answer = await runner.CheckPlanAsync(project, workspace.Environment.Url, copy.Plan, ct).ConfigureAwait(false);
-        var (data, meta) = Answered(project, workspace, copy, answer);
+        using var answer = await runner.CheckPlanAsync(project, workspace.Environment.Url, copy.Plan, ct, publish).ConfigureAwait(false);
+        var (data, meta) = Answered(project, workspace, copy, answer, who);
         if (JsonValues.Bool(data, "valid") || (gone is not null && OnlyDeleted(data, gone)))
         {
             return (data, meta);
@@ -505,7 +801,8 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     private static partial Regex EntryId();
 
     /// <summary>The data and meta of an answer that is one. Throws what the CLI said otherwise, and when it talked to another host than the one that is open.</summary>
-    private static (JsonElement Data, JsonElement Meta) Answered(Project project, IWorkspace workspace, PlanCopy copy, CliAnswer answer)
+    /// <param name="who">When the answer must be to a certain person, as the CLI names that one.</param>
+    private static (JsonElement Data, JsonElement Meta) Answered(Project project, IWorkspace workspace, PlanCopy? copy, CliAnswer answer, string? who = null)
     {
         if (Said.Of(answer, copy) is not { } said)
         {
@@ -515,8 +812,18 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         {
             throw Refuse(other);
         }
-        return said.Ok ? (said.Data, said.Meta) : throw said.Problem(project);
+        if (!said.Ok)
+        {
+            throw Told(said.Problem(project), project, workspace);
+        }
+        return who is null || JsonValues.String(said.Meta, "actor") == who ? (said.Data, said.Meta)
+            : throw new DevToolsException(Failure.Refused, "The project's CLI was signed in as someone else while it ran. The plan wasn't applied.", SignIn(project, workspace));
     }
+
+    /// <summary>Elsewhere it is the CLI that isn't signed in, and not the window, which was asked just before.</summary>
+    private static DevToolsException Told(DevToolsException problem, Project project, IWorkspace workspace) => problem.Failure == Failure.NotSignedIn && Elsewhere(workspace)
+        ? new DevToolsException(Failure.Refused, $"The project's CLI isn't signed in to {ProjectReader.Safe(workspace.Environment.Url.Authority)}. {problem.Message}", SignIn(project, workspace), problem)
+        : problem;
 
     /// <summary>Says so when the CLI isn't signed in as the window is. What it may do, and what it sees, is then another's.</summary>
     private static void SignedInAs(IWorkspace workspace, JsonElement meta, List<string> sentences)
@@ -529,7 +836,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
 
     private static string? OtherPerson(IWorkspace workspace, JsonElement meta)
     {
-        var window = workspace.Actor.EndsWith(", an agent", StringComparison.Ordinal) ? workspace.Actor[..^", an agent".Length] : workspace.Actor;
+        var window = workspace.Actor.EndsWith(Agent, StringComparison.Ordinal) ? workspace.Actor[..^Agent.Length] : workspace.Actor;
         return JsonValues.String(meta, "actor") is { Length: > 0 } cli && cli != window
             ? $"The project's CLI is signed in as {ProjectReader.Safe(cli)}, and this window as {ProjectReader.Safe(window)}."
             : null;
@@ -537,12 +844,13 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
 
     /// <summary>Why an answer isn't from the host that is open, or null. A command that failed before it asked the host says no kind.</summary>
     private static string? OtherKind(IWorkspace workspace, Said said) => said.Kind is { } kind && kind != workspace.EnvironmentKind
-        ? $"Another host answers at {ProjectReader.Safe(workspace.Environment.Url.Authority)} now: it says that it is {ProjectReader.Name(kind)}, and the one that is open is {ProjectReader.Name(workspace.EnvironmentKind)}. Open the environment again."
+        ? $"Another host answers at {ProjectReader.Safe(workspace.Environment.Url.Authority)} now: it says that it is {OneLine(kind)}, and the one that is open is {ProjectReader.Name(workspace.EnvironmentKind)}. Open the environment again."
         : null;
 
-    private static DevToolsException NoAnswer(CliAnswer answer, PlanCopy copy)
+    private static DevToolsException NoAnswer(CliAnswer answer, PlanCopy? copy)
     {
-        var error = copy.Named(answer.Error.Trim());
+        var error = answer.Error.Trim();
+        error = copy?.Named(error) ?? error;
         return error.Contains("dotnet tool restore", StringComparison.Ordinal)
             ? new DevToolsException(Failure.Unexpected, "The project's tools aren't installed yet.", "dotnet tool restore")
             : new DevToolsException(Failure.Unexpected, error.Length > 0 ? ProjectReader.Safe(error) : $"The project's CLI ended with exit code {answer.ExitCode} and gave no answer.");
@@ -597,7 +905,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         static Outcome Stopped() => new Outcome.Refused(Refuse("Stopped. Nothing was changed."));
     }
 
-    private static Outcome.Stale Stale(string file) => new($"{FilesChanged}: {ProjectReader.Safe(file)}. Nothing was changed. Check again.");
+    private static Outcome.Stale Stale(string file) => new($"{FilesChanged}: {FileLine(file)}. Nothing was changed. Check again.");
 
     private Task<Outcome> ApplyAsync(Checked review, IProgress<WorkStep>? progress, CancellationToken ct)
     {
@@ -666,7 +974,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         };
 
         static Outcome.Refused Half(DevToolsException p) =>
-            new(new DevToolsException(p.Failure, $"{NotReset} {p.Message}", p.Hint, p.InnerException) { Errors = p.Errors, NeedsAdmin = p.NeedsAdmin }) { SeedNotApplied = true };
+            new(new DevToolsException(p.Failure, $"{NotReset} {p.Message}", p.Hint, p.InnerException) { Errors = p.Errors, NeedsAdmin = p.NeedsAdmin, NeedsApproval = p.NeedsApproval }) { SeedNotApplied = true };
     }
 
     /// <summary>The outcome when the content is gone and the seed wasn't sent.</summary>
@@ -694,9 +1002,23 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
                 return new Outcome.Unknown("It may have been carried out. It wasn't sent again, because the host no longer remembers the first sending and could do it twice.",
                     "Look at the content before you check it again.");
             }
+            if (review.Work == ProjectWork.ApplyPlan && Elsewhere(review.Workspace))
+            {
+                try
+                {
+                    // Also before it is sent again: the host knows the key only from the person who sent it.
+                    await SamePersonAsync(review.Project, review.Workspace, ct).ConfigureAwait(false);
+                    await AgreedAsync(review.Workspace, review.Named, review.Agreed, ct).ConfigureAwait(false);
+                    await WholeAsync(review.Copy, ct).ConfigureAwait(false);
+                }
+                catch (DevToolsException e)
+                {
+                    return sending.MayHaveRun ? Lost(sending, $"It wasn't sent again. {e.Message}", e.Hint) : new Outcome.Refused(e);
+                }
+            }
             sending.First ??= At();
             sending.Running = runner.ApplyPlanAsync(review.Project, review.Environment.Url, review.Copy.Plan, sending.Key,
-                sending.ConfirmToken ?? (Age(sending.Made) >= ReviewLifetime ? NoToken : null));
+                sending.ConfirmToken ?? (Age(sending.Made) >= ReviewLifetime ? NoToken : null), review.Publish);
         }
         CliAnswer answer;
         try
@@ -740,9 +1062,19 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         }
         if (said.Ok)
         {
-            return new Outcome.Done(Applied(said.Data), Run: said.Data.ValueKind == JsonValueKind.Object && said.Data.TryGetProperty("run", out var run) ? JsonValues.GuidOf(run, "id") : null);
+            var applied = Applied(said.Data);
+            // The person was asked for just before, and it can't be undone now. So it is said.
+            if (review.Who is { } who && JsonValues.String(said.Meta, "actor") is var actor && actor != who)
+            {
+                applied = applied with { State = new Value($"The plan was applied as {(actor is { Length: > 0 } ? OneLine(actor) : "someone that the CLI didn't name")}, and not as {OneLine(who)}.", Tone: Tone.Bad) };
+            }
+            else if (!review.Publish && JsonValues.Bool(said.Data, "published"))
+            {
+                applied = applied with { State = new Value("The plan was published all the same.", Tone: Tone.Bad) };
+            }
+            return new Outcome.Done(applied, Run: said.Data.ValueKind == JsonValueKind.Object && said.Data.TryGetProperty("run", out var run) ? JsonValues.GuidOf(run, "id") : null);
         }
-        var why = said.Problem(review.Project);
+        var why = Told(said.Problem(review.Project), review.Project, review.Workspace);
         if (!refused)
         {
             return Lost(sending, why.Message, why.Hint);
@@ -1002,7 +1334,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     private sealed record Said(bool Ok, JsonElement Data, JsonElement Meta, JsonElement Error)
     {
         /// <summary>Null when there is no envelope.</summary>
-        public static Said? Of(CliAnswer answer, PlanCopy copy)
+        public static Said? Of(CliAnswer answer, PlanCopy? copy)
         {
             if (answer.Envelope is not { RootElement: { ValueKind: JsonValueKind.Object } root })
             {
@@ -1055,6 +1387,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             return new DevToolsException(failure, ProjectReader.Safe(JsonValues.String(Error, "message") ?? "The project's CLI failed, and didn't say why."),
                 JsonValues.String(Error, "hint") is { Length: > 0 } hint ? ProjectReader.Safe(hint) : null)
             {
+                NeedsApproval = Reason == "approvalRequired",
                 Errors = [.. Items(details, "errors").Select(e => new InputError(InPlan(JsonValues.String(e, "pointer")), ProjectReader.Safe(JsonValues.String(e, "message"))))],
             };
         }
@@ -1067,7 +1400,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             _ => pointer,
         };
 
-        private static void Rename(JsonElement from, Utf8JsonWriter to, PlanCopy copy)
+        private static void Rename(JsonElement from, Utf8JsonWriter to, PlanCopy? copy)
         {
             switch (from.ValueKind)
             {
@@ -1099,7 +1432,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
                         // Half a surrogate pair is JSON, but not text.
                         text = "\ufffd";
                     }
-                    to.WriteStringValue(copy.Named(text));
+                    to.WriteStringValue(copy?.Named(text) ?? text);
                     break;
                 default:
                     from.WriteTo(to);

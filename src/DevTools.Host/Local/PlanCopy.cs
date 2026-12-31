@@ -1,4 +1,8 @@
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Aronia.Cli;
+using Aronia.Cli.Plans;
 using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools.Host;
@@ -37,6 +41,9 @@ internal sealed class PlanCopy
     }
 
     private readonly Dictionary<string, Original> _originals;
+
+    /// <summary>The names of the files that are in the copy, once <see cref="KeepNamedAsync"/> has deleted the others.</summary>
+    private HashSet<string>? _kept;
 
     private PlanCopy(string home, string folder, string planName, Dictionary<string, Original> originals) =>
         (Home, Folder, Plan, _originals) = (home, folder, Path.Combine(folder, planName), originals);
@@ -252,6 +259,25 @@ internal sealed class PlanCopy
         }
     }
 
+    /// <summary>Whether the copy still has the files that <see cref="KeepNamedAsync"/> left in it, with the same content, and no others.</summary>
+    public bool IsWhole(CancellationToken ct)
+    {
+        try
+        {
+            var found = Directory.GetFiles(Folder, "*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = true })
+                .Select(f => Path.GetRelativePath(Folder, f).Replace(Path.DirectorySeparatorChar, '/')).ToList();
+            return _kept is { } kept && kept.SetEquals(found) && kept.All(name =>
+            {
+                ct.ThrowIfCancellationRequested();
+                return Holds(Path.Combine(Folder, name), _originals[name]);
+            });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Whether a file has the content that an original had.</summary>
     public static bool Holds(string path, Original original)
     {
@@ -267,6 +293,72 @@ internal sealed class PlanCopy
     {
         var place = ProjectReader.RealPath(Path.Combine(Home, name));
         return Inside(place, Home) ? place : throw Refuse($"{ProjectReader.Safe(name)} is outside the plan's folder.");
+    }
+
+    /// <summary>
+    /// The files that the plan names and the CLI may send, each content once. Everything that the plan isn't seen to name is deleted from the copy, so the CLI
+    /// can't send a file that isn't among these, whichever version it is. A text that is read into the plan (<c>$markdown</c>, <c>$html</c>) stays and isn't
+    /// among them. A plan that can't be read is refused.
+    /// </summary>
+    public async Task<IReadOnlyList<Original>> KeepNamedAsync(CancellationToken ct)
+    {
+        var text = await File.ReadAllTextAsync(Plan, ct).ConfigureAwait(false);
+        return await Task.Run(() =>
+        {
+            var (sent, kept) = (new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal) { Path.GetFileName(Plan) });
+            try
+            {
+                Find(Plan.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                    ? JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })
+                    : Yaml.Parse(text, Path.GetFileName(Plan)), sends: true);
+            }
+            catch (CliProblemException e)
+            {
+                throw Refuse($"The plan can't be read. {ProjectReader.Safe(e.Problem.Message)}");
+            }
+            // A name that is there twice, or half a surrogate pair.
+            catch (Exception e) when (e is JsonException or ArgumentException or InvalidOperationException)
+            {
+                throw Refuse($"The plan isn't valid JSON. {ProjectReader.Safe(e.Message)}");
+            }
+            foreach (var name in _originals.Keys.Where(n => !kept.Contains(n) && !sent.Contains(n)))
+            {
+                ct.ThrowIfCancellationRequested();
+                File.Delete(Path.Combine(Folder, name));
+            }
+            kept.UnionWith(sent);
+            _kept = kept;
+            return (IReadOnlyList<Original>)[.. sent.Order(StringComparer.Ordinal).Select(n => _originals[n]).DistinctBy(o => o.Hash)];
+
+            void Find(JsonNode? node, bool sends)
+            {
+                switch (node)
+                {
+                    case JsonObject o:
+                        foreach (var (key, value) in o)
+                        {
+                            Find(value, sends: o.Count != 1 || key is not ("$markdown" or "$html"));
+                        }
+                        break;
+                    case JsonArray a:
+                        foreach (var item in a)
+                        {
+                            Find(item, sends: true);
+                        }
+                        break;
+                    // Any text that names a file counts, since another version may send it from other places than this one knows.
+                    case JsonValue v when v.TryGetValue<string>(out var said) && said is ['@', _, ..] && !said.Contains('\0') && NameOf(said[1..]) is { } name:
+                        (sends ? sent : kept).Add(name);
+                        break;
+                }
+            }
+        }, CancellationToken.None).ConfigureAwait(false);
+
+        string? NameOf(string path)
+        {
+            var name = Path.GetRelativePath(Folder, Path.GetFullPath(Path.Combine(Folder, path))).Replace(Path.DirectorySeparatorChar, '/');
+            return _originals.ContainsKey(name) ? name : OperatingSystem.IsWindows() ? _originals.Keys.FirstOrDefault(n => string.Equals(n, name, Paths)) : null;
+        }
     }
 
     /// <summary>What a command changed in the copy: the plan first, then the files that were there, then the new ones. What it removed isn't told, since nothing is deleted.</summary>

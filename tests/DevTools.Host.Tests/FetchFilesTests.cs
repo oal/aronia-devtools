@@ -114,6 +114,18 @@ public class FetchFilesTests
         Assert.Equal(2, rig.Reals.Count);
     }
 
+    [Theory(Timeout = 20000)]
+    [InlineData("after")]
+    [InlineData("After")]
+    public async Task ThePlaceThatThePersonGaveCountsToo(string name)
+    {
+        // The next page would have files that the person left out.
+        using var rig = new Rig();
+        rig.Answers(Paged("b", 9, true, Files("fetched", "n")), Paged("z", 0, false));
+        Assert.IsType<Outcome.Refused>(await rig.RunAsync(await rig.CheckAsync($$"""{"{{name}}":"m"}""")));
+        Assert.Single(rig.Reals);
+    }
+
     [Fact(Timeout = 20000)]
     public async Task FilesThatFailedAreListedAndItIsNotToldAsFinished()
     {

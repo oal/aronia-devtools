@@ -736,10 +736,11 @@ public sealed class MainWindow : Window, IProjectFrame
         // The system stops every program itself, and the project stops when this one ends.
         if (e.Cancel) { return; }
         if (e.CloseReason != WindowCloseReason.OSShutdown && (_editing.Unsaved.Count > 0 || _editing.Written.Count > 0 || _operations?.Uploading is not null)) { e.Cancel = true; _ = LeaveWorkAsync(); return; }
-        if (_leaving == Leaving.Now || !(_project.Busy || _project.Plans.Running) || e.CloseReason == WindowCloseReason.OSShutdown) { return; }
+        if (_leaving == Leaving.Now || !(_project.Busy || _project.Plans.Running || _project.Plans.Sending) || e.CloseReason == WindowCloseReason.OSShutdown) { return; }
         e.Cancel = true;
         if (_leaving == Leaving.No && _project.Plans.Running) { _leaving = Leaving.Waiting; _ = WaitAsync(); }
-        else if (_leaving == Leaving.Waiting) { _leaving = Leaving.GivingUp; _ = GiveUpAsync(); }
+        // A sending of files changes no content, so it is stopped at once, and has a moment to end its program.
+        else if (_leaving == Leaving.Waiting || _leaving == Leaving.No && _project.Plans.Sending) { _leaving = Leaving.GivingUp; _ = GiveUpAsync(); }
         else if (_leaving == Leaving.No) { _leaving = Leaving.Stopping; _ = LeaveAsync(_project.StopAsync); }
         else if (_leaving == Leaving.Stopping) { _leaving = Leaving.Ending; _ = _project.AbandonAsync(); }
     }
@@ -792,7 +793,7 @@ public sealed class MainWindow : Window, IProjectFrame
         // Nobody would learn of it otherwise.
         _leaving = Leaving.No;
         _project.Closing = false;
-        Say("Not everything was done. Close the window again when you have read what came of it.");
+        Say("It didn't end as the review said. Close the window again when you have read what came of it.");
     }
 
     /// <summary>How long a run that was told to stop has to say what it did, before the window closes without it.</summary>

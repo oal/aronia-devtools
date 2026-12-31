@@ -10,11 +10,11 @@ using Aronia.DevTools.Core;
 namespace Aronia.DevTools;
 
 /// <summary>Where the work with the project's content has come to.</summary>
-public enum PlanStage { Rows, Checking, Review, Running, Outcome }
+public enum PlanStage { Rows, Checking, Review, Sending, Running, Outcome }
 
 /// <summary>
 /// The project's content: applying the seed or another plan, writing into the seed, and starting over from it. One of them at a time, and each has a review
-/// first. Every review that is made here goes back with <see cref="IProjects.Leave"/> once, whichever way it ends.
+/// first. A plan elsewhere may need its files there before it can be tried, and then has a review of the files before its own. Every review that is made here goes back with <see cref="IProjects.Leave"/> once, whichever way it ends.
 /// </summary>
 public sealed class PlanView : UserPanel, IWorkHelp
 {
@@ -33,6 +33,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
     private TaskCompletionSource<bool>? _ended;
     private WorkStep? _step;
     private Tap? _stop;
+    private Panel _rows = new();
     private DateTimeOffset _since;
     // The environment was left during a real run, so nothing can be asked of the review afterwards.
     private bool _away;
@@ -43,18 +44,23 @@ public sealed class PlanView : UserPanel, IWorkHelp
     private readonly HashSet<ProjectWork> _doubts = [];
 
     /// <summary>What a person asked for. <see cref="Of"/> is the environment that is open for it.</summary>
-    private sealed record Job(ProjectWork Work, string? Plan, string Title, string Checking, string Running, IWorkspace Of);
+    private sealed record Job(ProjectWork Work, string? Plan, string Title, string Checking, string Running, IWorkspace Of, bool Publish);
 
     public PlanStage Stage { get; private set; }
     /// <summary>Whether a real run is on its way.</summary>
     public bool Running => Stage == PlanStage.Running;
+    /// <summary>Whether the plan's files are on their way. Stopping that changes no content.</summary>
+    public bool Sending => Stage == PlanStage.Sending;
+    /// <summary>Whether a real run is on its way in the environment that `aronia dev` serves.</summary>
+    public bool Holds => Running && _job?.Of.Environment.Url == _host().Environment?.Url;
     public ReviewView? Review => Content as ReviewView;
     public OutcomeView? Outcome => Content as OutcomeView;
     public Notice? Notice => Content as Notice;
     public string Said => _said.Text ?? "";
     public string Time => _time.Text ?? "";
-    /// <summary>What a real run does now, for what has to wait for it.</summary>
-    public string Doing => _job?.Running ?? "";
+    /// <summary>What a real run or a sending does now, for what has to wait for it.</summary>
+    public string Doing => Sending ? Sends : _job?.Running ?? "";
+    private string Sends => _review is { } r ? $"Sending {ReviewView.Files(r)} to {r.Environment.Name}" : "";
 
     /// <summary>The window closes when the real run has ended.</summary>
     public bool Closing { get; set { field = value; Tell(); } }
@@ -107,7 +113,12 @@ public sealed class PlanView : UserPanel, IWorkHelp
                 break;
             // What came of something is still true, unless it has a question left that can't be asked.
             case PlanStage.Outcome when _told && _review is null: break;
-            default: Drop(); Turn(PlanStage.Rows); break;
+            default:
+                var stopped = Sending ? Sends : null;
+                Drop();
+                Turn(PlanStage.Rows);
+                if (stopped is not null) { _frame.Say($"{stopped} was stopped. Some may have been sent."); }
+                break;
         }
     }
 
@@ -122,10 +133,10 @@ public sealed class PlanView : UserPanel, IWorkHelp
         if (Stage != PlanStage.Running) { Turn(PlanStage.Rows); }
     }
 
-    /// <summary>Ends when the real run has, and says whether all of it was done. Without one it has ended already.</summary>
+    /// <summary>Ends when the real run or the sending has, and says whether all of it was done. Without one it has ended already.</summary>
     public Task<bool> Ended => _ended?.Task ?? Task.FromResult(true);
 
-    public void StopWaiting() { _waiting?.Cancel(); Tell(); }
+    public void StopWaiting() { _waiting?.Cancel(); if (Sending) { _checking?.Cancel(); } Tell(); }
 
     /// <summary>Stops a check, and gives a review back.</summary>
     private void Drop()
@@ -145,7 +156,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
     private string? Why(ProjectWork work, bool seed) => _project is not { } project ? "No project is open."
         : _projects.WhyNot(project, _workspace, work) ?? (seed && project.Seed is null ? "The project has no seed." : null);
 
-    public bool Can(ProjectWork work, bool seed) => _project is not null && !Closing && Stage is not (PlanStage.Checking or PlanStage.Running) && Why(work, seed) is null;
+    public bool Can(ProjectWork work, bool seed) => _project is not null && !Closing && Stage is not (PlanStage.Checking or PlanStage.Sending or PlanStage.Running) && Why(work, seed) is null;
 
     public void ApplySeed() => Begin(ProjectWork.ApplyPlan, _project?.Seed, true);
     public void WriteSeed() => Begin(ProjectWork.WriteSeed, null, true);
@@ -161,7 +172,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
         if (!Inside(path, project.Folder))
         {
             Drop();
-            Turn(PlanStage.Outcome, OutcomeView.NotChecked(this, "That file can't be applied from here", new(Failure.Refused, $"A plan has to be in the project's folder, {project.Folder}.", "Move it there, or apply it in the terminal."), Back, null, _frame.SignInWithAdmin), into: true);
+            Turn(PlanStage.Outcome, OutcomeView.NotChecked(this, "That file can't be applied from here", new(Failure.Refused, $"A plan has to be in the project's folder, {project.Folder}.", _workspace is { Environment.Url.IsLoopback: true } ? "Move it there, or apply it in the terminal." : "Move it there."), Back, null, _frame.SignInWithAdmin), into: true);
             return;
         }
         Start(ProjectWork.ApplyPlan, path);
@@ -171,7 +182,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
 
     private void Allow(ProjectWork work, bool seed, Action run)
     {
-        if (Stage is PlanStage.Checking or PlanStage.Running) { _frame.Say("One thing at a time. Wait for this one, or stop it."); return; }
+        if (Stage is PlanStage.Checking or PlanStage.Sending or PlanStage.Running) { _frame.Say("One thing at a time. Wait for this one, or stop it."); return; }
         if (!Can(work, seed)) { Back(); return; }
         _allowed(() => { if (Can(work, seed)) { run(); } });
     }
@@ -190,16 +201,17 @@ public sealed class PlanView : UserPanel, IWorkHelp
         }
     }
 
-    private void Start(ProjectWork work, string? plan)
+    /// <param name="publish">False tries and applies a plan without publishing it.</param>
+    private void Start(ProjectWork work, string? plan, bool publish = true)
     {
         if (_project is not { } project || _workspace is not { } workspace) { return; }
         var name = workspace.Environment.Name;
         var seed = plan is not null && plan == project.Seed;
         _ = CheckAsync(project, work switch
         {
-            ProjectWork.Reset => new(work, null, "Reset the content", $"Checking the reset of {name}", $"Resetting the content of {name}", workspace),
-            ProjectWork.WriteSeed => new(work, null, "Write into the seed", $"Looking at what {name} would change in the seed", "Writing into the seed", workspace),
-            _ => new(work, plan, seed ? "Apply the seed" : "Apply a plan", $"Checking the {(seed ? "seed" : "plan")} in {name}", $"Applying the {(seed ? "seed" : "plan")} to {name}", workspace),
+            ProjectWork.Reset => new(work, null, "Reset the content", $"Checking the reset of {name}", $"Resetting the content of {name}", workspace, true),
+            ProjectWork.WriteSeed => new(work, null, "Write into the seed", $"Looking at what {name} would change in the seed", "Writing into the seed", workspace, true),
+            _ => new(work, plan, seed ? "Apply the seed" : "Apply a plan", $"Checking the {(seed ? "seed" : "plan")} in {name}", $"Applying the {(seed ? "seed" : "plan")} to {name}", workspace, publish),
         });
     }
 
@@ -217,7 +229,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
         {
             var review = await Task.Run(async () =>
             {
-                var made = await _projects.CheckAsync(project, job.Of, job.Work, job.Plan, ct);
+                var made = await _projects.CheckAsync(project, job.Of, job.Work, job.Plan, ct, job.Publish);
                 if (!ct.IsCancellationRequested) { return made; }
                 // Nobody waits for it, and the window may be gone.
                 _projects.Leave(made);
@@ -225,34 +237,78 @@ public sealed class PlanView : UserPanel, IWorkHelp
             }, CancellationToken.None);
             if (mine != _checking) { _projects.Leave(review); return; }
             (_checking, _review) = (null, review);
-            Turn(PlanStage.Review, new ReviewView(review, this, _doubts.Contains(job.Work), typed => _ = RunAsync(job), Back, () => Again(job), job.Title, Shown(job.Plan)));
-            if (!IsEffectivelyVisible) { _frame.Say($"{job.Title}: the review is ready"); }
+            Ready(job, review);
         }
-        catch (Exception e)
-        {
-            var problem = e as DevToolsException ?? new(Failure.Unexpected, e.Message);
-            if (problem.MayHaveRun)
-            {
-                // This must be told whatever the person has done since.
-                if (_workspace == job.Of) { _doubts.Add(job.Work); }
-                _frame.Written();
-                if (mine != _checking) { _frame.Say($"{job.Title}: the check may itself have been carried out. Look at the content."); return; }
-                _checking = null;
-                Turn(PlanStage.Outcome, OutcomeView.MayHaveRun(this, new(job.Title, "{}"), job.Of.Environment.Name, problem, Back, job.Work));
-                return;
-            }
-            if (mine != _checking) { return; }
-            _checking = null;
-            if (Lost(problem)) { return; }
-            var what = job.Work switch { ProjectWork.Reset => "The content can't be reset", ProjectWork.WriteSeed => "The seed can't be written", _ => job.Plan == project.Seed ? "The seed can't be applied" : "The plan can't be applied" };
-            Turn(PlanStage.Outcome, OutcomeView.NotChecked(this, what, problem, Back, () => Again(job), _frame.SignInWithAdmin));
-            if (!IsEffectivelyVisible) { _frame.Say(what); }
-        }
+        catch (Exception e) { Failed(job, mine, e, null); }
         finally { _frame.Update(); }
     }
 
+    private void Ready(Job job, Review review)
+    {
+        var files = review.Sends.Count > 0;
+        Turn(PlanStage.Review, new ReviewView(review, this, !files && _doubts.Contains(job.Work), typed => _ = files ? SendAsync(job, review, typed) : RunAsync(job, typed), Back, () => Again(job), job.Title, Shown(job.Plan), publish: job.Publish));
+        if (!IsEffectivelyVisible) { _frame.Say($"{job.Title}: the review is ready"); }
+    }
+
+    /// <summary>Sends the files that the plan needs, which the person agreed to, and shows the plan's own review. The same files can be sent again after a stop or a failure.</summary>
+    private async Task SendAsync(Job job, Review files, string? typed)
+    {
+        if (_review != files || Stage is not (PlanStage.Review or PlanStage.Outcome) || Closing) { return; }
+        // The page of a failure may have stood for a while.
+        if (ReviewView.Clock.GetUtcNow() >= files.Until) { Again(job); return; }
+        var (mine, ended) = (_checking = new(), _ended = new(TaskCreationOptions.RunContinuationsAsynchronously));
+        _since = ProjectPlace.Clock.GetUtcNow();
+        Turn(PlanStage.Sending, Waiting(Sends, StopWaiting));
+        try
+        {
+            var review = await Task.Run(() => _projects.SendFilesAsync(files, typed, mine.Token), CancellationToken.None);
+            if (mine != _checking) { _projects.Leave(review); return; }
+            LeaveReview();
+            (_checking, _review) = (null, review);
+            Ready(job, review);
+        }
+        catch (Exception e) { Failed(job, mine, e, files, typed); }
+        finally { _frame.Update(); ended.SetResult(false); }
+    }
+
+    /// <summary>There is no review of the work. After a sending, some of the files may be at the host.</summary>
+    /// <param name="files">The review of the files that were being sent.</param>
+    /// <param name="typed">What the person typed to agree to that.</param>
+    private void Failed(Job job, CancellationTokenSource mine, Exception e, Review? files, string? typed = null)
+    {
+        var problem = e as DevToolsException ?? new(Failure.Unexpected, e.Message);
+        if (Advice(job, problem.Hint) != problem.Hint) { problem = new(problem.Failure, problem.Message, null, problem) { Errors = problem.Errors, NeedsAdmin = problem.NeedsAdmin, NeedsApproval = problem.NeedsApproval, MayHaveRun = problem.MayHaveRun }; }
+        if (problem.MayHaveRun)
+        {
+            // This must be told whatever the person has done since.
+            if (_workspace == job.Of) { _doubts.Add(job.Work); }
+            _frame.Written();
+            if (mine != _checking) { _frame.Say($"{job.Title}: the check may itself have been carried out. Look at the content."); return; }
+            Drop();
+            Turn(PlanStage.Outcome, OutcomeView.MayHaveRun(this, new(job.Title, "{}"), job.Of.Environment.Name, problem, Back, job.Work));
+            return;
+        }
+        if (mine != _checking) { return; }
+        _checking = null;
+        if (Lost(problem)) { return; }
+        // A refusal needs a new look at the files. Anything else may go better with the same ones.
+        var (stopped, same) = (files is not null && mine.IsCancellationRequested, files is not null && (mine.IsCancellationRequested || problem.Failure != Failure.Refused && problem.Errors.Count == 0));
+        if (stopped) { problem = new(Failure.Unexpected, $"Sending the files to {files!.Environment.Name} was stopped."); }
+        if (!same) { LeaveReview(); }
+        var what = job.Work switch { ProjectWork.Reset => "The content can't be reset", ProjectWork.WriteSeed => "The seed can't be written", _ when stopped => "The plan wasn't tried", _ => job.Plan == _project?.Seed ? "The seed can't be applied" : "The plan can't be applied" };
+        Turn(PlanStage.Outcome, OutcomeView.NotChecked(this, what, problem, Back, () => Again(job), _frame.SignInWithAdmin, () => Again(job with { Publish = false }), Login(problem), files, same ? () => _ = SendAsync(job, files!, typed) : null));
+        if (!IsEffectivelyVisible) { _frame.Say(what); }
+    }
+
+    /// <summary>A hint, unless it says to run the work in a terminal somewhere that isn't this machine. There it would go around the review.</summary>
+    private static string? Advice(Job job, string? hint) => !job.Of.Environment.Url.IsLoopback && hint?.StartsWith("Run it in a terminal", StringComparison.Ordinal) == true ? null : hint;
+
+    /// <summary>The command in a hint that signs the project's CLI in.</summary>
+    private string? Login(DevToolsException problem) =>
+        _project?.Tool is { } tool && problem.Hint is { } hint && hint.IndexOf($"{tool.Command} login --env ", StringComparison.Ordinal) is >= 0 and var at ? hint[at..] : null;
+
     /// <summary>The same work once more, when it can still be done.</summary>
-    private void Again(Job job) { if (Can(job.Work, job.Plan is null || job.Plan == _project?.Seed)) { Start(job.Work, job.Plan); } else { Back(); } }
+    private void Again(Job job) { if (Same(job) && Can(job.Work, job.Plan is null || job.Plan == _project?.Seed)) { Start(job.Work, job.Plan, job.Publish); } else { Back(); } }
 
     /// <summary>Goes back to the rows, which ends a review.</summary>
     private void Back() { Drop(); Turn(PlanStage.Rows, into: true); }
@@ -261,7 +317,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
     private sealed class Told(Action<WorkStep> tell) : IProgress<WorkStep> { public void Report(WorkStep value) => tell(value); }
 
     /// <summary>Does what the person agreed to. The same review runs again after an answer that never came.</summary>
-    private async Task RunAsync(Job job)
+    private async Task RunAsync(Job job, string? typed)
     {
         if (_review is not { } review || Stage is not (PlanStage.Review or PlanStage.Outcome) || Closing) { return; }
         var (waiting, ended) = (_waiting = new(), _ended = new(TaskCreationOptions.RunContinuationsAsynchronously));
@@ -269,7 +325,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
         Turn(PlanStage.Running, Waiting(job.Running, StopWaiting));
         var told = new Told(step => Dispatcher.UIThread.Post(() => { if (_waiting == waiting) { _step = step; Tell(); } }));
         Outcome outcome;
-        try { outcome = await Task.Run(() => _projects.RunAsync(review, waiting.Token, told), CancellationToken.None); }
+        try { outcome = await Task.Run(() => _projects.RunAsync(review, typed, waiting.Token, told), CancellationToken.None); }
         // A failure is an outcome by the contract. One that comes otherwise says nothing of what was done.
         catch (Exception e) { outcome = new Outcome.Unknown(e is OperationCanceledException ? "The waiting stopped before there was an answer." : e.Message); }
         _waiting = null;
@@ -278,20 +334,21 @@ public sealed class PlanView : UserPanel, IWorkHelp
         if (!unknown || _away) { LeaveReview(); }
         if (job.Work != ProjectWork.WriteSeed && (outcome is Core.Outcome.Done or Core.Outcome.Unknown || outcome.SeedNotApplied)) { _frame.Written(); }
         _told = outcome is Core.Outcome.Done or Core.Outcome.Unknown || outcome.SeedNotApplied;
-        void Seed() { Back(); ApplySeed(); }
+        // Another environment may be open by now, and the seed isn't for that one.
+        void Seed() { var same = Same(job); Back(); if (same) { ApplySeed(); } }
         void SignIn() => _frame.SignInWithAdmin();
         Turn(PlanStage.Outcome, outcome switch
         {
             Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, run => { if (Same(job)) { _frame.Run(new("runs.get", $"{{\"run\":\"{run}\"}}")); } }, _ => { }, _frame.Browse, job.Title, Seed),
-            Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, false, Back, SignIn, r.SeedNotApplied, Seed),
+            Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, false, Back, SignIn, r.SeedNotApplied, Seed, unpublished: job.Work == ProjectWork.ApplyPlan ? () => Again(job with { Publish = false }) : null, command: Login(r.Problem)),
             Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, false, Back, () => Again(job), job.Work),
-            Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, _review is null ? null : () => _ = RunAsync(job), job.Title),
+            Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u with { Hint = Advice(job, u.Hint) }, Back, _review is null ? null : () => _ = RunAsync(job, typed), job.Title),
             _ => throw new InvalidOperationException(),
         });
         if (!IsEffectivelyVisible) { _frame.Say($"{job.Title}: {Outcome?.Heading}"); }
         _frame.Update();
-        // Only what is done whole lets the window close by itself.
-        ended.SetResult(outcome is Core.Outcome.Done { SeedNotApplied: false });
+        // Only what is done whole, and as the review said, lets the window close by itself.
+        ended.SetResult(outcome is Core.Outcome.Done { SeedNotApplied: false, Answer.State: not { Tone: Tone.Bad } });
         // The host no longer knows the person, and what came of the reset is seen first.
         if (outcome is Core.Outcome.Refused { SeedNotApplied: false, Problem: { Failure: Failure.NotSignedIn } lost } && Same(job)) { Lost(lost); }
     }
@@ -326,7 +383,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
             case ReviewView r: r.Back(); r.Enter(); break;
             case OutcomeView o: o.Back(); o.Enter(); break;
             case Aronia.DevTools.Notice: _stop?.Focus(NavigationMethod.Directional); break;
-            case ScrollViewer { Content: Border { Child: { } rows } }: Stops.In(rows).FirstOrDefault()?.Focus(NavigationMethod.Directional); break;
+            case Grid: Stops.In(_rows).FirstOrDefault()?.Focus(NavigationMethod.Directional); break;
         }
     }
 
@@ -334,6 +391,8 @@ public sealed class PlanView : UserPanel, IWorkHelp
     {
         // Each page has its own, since a control has one parent.
         foreach (var part in (Control[])[_said, _time]) { (part.Parent as Panel)?.Children.Remove(part); }
+        // It is beside nothing else, so its lines would never break by themselves.
+        _said.MaxWidth = 460;
         _stop = Ui.Button("Stop", stop);
         _stop.HorizontalAlignment = HorizontalAlignment.Left;
         return new(heading, null, Ui.Down(12, Ui.Down(4, _said, _time), _stop));
@@ -341,16 +400,23 @@ public sealed class PlanView : UserPanel, IWorkHelp
 
     private void Tick()
     {
-        _clock.IsEnabled = Stage is PlanStage.Checking or PlanStage.Running && TopLevel.GetTopLevel(this) is not null;
+        _clock.IsEnabled = Stage is (PlanStage.Checking or PlanStage.Sending or PlanStage.Running) && TopLevel.GetTopLevel(this) is not null;
         Tell();
     }
 
     /// <summary>What goes on, for how long, and what stopping it means now.</summary>
     private void Tell()
     {
-        if (Stage is not (PlanStage.Checking or PlanStage.Running)) { return; }
+        if (Stage is not (PlanStage.Checking or PlanStage.Sending or PlanStage.Running)) { return; }
         _time.Text = $"for {ProjectPlace.For(ProjectPlace.Clock.GetUtcNow() - _since)}";
         if (Stage == PlanStage.Checking) { _said.Text = "This tries it, and keeps nothing of it. The review comes next."; return; }
+        if (Sending)
+        {
+            var going = _checking is { IsCancellationRequested: false };
+            _stop!.IsVisible = going;
+            _said.Text = !going ? "It is stopping." : $"{HostFiles.Size(_review?.Sends.Sum(f => f.Size) ?? 0)} in all. This can take up to half an hour. Then the plan is tried, and its own review comes next.\nIf you stop it now: Some files may have been sent. The host removes files that nothing uses after a day.";
+            return;
+        }
         var stopped = _waiting is not { IsCancellationRequested: false };
         _stop!.IsVisible = !stopped && !Closing;
         _said.Text = string.Join('\n', new[]
@@ -367,7 +433,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
     private void Rows()
     {
         if (Stage != PlanStage.Rows) { return; }
-        var (environment, up) = _host();
+        var (local, up) = _host();
         List<Row> rows =
         [
             new(ProjectWork.ApplyPlan, true, "Apply the seed", "Adds what is missing, and puts back what was changed in the seed's own entries. Other entries stay.", Shown(_project?.Seed), "Check the seed", ApplySeed),
@@ -376,41 +442,40 @@ public sealed class PlanView : UserPanel, IWorkHelp
             new(ProjectWork.Reset, true, "Reset the content", "Deletes all content here and applies the seed. Users, sign-ins and uploaded files stay.", null, "Check the reset", Reset),
         ];
         var why = rows.Select(r => Why(r.Work, r.Seed)).ToList();
-        // What stands in the way of all of them is said once, above them.
-        var all = why.Distinct().Count() == 1 ? why[0] : null;
-        var open = environment is not null && _workspace is { } w && w.Environment.Url == environment.Url ? w : null;
-        var made = $"{_project?.Folder} {_project?.Seed} {environment} {open?.EnvironmentKind} {up} {string.Join('|', why)}";
+        // When nothing can be done it is said once, above all of them. Another plan needs the least, so what is in its way is in the way of all.
+        var all = why.All(w => w is not null) ? why[1] : null;
+        var go = up && local is not null && _project?.Tool is not null && _workspace?.Environment.Url != local.Url ? local : null;
+        var made = $"{_project?.Folder} {_project?.Seed} {_workspace?.Environment} {_workspace?.EnvironmentKind} {_workspace?.Actor} {go} {string.Join('|', why)}";
         if (made == _made) { return; }
         _made = made;
         var focused = IsKeyboardFocusWithin;
 
-        var name = new WrapPanel { ItemSpacing = 10, LineSpacing = 0 };
-        if (environment is null) { name.Children.Add(Ui.Text("This project has no environment on this machine", 15, weight: FontWeight.SemiBold, wrap: true)); }
-        else
-        {
-            name.Children.Add(Ui.Text(environment.Name, 17, weight: FontWeight.SemiBold));
-            name.Children.Add(Ui.Text(open is null ? "not open" : environment.Url.IsLoopback ? $"{open.EnvironmentKind}, on this machine" : open.EnvironmentKind, 13.5, Ui.Ink2));
-            name.Children.Add(Ui.Text(environment.Url.Authority, 12.5, Ui.Ink3, mono: true));
-            foreach (var part in name.Children) { part.VerticalAlignment = VerticalAlignment.Center; }
-        }
-        var page = Ui.Down(0, name.Margin(0, 0, 0, 8));
+        var page = Ui.Down(0);
+        _rows = page;
         if (all is not null)
         {
+            var sign = Ui.Icon(Ui.Warning, Ui.Warn, 14);
+            sign.VerticalAlignment = VerticalAlignment.Top;
             var words = Ui.Down(8, Ui.Selectable(all, 13.5, Ui.Ink));
-            if (open is null && up && environment is not null && _project?.Tool is not null)
-            {
-                var go = Ui.Button($"Open {environment.Name}", () => _frame.Open(environment), true);
-                go.HorizontalAlignment = HorizontalAlignment.Left;
-                words.Children.Add(go);
-            }
-            page.Children.Add(new Border { Child = Ui.Cells("Auto,*", "Auto", Sign().At(), words.At(1)), Background = Ui.WarnSoft, CornerRadius = new(6), Padding = new(12, 9) }.Margin(0, 0, 0, 6));
+            if (go is not null) { words.Children.Add(Open(go, true)); }
+            page.Children.Add(new Border { Child = Ui.Cells("Auto,*", "Auto", sign.Margin(0, 2, 7).At(), words.At(1)), Background = Ui.WarnSoft, CornerRadius = new(6), Padding = new(12, 9) }.Margin(0, 0, 0, 6));
         }
         for (var i = 0; i < rows.Count; i++)
         {
-            var (row, reason) = (rows[i], why[i]);
+            var (row, reason, border) = (rows[i], why[i], new Thickness(0, page.Children.Count == 0 || i == 0 ? 0 : 1, 0, 0));
+            if (reason is not null && all is null)
+            {
+                // What can't be done here has one line, together with the next when the reason is the same.
+                var title = row.Title;
+                while (i + 1 < rows.Count && why[i + 1] == reason) { title += $" and {char.ToLowerInvariant(rows[++i].Title[0])}{rows[i].Title[1..]}"; }
+                var said = Ui.Down(2, Ui.Text(title, 13, Ui.Ink2, FontWeight.Medium, wrap: true), Ui.Selectable(reason, 13, Ui.Ink3));
+                var off = Ui.Cells("*,Auto", "Auto", said.At());
+                if (go is not null && row.Work != ProjectWork.ApplyPlan) { off.Children.Add(Open(go, false).Margin(16).At(1)); }
+                page.Children.Add(Ui.Box(off, padding: new(0, 9), border: border).Named(title));
+                continue;
+            }
             var words = Ui.Down(3, Ui.Text(row.Title, 14, weight: FontWeight.SemiBold), Ui.Text(row.About, 13, Ui.Ink2, wrap: true));
             if (row.Path is not null) { words.Children.Add(Ui.Text(row.Path, 12, Ui.Ink3, mono: true)); }
-            if (reason is not null && all is null) { words.Children.Add(Ui.Cells("Auto,*", "Auto", Sign().At(), Ui.Selectable(reason, 13, Ui.Warn).At(1)).Margin(0, 2, 0, 0)); }
             var line = Ui.Cells("*,Auto", "Auto", words.At());
             if (reason is null)
             {
@@ -418,19 +483,27 @@ public sealed class PlanView : UserPanel, IWorkHelp
                 button.VerticalAlignment = VerticalAlignment.Center;
                 line.Children.Add(button.Margin(16).At(1));
             }
-            page.Children.Add(Ui.Box(line, padding: new(0, 11), border: new(0, i == 0 && all is not null ? 0 : 1, 0, 0)).Named(row.Title));
+            page.Children.Add(Ui.Box(line, padding: new(0, 11), border: border).Named(row.Title));
         }
         var wide = Ui.Cells("*", "Auto", page.At());
         // As wide as there is room for, and beside the left edge.
         wide.ColumnDefinitions[0].MaxWidth = 860;
-        Content = Ui.Scroll(wide, new(18, 14, 24, 20));
+        var content = Ui.Cells("*", "Auto,*", Ui.Scroll(wide, new(18, 8, 24, 20)).At(0, 1));
+        if (_workspace is { } open) { content.Children.Add(Danger.Of(open.EnvironmentKind, open.Environment).Band(open.Actor, "Everything here has a review first.").At()); }
+        Content = content;
         if (focused) { Enter(); }
-        static Control Sign() { var sign = Ui.Icon(Ui.Warning, Ui.Warn, 14); sign.VerticalAlignment = VerticalAlignment.Top; return sign.Margin(0, 2, 7); }
+
+        Tap Open(EnvironmentRef environment, bool main)
+        {
+            var button = Ui.Button($"Open {environment.Name}", () => _frame.Open(environment), main);
+            (button.HorizontalAlignment, button.VerticalAlignment) = (HorizontalAlignment.Left, VerticalAlignment.Center);
+            return button;
+        }
     }
 
     private void OnEscape(object? sender, KeyEventArgs e)
     {
-        if (e.Handled || e.Key != Key.Escape || e.KeyModifiers != KeyModifiers.None || Stage is PlanStage.Rows or PlanStage.Running) { return; }
+        if (e.Handled || e.Key != Key.Escape || e.KeyModifiers != KeyModifiers.None || Stage is PlanStage.Rows or PlanStage.Sending or PlanStage.Running) { return; }
         e.Handled = true;
         Back();
     }

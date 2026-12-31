@@ -40,9 +40,12 @@ public sealed class LocalProjects : IProjects
 
     public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) => PlanWork.WhyNot(project, workspace, work);
 
-    public Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct) => _plans.CheckAsync(project, workspace, work, plan, ct);
+    public Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct, bool publish = true) =>
+        _plans.CheckAsync(project, workspace, work, plan, ct, publish);
 
-    public Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null) => _plans.RunAsync(review, ct, progress);
+    public Task<Review> SendFilesAsync(Review review, string? typedName, CancellationToken ct) => _plans.SendFilesAsync(review, typedName, ct);
+
+    public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<WorkStep>? progress = null) => _plans.RunAsync(review, typedName, ct, progress);
 
     public void Leave(Review review) => _plans.Leave(review);
 }

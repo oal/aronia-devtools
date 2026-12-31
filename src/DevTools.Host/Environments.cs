@@ -140,6 +140,22 @@ public sealed class Environments : IEnvironments
         }
     }
 
+    public async Task<ISource> SourceAsync(EnvironmentRef environment, CancellationToken ct)
+    {
+        // The CLI sends it to both sides of a push. A token is one host's own, so that gives each of them the other's sign-in, and only a development token could work at both.
+        if (_context.GetEnvironmentVariable("ARONIA_TOKEN") is { Length: > 0 })
+        {
+            throw new DevToolsException(Failure.Refused, $"ARONIA_TOKEN is set, which is one sign-in for every environment, so {environment.Name} and the one that is open would get each other's. Nothing was sent.",
+                "Start this program without ARONIA_TOKEN, and sign in to both.");
+        }
+        _ = Task.Run(() => SourceFeed.DeleteLeftOvers(Path.GetTempPath(), DateTime.UtcNow), CancellationToken.None);
+        // Its own token and session: a sign-in that is refreshed for one host never reaches the other.
+        var agent = Agent;
+        var tokens = new TokenSource(_context, environment.Url, agent, environment.Name);
+        var token = await tokens.AcquireAsync(ct).ConfigureAwait(false);
+        return new SourceFeed(environment, token, agent, _context.CreateHttpHandler(), tokens.RefreshAsync, timeout: _context.HttpTimeout);
+    }
+
     /// <summary>Signs a person in through the browser (or the local developer on loopback) and stores the user's token as the CLI does.</summary>
     public async Task SignInAsync(EnvironmentRef environment, bool admin, CancellationToken ct)
     {

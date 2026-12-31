@@ -6,7 +6,7 @@ using Xunit;
 
 namespace DevTools.Host.Tests;
 
-public sealed class PlanWorkTests : IAsyncDisposable
+public sealed partial class PlanWorkTests : IAsyncDisposable
 {
     private const string Meta = "\"environment\":{\"name\":\"local\",\"kind\":\"development\"}";
     private const string NoChange = """{"changeset":null,"steps":[{"index":0,"action":"create","entry":"e0","outcome":"unchanged"}],"published":false,"dryRun":true,"run":null,"warnings":[]}""";
@@ -71,6 +71,15 @@ public sealed class PlanWorkTests : IAsyncDisposable
             return Task.FromResult(Outcomes.Count > 0 ? Outcomes.Dequeue()(ct) : new Outcome.Done(Answers.Read("system.reset", """{"entries":7,"dryRun":false}""")));
         }
         private void Note(string call) => File.AppendAllText(Path.Combine(folder, "calls"), $"[\"{call}\"]\n");
+        /// <summary>The hashes of what it has, and what it is asked for.</summary>
+        public HashSet<string> Files { get; } = [];
+        public List<string> AskedFor { get; } = [];
+        public string? ActorId { get; set; } = "p1";
+        public Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct)
+        {
+            lock (AskedFor) { AskedFor.Add(sha256); }
+            return Task.FromResult(Files.Contains(sha256) ? new HostFile(sha256, "a", "image/png", 1) : null);
+        }
         public string HostVersion => "";
         public string Actor { get; set; } = "Kari (aronia-cli)";
         public IReadOnlyList<string> Locales => [];
@@ -129,7 +138,7 @@ public sealed class PlanWorkTests : IAsyncDisposable
     private static string? Token(string[] call) => Array.IndexOf(call, "--confirm") is > 0 and var at ? call[at + 1] : null;
 
     private Task<Review> CheckAsync(ProjectWork work, CancellationToken ct = default) => _work.CheckAsync(_project, _host, work, work == ProjectWork.ApplyPlan ? _seed : null, ct);
-    private Task<Outcome> RunAsync(Review review, CancellationToken ct = default, Action<WorkStep>? then = null) => _work.RunAsync(review, ct, new Steps(_steps, then));
+    private Task<Outcome> RunAsync(Review review, CancellationToken ct = default, Action<WorkStep>? then = null) => _work.RunAsync(review, null, ct, new Steps(_steps, then));
     private async Task<Review> TriedAsync(string data = Changes, string meta = "")
     {
         Answered("try", data, meta);
@@ -161,7 +170,8 @@ public sealed class PlanWorkTests : IAsyncDisposable
         _host.EnvironmentKind = kind;
         _host.Environment = _host.Environment with { Url = new(address) };
         var project = _project with { Environments = [new("local", new(address), null, true)] };
-        foreach (var work in Enum.GetValues<ProjectWork>())
+        Assert.Null(PlanWork.WhyNot(project, _host, ProjectWork.ApplyPlan));
+        foreach (var work in new[] { ProjectWork.Reset, ProjectWork.WriteSeed })
         {
             var said = PlanWork.WhyNot(project, _host, work);
             if (why is null) { Assert.Null(said); } else { Assert.Contains(why, said, StringComparison.Ordinal); }
@@ -174,8 +184,9 @@ public sealed class PlanWorkTests : IAsyncDisposable
         string? Why(Project project, IWorkspace? workspace = null, ProjectWork work = ProjectWork.ApplyPlan) => PlanWork.WhyNot(project, workspace, work);
         Assert.Equal("None here.", Why(_project with { Tool = null, ToolProblem = new(Failure.NotFound, "None here.") }, _host));
         Assert.Equal("The environment isn't open.", Why(_project));
-        Assert.Contains("isn't the project's local one", Why(_project with { Environments = [new("local", new("http://localhost:9/"), null, false)] }, _host), StringComparison.Ordinal);
-        Assert.Contains("no local environment", Why(_project with { Environments = [new("here", _host.Environment.Url, null, false)] }, _host), StringComparison.Ordinal);
+        Assert.Contains("isn't one of the project's", Why(_project with { Environments = [new("local", new("http://localhost:9/"), null, false)] }, _host), StringComparison.Ordinal);
+        Assert.Contains("isn't the project's local one", Why(_project with { Environments = [new("local", new("http://localhost:9/"), null, false)] }, _host, ProjectWork.Reset), StringComparison.Ordinal);
+        Assert.Contains("no local environment", Why(_project with { Environments = [new("here", _host.Environment.Url, null, false)] }, _host, ProjectWork.Reset), StringComparison.Ordinal);
         Assert.Null(Why(_project with { Seed = null }, _host));
         foreach (var work in new[] { ProjectWork.Reset, ProjectWork.WriteSeed })
         {
@@ -224,8 +235,8 @@ public sealed class PlanWorkTests : IAsyncDisposable
     {
         var review = await TriedAsync();
         var other = new PlanWork(_fake.Runner, new PlanCopy.Rules { Root = _copies });
-        await Assert.ThrowsAsync<ArgumentException>(() => other.RunAsync(review, default, null));
-        await Assert.ThrowsAsync<ArgumentException>(() => _work.RunAsync(new ResetReview { Environment = review.Environment, EnvironmentKind = "development", Operation = review.Operation, Call = review.Call, Preview = review.Preview, Consent = Consent.Enter, Until = review.Until }, default, null));
+        await Assert.ThrowsAsync<ArgumentException>(() => other.RunAsync(review, null, default, null));
+        await Assert.ThrowsAsync<ArgumentException>(() => _work.RunAsync(new ResetReview { Environment = review.Environment, EnvironmentKind = "development", Operation = review.Operation, Call = review.Call, Preview = review.Preview, Consent = Consent.Enter, Until = review.Until }, null, default, null));
         other.Leave(review);
         Assert.Single(Directory.GetFileSystemEntries(_copies));
         _work.Leave(review);
@@ -256,7 +267,7 @@ public sealed class PlanWorkTests : IAsyncDisposable
     public async Task What_deletes_or_isn_t_known_stands_first_and_asks_for_attention()
     {
         var steps = new[] { "unchanged", "created", "deleted", "updated", "unpublished", "moved", "somethingNew" };
-        var review = await TriedAsync($$"""{"steps":[{{string.Join(",", steps.Select((o, i) => $$"""{"index":{{i}},"action":"set","entry":"e{{i}}","outcome":"{{o}}"}"""))}}],"published":true,"run":null,"warnings":[]}""");
+        var review = await TriedAsync($$"""{"steps":[{{string.Join(",", steps.Select((o, i) => $$"""{"index":{{i}},"action":"set","entry":"e{{i}}","outcome":"{{o}}"}"""))}}],"published":true,"dryRun":true,"run":null,"warnings":[]}""");
         var section = PlaceSample.Section<RecordsSection>(review.Preview, "steps");
         var at = section.Columns.ToList().FindIndex(c => c.Key == "outcome");
         Assert.Equal([("deleted", Tone.Attention), ("unpublished", Tone.Attention), ("somethingNew", Tone.Attention), ("created", Tone.Plain), ("updated", Tone.Plain), ("moved", Tone.Plain), ("unchanged", Tone.Quiet)],
@@ -266,7 +277,7 @@ public sealed class PlanWorkTests : IAsyncDisposable
     [Fact]
     public async Task A_step_shows_its_entrys_name_first_when_the_host_gives_it()
     {
-        var review = await TriedAsync("""{"steps":[{"index":0,"action":"create","entry":"e0","outcome":"unchanged","type":"author","key":null,"title":null},{"index":1,"action":"create","entry":"e1","outcome":"updated","type":"article","key":"hello","title":"Hello"}],"published":true,"run":null,"warnings":[]}""");
+        var review = await TriedAsync("""{"steps":[{"index":0,"action":"create","entry":"e0","outcome":"unchanged","type":"author","key":null,"title":null},{"index":1,"action":"create","entry":"e1","outcome":"updated","type":"article","key":"hello","title":"Hello"}],"published":true,"dryRun":true,"run":null,"warnings":[]}""");
         var section = PlaceSample.Section<RecordsSection>(review.Preview, "steps");
         Assert.Equal(["title", "outcome", "type", "key", "action", "entry", "index"], section.Columns.Select(c => c.Key));
         Assert.Equal(["Hello", "updated", "article", "hello", "create", "e1", "1"], section.Records[0].Cells.Select(c => c.Text));

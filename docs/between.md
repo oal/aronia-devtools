@@ -4,7 +4,7 @@ The design of step 6 of [the plan](plan.md). The plan's rules for writing hold h
 
 ## Decisions
 
-**1. The window writes only to the environment that is open.** The other environment in a push is a source, and is only read. So the red frame, the band and the typed name are always about the target. A push started from the source opens the target first, with the usual question about unsaved text. A class, `SourceFeed`, holds the source's session and offers three GETs: `system.status`, `sync.changes` and a file.
+**1. The window writes only to the environment that is open.** The other environment in a push is a source, and is only read. So the red frame, the band and the typed name are always about the target. A push started from the source opens the target first, with the usual question about unsaved text. A class, `SourceFeed`, holds the source's session and offers three GETs: `system.status`, `sync.changes` and a file. Its handler lets nothing but a GET through. Only renewing its sign-in posts, to the host that gave the sign-in.
 
 **2. Where each command goes**
 
@@ -37,6 +37,8 @@ All six make sense in a window. `tree --drafts` is left out, since unpublished p
 
 **It is refused before anything is sent** when the two have the same address or the same database id, or when either is restored. A restored copy has the original's id, and a host accepts a push to itself. Another schema, or a target that doesn't list the sender in `Aronia:Sync:PushFrom`, is refused by the host, and its hint is shown. A sync changeset that already waits for approval ends the check with a link to it.
 
+**`ARONIA_TOKEN` stops a push.** It is one sign-in for every environment, and the CLI sends it to both sides. Here the source would get the token of the environment that is written to, so a source isn't opened while it is set.
+
 **The review** says, in this order:
 
 - where it comes from, and that this is only read
@@ -49,11 +51,20 @@ All six make sense in a window. `tree --drafts` is left out, since unpublished p
 
 "Take local's version" is offered only when entries were left out, and "Send everything again" only when there is nothing to send or the host refuses the cursor. Either makes a new review. An entry that was left out isn't sent by the next push, since the cursor has passed it. The review says so.
 
-**What was reviewed is what is sent.** The pages are kept in memory as bytes and sent as they are. Past 5,000 entries or 32 MB the review says how far it read, and the rest goes on under the same review, as a pull does.
+**There is nothing to send** when the source has published nothing since the last push, or when the target has all of it already or leaves all of it out. An entry that is the same in both isn't named by the host, and the review calls it "unchanged".
 
-**The run** sends a page, sends the files it lacks, sends the page again, and ends with `finish` until the host has no more. A file's hash is checked while it is read from the source, before its last block goes out.
+"Send everything again" beside an open sync changeset makes another one. The host then leaves out the entries that are in the old one, and the review says so.
+
+**What was reviewed is what is sent.** The pages are kept in memory as bytes and sent as they are. Past 5,000 entries, 32 MB or 200 pages the review says how far it read, and the rest goes on under the same review, as a pull does.
+
+**The run** sends a page, sends the files it lacks, sends the page again, and ends with `finish` until the host has no more. A file is first fetched whole to a private temporary folder, where its hash and length are checked while it comes, and only then sent. The folder goes when the source is closed. One that a crash left goes when a source is opened a day or more later.
 
 - **Every step has a key of its own, and so has a page that is sent again after its files.** With the old key the host answers "files are missing" again from memory.
+- A page may be 64 MB, a file is sent at most twice for a page, and a run takes at most 10,000 pages.
+- A run ends after a step or a fetched file that took more than ten minutes, as other reviews do, and a new check goes on from there.
+- An entry counts once, also when the source names it on several pages. One that the target takes out of the changeset at the end counts as left out, and not as written.
+- When someone sends the changeset to review meanwhile, the run ends and says that the rest wasn't sent.
+- When the environment is closed between two steps, nothing more is sent, and the outcome says how many steps were done.
 - The outcome links to the changeset, or to the admin for approval, and has "Back to local".
 
 ## Applying a plan elsewhere
@@ -63,6 +74,7 @@ The Content tab works for the open environment when it is one of the project's. 
 1. The private copy already has each file's hash. The window asks the host for each with a GET.
 2. If the host has them all, the dry run and its review come at once.
 3. If not, a page lists the files that trying the plan sends. The person agrees as in the plan's table, by click or by name. Then come the dry run and the plan's own review.
+4. A stop or a failure while the files are sent says that some may have been sent, and offers the same files again until their review is too old. A refusal needs a new check.
 
 So a plan with new files asks for production's name twice. When the host refuses because publishing needs approval, the page offers "Check again without publishing". The CLI gets 30 minutes when it sends files, instead of five.
 

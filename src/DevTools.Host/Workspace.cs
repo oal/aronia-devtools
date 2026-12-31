@@ -398,6 +398,8 @@ public sealed class Workspace : IWorkspace
         await ours.RefreshAsync(ct).ConfigureAwait(false);
     }
 
+    public string? ActorId => _actorId;
+
     public Task<PageBranch> PagesAsync(string site, Guid? parent, string? after, CancellationToken ct, Guid? changeset = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -434,8 +436,6 @@ public sealed class Workspace : IWorkspace
             _restored = restored ? new(true, named ? JsonValues.String(identity, "name") : null, named ? JsonValues.String(identity, "kind") : null) : new(false, null, null);
         }
     }
-
-    internal string? ActorId => _actorId;
 
     /// <summary>Whether it made the table, also one that it no longer keeps.</summary>
     internal bool Made(EntryTable table) => table.IsOf(this);
@@ -800,6 +800,13 @@ public sealed class Workspace : IWorkspace
     public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => _writer.RunAsync(review, typedName, ct, progress);
 
     public Task<Review> CheckUploadAsync(string file, CancellationToken ct, IProgress<string>? progress = null) => _writer.CheckUploadAsync(file, ct, progress);
+
+    public Task<Review> CheckPushAsync(ISource source, PushChoice choice, CancellationToken ct, IProgress<string>? progress = null) => _writer.CheckPushAsync(source, choice, ct, progress);
+
+    /// <summary>The field that titles the entries of a type here. Null when this environment doesn't have the type.</summary>
+    internal string? TitleFieldOf(string type) => _schemaTypes.TryGetValue(type, out var known) ? known.TitleField : null;
+
+    public Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct) => _writer.FindFileAsync(sha256, ct);
 
     public Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => _files.LookAsync(call, ct);
 

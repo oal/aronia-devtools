@@ -8,7 +8,7 @@ namespace Aronia.DevTools.Host;
 /// <summary>
 /// Every call of an operation: reads, dry runs and the calls a person agreed to. Nothing else may write to a host
 /// (docs/plan.md, "Rules for writing"). All that writes goes through <see cref="SendAsync"/> below. Saving.cs has the drafts, which are saved without a review,
-/// Fields.cs the review of one field in many entries, and Uploads.cs that of a file, which has no dry run.
+/// Fields.cs the review of one field in many entries, Uploads.cs that of a file, which has no dry run, and Push.cs that of another environment's content.
 /// </summary>
 internal sealed partial class Writer(EnvironmentRef environment, string environmentKind, HostSession session, Func<string, CancellationToken, Task<HostOperation>> find,
     Func<OperationCall, CancellationToken, Task<Section?>>? contents = null)
@@ -189,7 +189,13 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         }
         if (mine.Consent == Consent.Name && !string.Equals(typedName, mine.Environment.Name, StringComparison.Ordinal))
         {
-            return new Outcome.Refused(Refuse($"Type the environment's name, {mine.Environment.Name}, to run this. Nothing was sent."));
+            // An earlier call may have sent it, or some of its steps.
+            bool before;
+            lock (mine.Lock)
+            {
+                before = mine.Run is not null;
+            }
+            return new Outcome.Refused(Refuse($"Type the environment's name, {mine.Environment.Name}, to run this.{(before ? "" : " Nothing was sent.")}"));
         }
         Task<Outcome> run;
         lock (mine.Lock)
@@ -218,22 +224,23 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             Outcome outcome;
             try
             {
-                outcome = await DeliverAsync(step, ct).ConfigureAwait(false);
+                outcome = step.File is { } file ? await UploadAsync(step, file, progress, ct).ConfigureAwait(false) : await DeliverAsync(step, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested && review.Step is { MayHaveRun: false })
             {
                 // Stopped before this step was sent.
                 return steps.Stopped();
             }
+            catch (ObjectDisposedException) when (review.Step is not null)
+            {
+                // The environment was closed or another one opened. What was done before must still be told.
+                return steps.Ended(step.MayHaveRun ? Unknown(step, Closed().Message, "Look at what it changes before you check it again.") : new Outcome.Refused(Closed()));
+            }
             if (outcome is not Outcome.Done done)
             {
                 return steps.Ended(outcome);
             }
-            var end = steps.Take(done);
-            if (end is null)
-            {
-                review.Step = StepAfter(review, steps.Next);
-            }
+            var end = done.File is not null && steps is Pushing sent ? sent.TakeFile(done) : steps.Take(done);
             try
             {
                 progress?.Report(steps.Progress);
@@ -246,6 +253,28 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             {
                 return end ?? steps.Stopped();
             }
+            var began = (session.Now, session.Elapsed);
+            try
+            {
+                review.Step = steps is Pushing push ? await PushStepAsync(review, push, progress, ct).ConfigureAwait(false) : StepAfter(review, RequestOf(review.Found!, steps.Next), steps.Next);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return steps.Stopped();
+            }
+            catch (DevToolsException e)
+            {
+                return steps.Ended(new Outcome.Refused(e));
+            }
+            catch (ObjectDisposedException)
+            {
+                return steps.Ended(new Outcome.Refused(Closed()));
+            }
+            // What the next step needs may have taken long to read, or the machine slept meanwhile.
+            if (ct.IsCancellationRequested || session.Now >= began.Now + ReviewLifetime || session.Elapsed - began.Elapsed >= ReviewLifetime)
+            {
+                return steps.Stopped();
+            }
         }
     }
 
@@ -253,19 +282,22 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
     /// A later step of what a person agreed to, always with a new key. The review's age and its confirm token count for the first one only. This one has an age of its own, so
     /// that a step without an answer is only asked about when it is old, as any other call.
     /// </summary>
-    private Checked StepAfter(Checked review, OperationCall call) => new()
+    /// <param name="sending">The file, when the step is an upload.</param>
+    private Checked StepAfter(Checked review, CallRequest request, OperationCall call, Operation? operation = null, Uploading? sending = null) => new()
     {
         Maker = review.Maker,
-        Request = RequestOf(review.Found!, call),
+        Request = request,
         ConfirmToken = null,
         Made = session.Elapsed,
         Until = session.Now + ReviewLifetime,
         Environment = review.Environment,
         EnvironmentKind = review.EnvironmentKind,
-        Operation = review.Operation,
+        Operation = operation ?? review.Operation,
         Call = call,
         Preview = review.Preview,
         Consent = review.Consent,
+        File = sending,
+        Upload = sending?.File,
     };
 
     private CallRequest RequestOf(HostOperation found, OperationCall call)
@@ -512,6 +544,8 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             ? throw new DevToolsException(Failure.Refused, why) { NeedsAdmin = found.Operation.NeedsAdmin }
             : found;
     }
+
+    private DevToolsException Closed() => Refuse($"The connection to {environment.Name} was closed.");
 
     private static DevToolsException Refuse(string message) => new(Failure.Refused, message);
 

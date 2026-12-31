@@ -15,7 +15,11 @@ namespace Aronia.DevTools.Host;
 /// </summary>
 public abstract class Stepping
 {
-    private const int Most = 10_000;
+    /// <summary>How many steps one run may take, so that a host that always has more doesn't keep it going.</summary>
+    private protected virtual int Most => 10_000;
+
+    /// <summary>Whether the host may have good reasons to give the same answer twice in a row.</summary>
+    private protected virtual bool MayRepeat => false;
 
     private protected Stepping(OperationCall call) => Next = call;
 
@@ -43,11 +47,16 @@ public abstract class Stepping
     {
         var (before, answer) = (Last, Parsed(step.Answer.Json));
         Last = answer;
-        Number++;
-        Repeated &= step.Repeated;
-        return Read(answer) ?? (Number > 1 && Same(before, answer) ? Failed("The host gave the same answer twice in a row, so it doesn't get any further.")
+        Taken(step);
+        return Read(answer) ?? (Number > 1 && !MayRepeat && Same(before, answer) ? Failed("The host gave the same answer twice in a row, so it doesn't get any further.")
             : Number >= Most ? Failed("The host still has more, and that is as far as one run goes.")
             : null);
+    }
+
+    private protected void Taken(Outcome.Done step)
+    {
+        Number++;
+        Repeated &= step.Repeated;
     }
 
     /// <summary>Counts what a step did, and sets <see cref="Next"/>. Gives the outcome when nothing should follow it.</summary>
@@ -63,12 +72,12 @@ public abstract class Stepping
     private protected abstract string AfterFailure { get; }
 
     /// <summary>The outcome of the whole when a step wasn't done. That nothing was changed only holds for the first one.</summary>
-    public Outcome Ended(Outcome step) => Number == 0 ? step : step switch
+    public virtual Outcome Ended(Outcome step) => Number == 0 ? step : step switch
     {
         Outcome.Stale => new Outcome.Stale(CheckAgain),
         Outcome.Refused { Problem: var p } => new Outcome.Refused(new DevToolsException(p.Failure, $"{StepsDone} {p.Message}", p.Hint, p.InnerException)
         {
-            Errors = p.Errors, NeedsAdmin = p.NeedsAdmin, MayHaveRun = p.MayHaveRun,
+            Errors = p.Errors, NeedsAdmin = p.NeedsAdmin, MayHaveRun = p.MayHaveRun, AtSource = p.AtSource, SendAllAgain = p.SendAllAgain,
         }),
         Outcome.Unknown u => u with { Message = $"{StepsDone} This is about the next one. {u.Message}" },
         _ => step,
@@ -132,7 +141,7 @@ public abstract class Stepping
         }
     }
 
-    private protected static string? Text(JsonElement answer, string name)
+    internal static string? Text(JsonElement answer, string name)
     {
         try
         {
@@ -144,13 +153,18 @@ public abstract class Stepping
         }
     }
 
-    private protected static IEnumerable<JsonElement> Items(JsonElement answer, string name) =>
+    internal static IEnumerable<JsonElement> Items(JsonElement answer, string name) =>
         answer.ValueKind == JsonValueKind.Object && answer.TryGetProperty(name, out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray() : [];
 
-    private protected static string Count(long number, string what) => Said($"{number:N0} {what}{(number == 1 ? "" : "s")}");
-    private protected static string Said(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
+    /// <summary>The page on this host that a path names, or null when it leads anywhere else.</summary>
+    internal static Uri? PageAt(Uri baseUrl, string? path) =>
+        !string.IsNullOrEmpty(path) && HostAddresses.IsWeb(baseUrl) && Uri.TryCreate(HostAddresses.Page(baseUrl, path), UriKind.Absolute, out var page) && HostAddresses.IsWeb(page)
+            ? page : null;
 
-    private protected static string Write(Action<Utf8JsonWriter> properties)
+    internal static string Count(long number, string what) => Said($"{number:N0} {what}{(number == 1 ? "" : "s")}");
+    internal static string Said(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
+
+    internal static string Write(Action<Utf8JsonWriter> properties)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
@@ -208,7 +222,7 @@ public sealed class Pull(OperationCall call, Uri baseUrl) : Stepping(call)
 
     private Outcome.Done Done(string? state)
     {
-        var page = Text(Last, "step") == "awaitingApproval" ? Page(Text(Last, "approvalPath")) : null;
+        var page = Text(Last, "step") == "awaitingApproval" ? PageAt(baseUrl, Text(Last, "approvalPath")) : null;
         return Done(SyncPull.Name, state, "conflicts", _conflicts, _conflictCount, json =>
         {
             json.WriteString("step", Text(Last, "step"));
@@ -223,11 +237,6 @@ public sealed class Pull(OperationCall call, Uri baseUrl) : Stepping(call)
             }
         }, page is null ? [] : [new PageAction("Approve in admin", page)]);
     }
-
-    /// <summary>The page on this host that a path names, or null when it leads anywhere else.</summary>
-    private Uri? Page(string? path) =>
-        !string.IsNullOrEmpty(path) && HostAddresses.IsWeb(baseUrl) && Uri.TryCreate(HostAddresses.Page(baseUrl, path), UriKind.Absolute, out var page) && HostAddresses.IsWeb(page)
-            ? page : null;
 }
 
 /// <summary>
@@ -242,7 +251,7 @@ public sealed class Fetching(OperationCall call) : Stepping(call)
     private readonly List<string> _failed = [];
     private int _fetched, _here, _removed, _failedCount;
     private long _bytes, _left;
-    private string? _after;
+    private string? _after = Given(call);
 
     public override string Progress => Said($"Page {Number:N0}: {Count(_fetched, "file")} fetched, {_failedCount:N0} failed, {_left:N0} left");
     private protected override string CheckAgain => "What was fetched stays here. Check again to go on.";
@@ -296,6 +305,14 @@ public sealed class Fetching(OperationCall call) : Stepping(call)
         json.WriteNumber("failedCount", _failedCount);
         json.WriteNumber("left", _left);
     });
+
+    /// <summary>The place that the person's own input starts after. The host reads the name without regard to case.</summary>
+    private static string? Given(OperationCall call)
+    {
+        using var input = CallRequest.Input(call);
+        return input.RootElement.EnumerateObject().Where(p => p.Name.Equals("after", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.String)
+            .Select(p => Text(input.RootElement, p.Name)).LastOrDefault();
+    }
 
     /// <summary>What the dry run of the first page can't show.</summary>
     public static IEnumerable<string> NotShown(JsonElement answer)

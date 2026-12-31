@@ -21,6 +21,12 @@ public interface IEnvironments
     /// <summary>Signs a person in through their browser, as <c>aronia login</c> does, and stores the token where the CLI keeps it.</summary>
     /// <param name="admin">Whether to ask for admin rights too, which the CLI then has as well. Only when the person chose it.</param>
     Task SignInAsync(EnvironmentRef environment, bool admin, CancellationToken ct);
+
+    /// <summary>
+    /// Opens an environment to push from, with a sign-in of its own that is only used for reading it. Throws <see cref="DevToolsException"/> as <see cref="OpenAsync"/> does,
+    /// also with <see cref="Failure.NotSignedIn"/>, which is then about this environment and not about the open one.
+    /// </summary>
+    Task<ISource> SourceAsync(EnvironmentRef environment, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "Content can't be pushed from here.");
 }
 
 public enum Failure { NotSignedIn, Unreachable, Refused, NotFound, NotAronia, Unexpected }
@@ -37,11 +43,23 @@ public sealed class DevToolsException(Failure failure, string message, string? h
     /// <summary>Whether signing in again with admin rights is what it takes.</summary>
     public bool NeedsAdmin { get; init; }
 
+    /// <summary>
+    /// Whether the host refused a plan because publishing it needs a person's approval. <see cref="IProjects.CheckAsync"/> can then be asked again without
+    /// publishing.
+    /// </summary>
+    public bool NeedsApproval { get; init; }
+
     /// <summary>Whether what wasn't found is the changeset that content was read through, and not the entry.</summary>
     public bool ChangesetGone { get; init; }
 
     /// <summary>Whether the call may have been carried out all the same: a dry run whose answer didn't say that it was one.</summary>
     public bool MayHaveRun { get; init; }
+
+    /// <summary>Whether this is about the environment that a push comes from. Its sign-in may be lost while that of the open one is good, so it is never <see cref="Failure.NotSignedIn"/>.</summary>
+    public bool AtSource { get; init; }
+
+    /// <summary>Whether a push only gets on by <see cref="PushChoice.Reset"/>: the source doesn't know the place that the last push came to.</summary>
+    public bool SendAllAgain { get; init; }
 }
 
 /// <summary>One open environment.</summary>
@@ -69,6 +87,9 @@ public interface IWorkspace : IDisposable
 
     string HostVersion { get; }
     string Actor { get; }
+
+    /// <summary>The person's id at the host, since two can have the same name. Null when it isn't known.</summary>
+    string? ActorId => null;
     IReadOnlyList<string> Locales { get; }
     IReadOnlyList<TypeInfo> Types { get; }
     IReadOnlyList<Site> Sites { get; }
@@ -133,6 +154,9 @@ public interface IWorkspace : IDisposable
     /// </summary>
     Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct);
 
+    /// <summary>The file with this SHA-256 (in small letters) as the host has it, or null when it hasn't. Only asks.</summary>
+    Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "This host can't be asked for its files.");
+
     /// <summary>
     /// Asks for a dry run of an operation that writes, and gives what it showed for a person to agree to. Throws <see cref="DevToolsException"/>, with
     /// <see cref="DevToolsException.Errors"/>, when the host refuses the input, or when the input leaves the choice of layer to the host.
@@ -146,6 +170,14 @@ public interface IWorkspace : IDisposable
     /// <param name="typedName">What the person typed, when the review asks for <see cref="Consent.Name"/>. It must be the environment's name, or nothing is sent.</param>
     /// <param name="progress">Gets a sentence after each step of a call that takes several. Raised on any thread.</param>
     Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null);
+
+    /// <summary>
+    /// Checks a push of the source's published content to this environment, as a <see cref="Review"/> with <see cref="Review.Push"/>. Only reads both and tries the first page.
+    /// <see cref="RunAsync"/> sends all of it. The outcome says in words when it was stopped or waits for approval, and links to the changeset or to the page to approve it on.
+    /// </summary>
+    /// <param name="progress">Gets a sentence now and then while the source is read.</param>
+    Task<Review> CheckPushAsync(ISource source, PushChoice choice, CancellationToken ct, IProgress<string>? progress = null) =>
+        throw new DevToolsException(Failure.Refused, "Content can't be pushed to this environment.");
 
     /// <summary>
     /// Asks for leave to save drafts in a changeset, and writes nothing. On this machine nobody is asked, and <paramref name="changeset"/> is the last one used

@@ -20,12 +20,13 @@ using System.Text.Json;
 //   elsewhere, port, restore, broken, crash, container, outside, unbegun      the ways to end that DevRunTests has
 //   hang, large, quiet, noise      for doctor
 //
-// apply and export are called check, try, apply and export here, and are told what to do by files in the folder:
+// whoami, apply and export are called who, check, try, apply and export here, and are told what to do by files in the folder:
 //   calls              gets a line for each call: its name and arguments as JSON
 //   <name>.<n>.json    the answer to the nth call of that name, else <name>.json. {plan} is the plan's path. An empty one is no answer.
 //   hold-<name>        makes it wait for go-<name>, after it has written at-<name>
 //   export/            what export writes beside the plan
 //   seen-<name>        gets the plan as the command read it
+//   files-<name>       gets the names of the files that are beside the plan then, one on each line
 
 var words = args[0].Split(',');
 var folder = args[1];
@@ -48,12 +49,12 @@ if (Is("ischild"))
     }
     return 0;
 }
-return args.Contains("doctor") ? Doctor() : args.Contains("apply") || args.Contains("export") ? Plan() : Dev();
+return args.Contains("doctor") ? Doctor() : args.Contains("apply") || args.Contains("export") || args.Contains("whoami") ? Plan() : Dev();
 
 int Plan()
 {
-    var name = args.Contains("export") ? "export" : args.Contains("--check") ? "check" : args.Contains("--dry-run") ? "try" : "apply";
-    var given = args[Array.FindIndex(args, a => a is "apply" or "export")..];
+    var name = args.Contains("whoami") ? "who" : args.Contains("export") ? "export" : args.Contains("--check") ? "check" : args.Contains("--dry-run") ? "try" : "apply";
+    var given = args[Array.FindIndex(args, a => a is "apply" or "export" or "whoami")..];
     var plan = name == "export" ? given[2] : given[1];
     using (var bytes = new MemoryStream())
     {
@@ -73,6 +74,8 @@ int Plan()
     if (File.Exists(plan))
     {
         File.Copy(plan, Path.Combine(folder, "seen-" + name), overwrite: true);
+        var beside = Path.GetDirectoryName(plan)!;
+        File.WriteAllLines(Path.Combine(folder, "files-" + name), Directory.GetFiles(beside, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(beside, f)).Order(StringComparer.Ordinal));
     }
     if (File.Exists(Path.Combine(folder, "hold-" + name)))
     {
