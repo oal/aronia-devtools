@@ -38,9 +38,11 @@ public sealed class UploadTests : IDisposable
     public async Task ASmallPictureIsReviewedAndThenSentOnce()
     {
         using var w = await _host.OpenAsync();
-        var path = Make(Png, "Vår \"hytte\"; 1%.png");
+        // Windows has no names with quotes.
+        var name = OperatingSystem.IsWindows() ? "Vår 'hytte'; 1%.png" : "Vår \"hytte\"; 1%.png";
+        var path = Make(Png, name);
         var review = await w.CheckUploadAsync(path, default);
-        Assert.Equal(new FileToSend("Vår \"hytte\"; 1%.png", Png.Length, "image/png", UploadHost.Hash(Png)), review.Upload);
+        Assert.Equal(new FileToSend(name, Png.Length, "image/png", UploadHost.Hash(Png)), review.Upload);
         Assert.Equal(Consent.Enter, review.Consent);
         Assert.Null(review.NothingToDo);
         Assert.Contains(review.NotShown, t => t.Contains("no dry run", StringComparison.Ordinal));
@@ -50,7 +52,7 @@ public sealed class UploadTests : IDisposable
         Assert.Equal(UploadHost.Hash(Png), done.File!.Sha256);
         Assert.False(done.Repeated);
         var sent = Assert.Single(_host.Uploads);
-        Assert.Equal(("Vår \"hytte\"; 1%.png", UploadHost.Hash(Png)), (sent.Name, sent.Sha));
+        Assert.Equal((name, UploadHost.Hash(Png)), (sent.Name, sent.Sha));
         // A review runs once, whatever is pressed.
         Assert.Same(done, await Run(w, review));
         Assert.Single(_host.Uploads);

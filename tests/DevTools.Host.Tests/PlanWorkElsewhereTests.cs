@@ -277,10 +277,12 @@ public sealed partial class PlanWorkTests
         Assert.DoesNotContain('\n', problem.Message);
         Assert.DoesNotContain("rm x", problem.Hint, StringComparison.Ordinal);
         Who();
-        Put("files/a\nb.png", "C");
-        Put("plan.yaml", "version: 1\nsteps:\n- create: image\n  fields: { file: { $asset: \"@files/a\\nb.png\" } }\n");
+        // Windows has no file names with a line feed, but it has them with a line separator.
+        var line = OperatingSystem.IsWindows() ? '\u2028' : '\n';
+        Put($"files/a{line}b.png", "C");
+        Put("plan.yaml", $"version: 1\nsteps:\n- create: image\n  fields: {{ file: {{ $asset: \"@files/a\\u{(int)line:x4}b.png\" }} }}\n");
         var files = await _work.CheckAsync(project, _host, ProjectWork.ApplyPlan, _seed, default);
         Assert.Equal("files/a b.png", Assert.Single(files.Sends).Name);
-        Assert.DoesNotContain('\n', (await RefusedAsync(() => SendAsync(files, "live"))).Message);
+        Assert.DoesNotContain(line, (await RefusedAsync(() => SendAsync(files, "live"))).Message);
     }
 }
