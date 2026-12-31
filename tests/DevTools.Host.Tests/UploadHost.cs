@@ -106,7 +106,7 @@ internal sealed class UploadHost : IDisposable
         string? Header(string name) => lines.FirstOrDefault(l => l.StartsWith(name + ":", StringComparison.OrdinalIgnoreCase))?[(name.Length + 1)..].Trim();
         lock (_lock) { Requests.Add($"{method} {path}"); }
         if (method == "POST" && path == "uploads") { return await UploadAsync(stream, Header); }
-        if (path.StartsWith("uploads/", StringComparison.Ordinal) && !path.EndsWith("/file", StringComparison.Ordinal))
+        if (path.StartsWith("uploads/", StringComparison.Ordinal) && !path.Split('?')[0].EndsWith("/file", StringComparison.Ordinal))
         {
             if (Silent()) { return false; }
             string? found;

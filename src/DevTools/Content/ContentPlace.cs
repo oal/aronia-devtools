@@ -1076,6 +1076,7 @@ public sealed class ContentPlace : IPlace, IEntries
     }
 
     public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct) { var found = await Call(w => w.ReferencesAsync(id, ct, ChangesetOf(id)), ct); _frame.Update(); return found; }
+    public async Task<byte[]> PictureAsync(string sha256, CancellationToken ct) { var picture = await Call(w => w.PictureAsync(sha256, ct), ct); _frame.Update(); return picture; }
     public async Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) { var found = await Call(w => w.HistoryAsync(id, ct), ct); _frame.Update(); return found; }
 
     public void List(Incoming from, Step to)

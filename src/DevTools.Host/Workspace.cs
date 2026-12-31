@@ -808,6 +808,8 @@ public sealed class Workspace : IWorkspace
 
     public Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct) => _writer.FindFileAsync(sha256, ct);
 
+    public Task<byte[]> PictureAsync(string sha256, CancellationToken ct) => _files.PictureAsync(sha256, ct);
+
     public Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => _files.LookAsync(call, ct);
 
     public Task<FileAnswer> SaveFileAsync(OperationCall call, string path, bool replace, CancellationToken ct, IProgress<string>? progress = null) =>

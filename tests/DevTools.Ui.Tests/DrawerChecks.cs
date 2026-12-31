@@ -210,6 +210,104 @@ public class DrawerChecks
         Assert.Equal((Tab.Json, Tab.Fields), (bed.Drawer.Root!.Tab, bed.Drawer.Pane!.Tab));
     });
 
+    private static Preview Shown(Bed bed) => bed.Drawer.Pane!.Previews.Single();
+
+    [Theory, InlineData(false), InlineData(true)]
+    public Task An_image_shows_its_preview(bool dark) => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        await bed.Go("image");
+        bed.Grid.Focus();
+        await bed.Press(PhysicalKey.Space);
+        await Read(bed);
+        await bed.Until(() => Shown(bed).Picture is not null, "the preview");
+        Control Drawn() => bed.Drawer.Pane!.GetVisualDescendants().OfType<Control>().Single(c => Avalonia.Automation.AutomationProperties.GetName(c) == "Preview of blob");
+        // As wide as the file's own shape allows, whatever shape the small one has.
+        Assert.Equal(1600 / 1067.0, Drawn().Bounds.Width / Drawn().Bounds.Height, 1);
+        // What was read stays when the rows are made again, and is on the screen once.
+        bed.Drawer.Pane!.Marked();
+        await bed.Settle();
+        Drawn();
+        Assert.Equal(1, bed.Pace.Count("picture"));
+        await bed.Shot($"image{(dark ? "-dark" : "")}", "drawer");
+    }, settings: Look(dark));
+
+    private static Settings Look(bool dark) { var s = Settings.Load(null); s.Theme = dark ? ThemeChoice.Dark : ThemeChoice.Light; return s; }
+
+    [Fact]
+    public Task Previews_are_asked_for_where_the_selection_rests_and_only_for_the_fields() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        // Narrow panes have tabs.
+        bed.Window.Settings.DrawerRight = true;
+        await bed.Go("image");
+        bed.Grid.Focus();
+        await bed.Press(PhysicalKey.Space);
+        await Read(bed);
+        await bed.Until(() => Shown(bed).Picture is not null, "the first preview");
+        for (var i = 0; i < 12; i++) { await bed.Press(PhysicalKey.ArrowDown); }
+        await Read(bed);
+        await bed.Until(() => Shown(bed).Picture is not null, "the last preview");
+        Assert.InRange(bed.Pace.Count("picture"), 2, 4);
+
+        await bed.Press(PhysicalKey.Digit2, Bed.Ctrl);
+        var before = bed.Pace.Count("picture");
+        bed.Grid.Focus();
+        await bed.Press(PhysicalKey.ArrowDown);
+        await Read(bed);
+        await bed.Rest(300);
+        Assert.Equal(before, bed.Pace.Count("picture"));
+        await bed.Press(PhysicalKey.Digit1, Bed.Ctrl);
+        await bed.Until(() => Shown(bed).Picture is not null, "the preview of the fields");
+    });
+
+    [Fact]
+    public Task Discarding_another_file_brings_the_preview() => TestApp.Run(async bed =>
+    {
+        await EditChecks.Open(bed, "image status:published");
+        await EditChecks.Edit(bed, "blob");
+        var pane = bed.Drawer.Pane!;
+        pane.Editor!.Text.Text = $$"""{"sha256":"{{new string('a', 64)}}","name":"another.png"}""";
+        await bed.Settle();
+        bed.Grid.Focus();
+        await bed.Press(PhysicalKey.ArrowDown);
+        await Read(bed);
+        await bed.Press(PhysicalKey.ArrowUp);
+        await Read(bed);
+        await bed.Rest(200);
+        // The host's file isn't what is written here.
+        Assert.Empty(pane.Previews);
+        await bed.Click(bed.Button("Discard blob"));
+        await bed.Until(() => Shown(bed).Picture is not null, "the preview");
+    });
+
+    [Fact]
+    public Task A_late_or_failed_preview_harms_nothing() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        bed.Pace.Hold.Add("picture");
+        await bed.Go("image");
+        bed.Grid.Focus();
+        await bed.Press(PhysicalKey.Space);
+        await Read(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the first to be asked for");
+        var first = Shown(bed);
+        bed.Pace.Hold.Clear();
+        bed.Pace.Throw["picture"] = new DevToolsException(Failure.Refused, "This host renders no transforms.");
+        await bed.Press(PhysicalKey.ArrowDown);
+        await Read(bed);
+        await bed.Until(() => bed.Texts(bed.Drawer).Contains("The preview couldn't be read. This host renders no transforms."), "the failure");
+        bed.Pace.Release();
+        await bed.Rest(50);
+        Assert.Null(first.Picture);
+        // What is known of the file is there all the same, and a refresh asks again.
+        Assert.Contains("focalPoint", bed.Texts(bed.Drawer));
+        bed.Pace.Throw.Clear();
+        await bed.Press(PhysicalKey.F5);
+        await bed.Until(() => bed.Drawer.Pane?.Previews.SingleOrDefault()?.Picture is not null, "the preview after a refresh");
+        Assert.DoesNotContain("couldn't be read", bed.Texts(bed.Drawer));
+    });
+
     [Fact]
     public Task A_reference_in_the_grid_is_followed_in_the_drawer() => TestApp.Run(async bed =>
     {

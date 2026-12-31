@@ -17,6 +17,13 @@ public sealed record FileToSend(string Name, long Size, string MediaType, string
 /// <summary>A file that an operation answers with. <see cref="Size"/> is null when the host doesn't say.</summary>
 public sealed record FileAnswer(string Name, long? Size, string? MediaType);
 
+/// <summary>What a value of a <c>blob</c> field says of its file. <see cref="Width"/> and <see cref="Height"/> are in pixels, and 0 when the host doesn't say.</summary>
+public sealed record StoredFile(string Sha256, string? MediaType, int Width, int Height)
+{
+    /// <summary>Whether a host can make a small picture of it. It may be asked when it hasn't said what the file is.</summary>
+    public bool Pictured => MediaType is null or "image/jpeg" or "image/png" or "image/gif" or "image/webp" or "image/avif";
+}
+
 /// <summary>What is known of files and of the operations that take or give them.</summary>
 public static class HostFiles
 {
@@ -49,6 +56,18 @@ public static class HostFiles
         var about = string.Join(", ", new[] { size, Text("mediaType") }.OfType<string>());
         return (Text("name") ?? sha ?? "A file without a name", about.Length > 0 ? about : sha is { Length: > 12 } ? $"SHA-256 {sha[..12]}" : null);
     }
+
+    /// <summary>The file that a value of a <c>blob</c> field has, or null when it has none.</summary>
+    public static StoredFile? Stored(string? json)
+    {
+        if (json is null || !JsonEdit.TryRead(json, out var value, out _) || value.ValueKind != System.Text.Json.JsonValueKind.Object) { return null; }
+        string? Text(string key) => JsonEdit.Step(value, key) is { ValueKind: System.Text.Json.JsonValueKind.String } text ? text.GetString() : null;
+        int Pixels(string key) => JsonEdit.Step(value, key) is { ValueKind: System.Text.Json.JsonValueKind.Number } number && number.TryGetInt32(out var pixels) && pixels > 0 ? pixels : 0;
+        return Text("sha256") is { } sha && IsHash(sha) ? new(sha, Text("mediaType"), Pixels("width"), Pixels("height")) : null;
+    }
+
+    /// <summary>Whether it is a SHA-256 as hosts write it.</summary>
+    public static bool IsHash(string sha256) => sha256.Length == 64 && sha256.All(char.IsAsciiHexDigitLower);
 
     /// <summary>Whether a value of a <c>blob</c> field has this file.</summary>
     public static bool Is(string? json, HostFile file) =>

@@ -29,6 +29,49 @@ internal sealed class FileAnswers(HostSession session, Func<string, Cancellation
         return await SavedFile.WriteAsync(path, replace, file => ReceiveAsync(url, file, sha, progress, ct), ct).ConfigureAwait(false);
     }
 
+    /// <summary>640 is one of the widths that a host gives without a signature, and is sharp on a screen of double resolution. WebP keeps what is transparent.</summary>
+    private const string Small = "w=640&fmt=webp";
+
+    /// <summary>What a small picture may take. The host's are some tens of kilobytes.</summary>
+    internal const int MostPictureBytes = 8_000_000;
+
+    public async Task<byte[]> PictureAsync(string sha256, CancellationToken ct)
+    {
+        if (!HostFiles.IsHash(sha256))
+        {
+            throw new DevToolsException(Failure.Refused, "The field has no file's SHA-256.");
+        }
+        byte[]? picture = null;
+        await session.GetFileAsync(new Uri(session.BaseUrl, $"{CallRequest.Api}uploads/{sha256}/file?{Small}"), async (response, moved, stop) =>
+        {
+            if (response.Content.Headers.ContentType?.MediaType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) != true)
+            {
+                throw new DevToolsException(Failure.Unexpected, "The host answered with something that isn't a picture.");
+            }
+            using var all = new MemoryStream();
+            var source = await response.Content.ReadAsStreamAsync(stop).ConfigureAwait(false);
+            var buffer = ArrayPool<byte>.Shared.Rent(LocalFile.Block);
+            try
+            {
+                while (await source.ReadAsync(buffer, stop).ConfigureAwait(false) is > 0 and var count)
+                {
+                    moved();
+                    if (all.Length + count > MostPictureBytes)
+                    {
+                        throw new DevToolsException(Failure.Unexpected, $"The host's small picture is larger than {HostFiles.Size(MostPictureBytes)}.");
+                    }
+                    all.Write(buffer, 0, count);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+            picture = all.ToArray();
+        }, ct).ConfigureAwait(false);
+        return picture!;
+    }
+
     private async Task<FileAnswer> ReceiveAsync(Uri url, Stream file, string? sha, IProgress<string>? progress, CancellationToken ct)
     {
         FileAnswer? about = null;

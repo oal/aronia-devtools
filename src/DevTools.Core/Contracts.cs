@@ -161,6 +161,12 @@ public interface IWorkspace : IDisposable
     Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "This host can't be asked for its files.");
 
     /// <summary>
+    /// A small picture of an uploaded image, as the bytes of a WebP, JPEG or PNG file at most 640 pixels wide. Only reads. Throws <see cref="DevToolsException"/> when
+    /// the host has no such file or can't make one.
+    /// </summary>
+    Task<byte[]> PictureAsync(string sha256, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "This host can't be asked for its pictures.");
+
+    /// <summary>
     /// Asks for a dry run of an operation that writes, and gives what it showed for a person to agree to. Throws <see cref="DevToolsException"/>, with
     /// <see cref="DevToolsException.Errors"/>, when the host refuses the input, or when the input leaves the choice of layer to the host.
     /// </summary>

@@ -51,6 +51,65 @@ public sealed class FileAnswerTests : IDisposable
         await Assert.ThrowsAsync<DevToolsException>(() => w.ReadAsync(Call, default));
     }
 
+    /// <summary>Answers a request for a picture, and gives the workspace to ask with.</summary>
+    private async Task<Workspace> PictureHost(string type, int length, int status = 200, string? body = null)
+    {
+        _host.Other = async (path, stream) =>
+        {
+            if (!path.Contains("/file", StringComparison.Ordinal)) { return false; }
+            var bytes = body is null ? _bytes : Encoding.UTF8.GetBytes(body);
+            await stream.WriteAsync(Encoding.UTF8.GetBytes($"HTTP/1.1 {status} Said\r\nContent-Type: {type}\r\nContent-Length: {length}\r\n\r\n"));
+            for (var sent = 0; sent < length; sent += bytes.Length) { await stream.WriteAsync(bytes.AsMemory(0, Math.Min(bytes.Length, length - sent))); }
+            return true;
+        };
+        return await _host.OpenAsync();
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task APictureIsAskedForInASmallSize()
+    {
+        using var w = await PictureHost("image/webp", 3000);
+        Assert.Equal(_bytes[..3000], await w.PictureAsync(_sha, default));
+        Assert.Equal($"GET uploads/{_sha}/file?w=640&fmt=webp", _host.Requests.Single(r => r.Contains("/file", StringComparison.Ordinal)));
+    }
+
+    [Theory(Timeout = 20000)]
+    [InlineData("text/html", 100, "isn't a picture")]
+    [InlineData("image/webp", FileAnswers.MostPictureBytes + 1, "larger than 8 MB")]
+    public async Task WhatIsntASmallPictureIsRefused(string type, int length, string why)
+    {
+        using var w = await PictureHost(type, length);
+        Assert.Contains(why, (await Assert.ThrowsAsync<DevToolsException>(() => w.PictureAsync(_sha, default))).Message);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AHostThatMakesNoSmallPicturesSaysSo()
+    {
+        var problem = UploadHost.Problem("usage", "badTransform", 400, "This host renders no transforms.");
+        using var w = await PictureHost("application/problem+json", Encoding.UTF8.GetByteCount(problem), 400, problem);
+        Assert.Contains("renders no transforms", (await Assert.ThrowsAsync<DevToolsException>(() => w.PictureAsync(_sha, default))).Message);
+    }
+
+    [Theory(Timeout = 20000)]
+    [InlineData(""), InlineData("../../meta"), InlineData("ABCDEF")]
+    public async Task APictureIsOnlyAskedForByAHash(string sha)
+    {
+        using var w = await PictureHost("image/webp", 3000);
+        await Assert.ThrowsAsync<DevToolsException>(() => w.PictureAsync(sha, default));
+        Assert.DoesNotContain(_host.Requests, r => r.Contains("uploads", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ABlobSaysWhetherItHasAPreview()
+    {
+        string Blob(string rest) => $$"""{"sha256":"{{_sha}}"{{rest}}}""";
+        Assert.Equal(new StoredFile(_sha, "image/png", 2560, 1600), HostFiles.Stored(Blob(""","mediaType":"image/png","width":2560,"height":1600""")));
+        Assert.Equal(new StoredFile(_sha, null, 0, 0), HostFiles.Stored(Blob(""","mediaType":null,"width":null,"height":-1""")));
+        Assert.True(HostFiles.Stored(Blob(""))!.Pictured);
+        Assert.All((string[])["image/svg+xml", "image/heic", "video/mp4", "application/pdf"], type => Assert.False(HostFiles.Stored(Blob($",\"mediaType\":\"{type}\""))!.Pictured));
+        Assert.All((string?[])[null, "null", "[]", "{}", "nonsense", """{"sha256":"../x"}"""], json => Assert.Null(HostFiles.Stored(json)));
+    }
+
     [Theory]
     [InlineData("../../.bashrc", "bashrc")]
     [InlineData("C:\\Windows\\x.dll", "x.dll")]

@@ -22,6 +22,7 @@ public interface IEntries
     Task<EntryDetail> GetAsync(Guid id, CancellationToken ct);
     Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct);
     Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct);
+    Task<byte[]> PictureAsync(string sha256, CancellationToken ct);
     void Copy(string text, string what);
     /// <summary>What the changeset that the entry is read through does with it. Null when there is none, or it has nothing of the entry.</summary>
     ChangesetPart? Part(Guid id);
@@ -142,6 +143,8 @@ public sealed class EntryPane : UserPanel
     // What stands in the way of an edit, with what can be done about it.
     private (string Text, string? Label, Action? Run)? _offer;
     private readonly Dictionary<string, string> _whys = [];
+    // The previews of the entry's files. They stay while the rows are made again.
+    private readonly Dictionary<(string Field, string Sha256), Preview> _previews = [];
     private readonly Border _bar = new() { Background = Ui.Raised, BorderBrush = Ui.Line, BorderThickness = new(0, 1, 0, 0), Padding = new(16, 7) };
 
     public Step? Step { get; private set; }
@@ -160,6 +163,7 @@ public sealed class EntryPane : UserPanel
     public Guid? Followed { get; private set; }
     /// <summary>What the fields part shows now, for the checks.</summary>
     public IEnumerable<Control> Rows => _fields.Children;
+    public IEnumerable<Preview> Previews => _previews.Values;
     public StackPanel ReferenceList => _references;
     public StackPanel HistoryList => _history;
 
@@ -216,7 +220,9 @@ public sealed class EntryPane : UserPanel
         _asked.Cancel();
         _asked = new();
         (Step, _table, _row, _referencesAsked, _historyAsked) = (step, table, row, false, false);
-        if (!same) { (_detail, Followed, _want, _offer) = (null, null, null, null); _whys.Clear(); _back = null; _fieldsView.Offset = _referencesView.Offset = _historyView.Offset = default; }
+        if (!same) { (_detail, Followed, _want, _offer) = (null, null, null, null); _whys.Clear(); Unload(); _back = null; _fieldsView.Offset = _referencesView.Offset = _historyView.Offset = default; }
+        // One that failed is asked for again. What was read is still right, since a hash is always the same file.
+        foreach (var failed in _previews.Where(p => p.Value.Problem is not null).ToList()) { _previews.Remove(failed.Key); }
         if (_entries.Known(step.Id) is { } known) { _detail = known; }
         Head();
         if (!same || _detail is not null) { Fields(null); Json_(null); }
@@ -225,7 +231,7 @@ public sealed class EntryPane : UserPanel
     }
 
     /// <summary>Drops what was read, so that the next <see cref="Show"/> starts as for another entry.</summary>
-    public void Forget() { Put(); _asked.Cancel(); (Step, _detail, _table, _row, Followed) = (null, null, null, -1, null); _whys.Clear(); }
+    public void Forget() { Put(); _asked.Cancel(); (Step, _detail, _table, _row, Followed) = (null, null, null, -1, null); _whys.Clear(); Unload(); }
 
     /// <summary>Reads the same entry in another view. An editor that is open stays, and so does a field that waits to be opened.</summary>
     public void Reread(Step step)
@@ -265,7 +271,13 @@ public sealed class EntryPane : UserPanel
     public void Marked() { Head(); if (_detail is not null || _table is not null) { Fields(null); } }
 
     /// <summary>Stops asking, for a pane that is no longer shown.</summary>
-    public void Stop() { Put(); _asked.Cancel(); }
+    public void Stop() { Put(); _asked.Cancel(); Unload(); }
+
+    private void Unload()
+    {
+        foreach (var preview in _previews.Values) { preview.Unload(); }
+        _previews.Clear();
+    }
 
     public void Mark(Guid? followed) { Followed = followed; Fields(null); }
 
@@ -302,15 +314,24 @@ public sealed class EntryPane : UserPanel
     // The token for which the selection has rested, after which references and history may be asked for too.
     private CancellationToken _rested;
 
-    /// <summary>Asks for the references and the history, each only when its part is on the screen.</summary>
+    /// <summary>Asks for the previews, the references and the history, each only when its part is on the screen.</summary>
     private void Rest()
     {
         var ct = _asked.Token;
         if (Step is not { } step || _rested != ct) { return; }
+        Load();
         if (!_referencesAsked && (_wide || _tab == Tab.References)) { _referencesAsked = true; _ = PartAsync(_references, () => _entries.ReferencesAsync(step.Id, ct), found => References(found, step), ct); }
         // The host has none for an entry that only a changeset has.
         if (_entries.Part(step.Id) == ChangesetPart.Creates) { _history.Children.Clear(); _history.Children.Add(Ui.Text("It is new in this changeset. Its history starts when it is published.", 13, Ui.Ink3, wrap: true).Margin(0, 6)); return; }
         if (!_historyAsked && (_wide || _tab == Tab.History)) { _historyAsked = true; _ = PartAsync(_history, () => _entries.HistoryAsync(step.Id, ct), History, ct); }
+    }
+
+    /// <summary>Asks for the previews that aren't here, when the selection has rested and the fields are on the screen.</summary>
+    private void Load()
+    {
+        var ct = _asked.Token;
+        if (_rested != ct || !(_wide || _tab == Tab.Fields)) { return; }
+        foreach (var preview in _previews.Values) { _ = preview.LoadAsync(_entries.PictureAsync, ct); }
     }
 
     private static async Task PartAsync<T>(StackPanel part, Func<Task<T>> ask, Action<T> show, CancellationToken ct)
@@ -486,8 +507,10 @@ public sealed class EntryPane : UserPanel
                     _made.Add(_editing);
                     continue;
                 }
-                var value = Edit is { } edit && edit.Texts.TryGetValue(f.Key, out var text) && (text.IsChanged || edit.Conflicts.ContainsKey(f.Key)) ? Written(edit, f.Key, text)
-                    : change is null ? Value(f.Kind, f.Text, f.Refs) : Changed(f, change);
+                var written = Edit is { } edit && edit.Texts.TryGetValue(f.Key, out var text) && (text.IsChanged || edit.Conflicts.ContainsKey(f.Key)) ? Written(edit, f.Key, text) : null;
+                var value = written ?? (change is null ? Value(f.Kind, f.Text, f.Refs) : Changed(f, change));
+                // The host's file isn't the one that was chosen and isn't saved yet.
+                if (written is null && info?.Kind == "blob" && HostFiles.Stored(f.Raw) is { } file) { value = Ui.Down(6, PreviewOf(file, f.Key), value); }
                 if (_whys.TryGetValue(f.Key, out var why)) { value = Ui.Down(2, value, Ui.Text(why, 12.5, Ui.Ink2, wrap: true)); }
                 Field(label, f.Key, value, info is null ? null : Edit?.Conflicts.ContainsKey(f.Key) == true ? FieldRow.Waits : () => Open(f.Key), info?.ReadOnly);
             }
@@ -508,6 +531,8 @@ public sealed class EntryPane : UserPanel
         }
         else if (error is null) { _made.Add(Ui.Text("Reading", 13, Ui.Ink3).Margin(0, 6)); }
         Place();
+        // A field may have got its file back when a text was discarded.
+        Load();
         _fieldsView.Offset = offset;
         if (focused is not null) { _back = (focused, null); }
         // The row may come with the answer only. A person who has gone somewhere else meanwhile isn't taken back.
@@ -779,6 +804,13 @@ public sealed class EntryPane : UserPanel
         if (text.Length == 0) { return Pad(Ui.Text("empty text", 12, Ui.Ink3, mono: true)); }
         if (kind == ColumnKind.Json) { text = Outline.Of(text); }
         return refs.Count == 0 ? Plain(text, kind) : Ui.Down(3, Plain(text, kind), Links(refs));
+    }
+
+    private Control PreviewOf(StoredFile file, string field)
+    {
+        if (!file.Pictured) { return Pad(Ui.Text($"There is no preview of {file.MediaType}.", 12.5, Ui.Ink3, wrap: true)); }
+        if (!_previews.TryGetValue((field, file.Sha256), out var preview)) { _previews[(field, file.Sha256)] = preview = new(file); }
+        return preview.Show(field);
     }
 
     private static Control Plain(string text, ColumnKind kind, IBrush? ink = null)
