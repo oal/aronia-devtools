@@ -156,7 +156,7 @@ internal sealed class PushShown
         }
         if (_choice.Reset && _pending)
         {
-            said.Add("An earlier push left a changeset here. This one makes another, and that one stays as it is.");
+            said.Add("An earlier push left a changeset here, which stays as it is. This one makes another, and leaves out the entries that are in the old one. Abandon that first to have them sent.");
         }
         said.Add((_publishes ? "When all of it is sent, it is published at once" : "When all of it is sent, it waits until someone approves it")
             + (_pending && !_choice.Reset ? ", together with what an earlier push left in the same changeset." : "."));

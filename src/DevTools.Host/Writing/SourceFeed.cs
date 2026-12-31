@@ -16,6 +16,7 @@ internal sealed class SourceFeed : ISource
     /// <summary>The longest page that is read. Aronia takes one of 30 MB unless its configuration says more.</summary>
     public const int MostPageBytes = 64 * 1024 * 1024;
     private const int MostStatusBytes = 4 * 1024 * 1024;
+    private const int MostErrorBytes = 1024 * 1024;
     private const int EntriesPerPage = 100;
 
     private readonly HostSession _session;
@@ -247,9 +248,33 @@ internal sealed class SourceFeed : ISource
     /// <summary>Lets nothing but a GET without a body through, and doesn't even open a connection for anything else.</summary>
     internal sealed class OnlyGet(HttpMessageHandler inner) : DelegatingHandler(inner)
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            request.Method == HttpMethod.Get && request.Content is null ? base.SendAsync(request, cancellationToken)
-                : throw new InvalidOperationException("The source of a push is only read.");
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method != HttpMethod.Get || request.Content is not null)
+            {
+                throw new InvalidOperationException("The source of a push is only read.");
+            }
+            var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                try
+                {
+                    // The session reads an error to its end, however long it is.
+                    await response.Content.LoadIntoBufferAsync(MostErrorBytes, cancellationToken).ConfigureAwait(false);
+                }
+                catch (HttpRequestException e) when (e.HttpRequestError == HttpRequestError.ConfigurationLimitExceeded)
+                {
+                    response.Content.Dispose();
+                    response.Content = new ByteArrayContent([]);
+                }
+                catch
+                {
+                    response.Dispose();
+                    throw;
+                }
+            }
+            return response;
+        }
     }
 }
 

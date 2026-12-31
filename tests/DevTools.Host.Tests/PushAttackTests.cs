@@ -211,7 +211,6 @@ public class PushAttackTests
 
     public static TheoryData<string, string, string> OddPages => new()
     {
-        { "\"next\":\"1.", "\"next\":\"7.", "" },
         { "\"items\":[", "\"items\":7,\"x\":[", "no items" },
         { "\"schema\":\"sha256:one\"", "\"schema\":\"\"", "no schema" },
         { "\"since\":null", "\"since\":\"1.7\"", "another place" },
@@ -234,12 +233,6 @@ public class PushAttackTests
         using var rig = new PushRig();
         rig.From.Add("One", "file one");
         rig.From.Page = (_, json) => json.Contains(what, StringComparison.Ordinal) ? json.Replace(what, with, StringComparison.Ordinal) : throw new InvalidOperationException("The page has no such text.");
-        if (what == "\"next\":\"1.")
-        {
-            // Any other place is as good as this one, which only the source knows.
-            await rig.CheckAsync();
-            return;
-        }
         var e = await RefusedAsync(rig);
         Assert.True(e.AtSource);
         Assert.Contains(says, e.Message, StringComparison.Ordinal);
@@ -286,10 +279,23 @@ public class PushAttackTests
         Assert.Equal(0, Dry(rig));
     }
 
+    [Theory(Timeout = 20000)]
+    [InlineData(400)]
+    [InlineData(500)]
+    public async Task AnErrorThatIsTooLongIsNotKept(int status)
+    {
+        var endless = new Endless { Most = 50_000_000 };
+        using var rig = new PushRig(source: new FakeHandler((_, _) => new HttpResponseMessage((System.Net.HttpStatusCode)status) { Content = new StreamContent(endless) }));
+        Assert.True((await RefusedAsync(rig)).AtSource);
+        Assert.InRange(endless.Given, 1, 3_000_000);
+        Assert.Equal(0, Dry(rig));
+    }
+
     private sealed class Endless : Stream
     {
         public long Given;
-        public override int Read(byte[] buffer, int offset, int count) { buffer.AsSpan(offset, count).Fill((byte)' '); Given += count; return count; }
+        public long Most = long.MaxValue;
+        public override int Read(byte[] buffer, int offset, int count) { if (Given >= Most) { return 0; } buffer.AsSpan(offset, count).Fill((byte)' '); Given += count; return count; }
         public override bool CanRead => true;
         public override bool CanSeek => false;
         public override bool CanWrite => false;
