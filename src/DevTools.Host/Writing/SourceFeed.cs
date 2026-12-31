@@ -74,7 +74,8 @@ internal sealed class SourceFeed : ISource
     /// </summary>
     public async Task<(string Path, FileToSend File)> FileAsync(PushFile file, IProgress<string>? progress, CancellationToken ct)
     {
-        var path = Path.Combine(Folder(), file.Sha256);
+        // Two pushes from the same source may need the same file at once, and each removes its own.
+        var path = Path.Combine(Folder(), $"{file.Sha256}.{Guid.NewGuid():N}");
         var mediaType = "application/octet-stream";
         try
         {

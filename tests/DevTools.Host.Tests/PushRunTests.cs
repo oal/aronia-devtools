@@ -132,6 +132,21 @@ public class PushRunTests
     }
 
     [Fact(Timeout = 20000)]
+    public async Task TwoReviewsOfOneSourceNeverTakeEachOthersFiles()
+    {
+        for (var i = 0; i < 20; i++)
+        {
+            using var rig = new PushRig();
+            rig.From.Add("One", "file one");
+            var (one, two) = (await rig.CheckAsync(), await rig.CheckAsync());
+            var both = await Task.WhenAll(rig.RunAsync(one), rig.RunAsync(two));
+            Assert.Single(rig.To.Published);
+            Assert.Contains(both, o => o is Outcome.Done);
+            Assert.All(both, o => Assert.True(o is Outcome.Done or Outcome.Stale, o is Outcome.Refused r ? r.Problem.Message : o.ToString()));
+        }
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task AStopAfterAnyStepSendsNoMoreAndTheNextPushFinishes()
     {
         for (var at = 1; at <= 5; at++)

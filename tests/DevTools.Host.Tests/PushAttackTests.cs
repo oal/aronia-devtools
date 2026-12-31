@@ -399,7 +399,7 @@ public class PushAttackTests
     public async Task FetchedFilesDoNotStay()
     {
         var text = $"made up {Guid.NewGuid()}";
-        string[] Kept() => [.. Directory.GetDirectories(Path.GetTempPath(), "aronia-devtools-push-*").Select(f => Path.Combine(f, UploadHost.Hash(Encoding.UTF8.GetBytes(text)))).Where(File.Exists)];
+        string[] Kept() => [.. Directory.GetDirectories(Path.GetTempPath(), "aronia-devtools-push-*").SelectMany(f => Directory.GetFiles(f, UploadHost.Hash(Encoding.UTF8.GetBytes(text)) + "*"))];
         string? folder = null;
         using (var rig = new PushRig())
         {
