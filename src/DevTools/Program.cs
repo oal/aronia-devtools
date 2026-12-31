@@ -24,7 +24,12 @@ namespace Aronia.DevTools
     public sealed class App(string[] args, Settings settings) : Application
     {
         public App() : this([], Settings.Load(null)) { }
-        public override void Initialize() => Theme.Install(this);
+        public override void Initialize()
+        {
+            // The menu bar on macOS shows it.
+            Name = "Aronia DevTools";
+            Theme.Install(this);
+        }
 
         /// <summary>The one place that chooses where content comes from.</summary>
         private static IEnvironments Environments(bool demo, bool bench) => demo || bench ? new Demo.DemoEnvironments(bench ? new Demo.NoPace() : null) : new Host.Environments();
@@ -37,6 +42,15 @@ namespace Aronia.DevTools
         /// <summary>The demonstration has settings of its own, and a measurement neither reads nor leaves any.</summary>
         public static Settings Load(string[] args) =>
             Settings.Load(args.Contains("--bench") ? null : Path.Combine(After(args, "--config") ?? Settings.Folder, args.Contains("--demo") ? "demo.json" : "settings.json"));
+
+        /// <summary>Keeps the first window within a screen that is smaller than it, with room for its title bar.</summary>
+        private static void Fit(MainWindow window)
+        {
+            window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            if (window.Screens.Primary is not { } screen) { return; }
+            var (wide, high) = (screen.WorkingArea.Width / screen.Scaling, screen.WorkingArea.Height / screen.Scaling - 40);
+            (window.Width, window.Height) = (Math.Max(window.MinWidth, Math.Min(window.Width, wide)), Math.Max(window.MinHeight, Math.Min(window.Height, high)));
+        }
 
         public override void OnFrameworkInitializationCompleted()
         {
@@ -53,7 +67,7 @@ namespace Aronia.DevTools
                 var window = new MainWindow(Environments(demo, bench), settings, Projects(demo, bench));
                 window.FollowTheme();
                 if (PlatformSettings is { } platform) { platform.ColorValuesChanged += (_, _) => window.FollowTheme(); }
-                if (bench) { Bench.Run(window); }
+                if (bench) { Bench.Run(window); } else { Fit(window); }
                 desktop.MainWindow = window;
             }
             base.OnFrameworkInitializationCompleted();

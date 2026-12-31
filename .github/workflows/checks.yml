@@ -37,7 +37,8 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 10.0.x
-      - run: dotnet run -c Release --project tests/DevTools.Host.Tests
+      - run: dotnet build tests/DevTools.Host.Tests -c Release
+      - run: tests/DevTools.Host.Tests/bin/Release/net10.0/DevTools.Host.Tests --output Detailed --long-running 60 --xunit-diagnostics on --timeout 10m --no-progress --no-ansi
 
   window:
     name: Window checks, ${{ matrix.os }}
@@ -46,7 +47,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -54,7 +55,8 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 10.0.x
-      - run: dotnet run -c Release --project tests/DevTools.Ui.Tests
+      - run: dotnet build tests/DevTools.Ui.Tests -c Release
+      - run: scripts/window-checks.sh tests/DevTools.Ui.Tests/bin/Release/net10.0/DevTools.Ui.Tests artifacts/logs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
