@@ -21,7 +21,7 @@ All six make sense in a window. `tree --drafts` is left out, since unpublished p
 
 **3. Sync is a record list** from `sync.sources`. It has a row for each environment this one pulls from or that has pushed here, with the state, the times and a changeset that waits. Pull is one of its actions. Every host with `content.read` gets the place; a host without `sync.sources` says when it is opened that a newer version of Aronia can show it.
 
-**4. A restored database is said in every place.** A strip under the top bar says where the database came from and that jobs, webhooks and email are off. `meta` already has `restored`, so only a restored host costs one request more, for the name. The strip opens Sync.
+**4. A restored database is said in every place.** A strip under the top bar says where the database came from and that jobs, webhooks and email are off. `meta` already has `restored`, so only a restored host costs one request more, for the name. It is asked for again after each write while the host is restored. The strip opens Sync. On a production host the strip says that jobs, webhooks and email stay on.
 
 **5. A push goes over HTTP and not through the CLI.** The CLI's push has no dry run, question or idempotency key. The host does answer a dry run of `sync.push`.
 
@@ -68,9 +68,11 @@ So a plan with new files asks for production's name twice. When the host refuses
 
 ## The other two that write
 
+An action in Sync and in the palette goes straight to its review. Only a pull with several sources stops at its form first, to ask for one. On a restored host, Pull and Fetch files are still listed, and say why they are off.
+
 **Fetch files.** The review shows what a dry run would fetch and how many are left. The host takes about 100 files or 15 seconds a call, and the window goes on with `after` under the same review. Enter agrees on this machine. A restored host refuses, and the action is off with that reason.
 
-**Adopt.** The review shows the counts in `quieted`, and says in words that the tokens, connections and sessions of everyone else are revoked. "Keep credentials" is in the form. It never agrees by Enter, and neither does a push.
+**Adopt.** The review shows the counts in `quieted`, and says in words that the tokens, connections and sessions of everyone else are revoked. "Keep credentials" is in the form. When the database is the host's own, the review says that there is nothing to adopt and can't be run. It never agrees by Enter, and neither does a push.
 
 ## The tree
 

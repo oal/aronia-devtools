@@ -5,12 +5,12 @@ namespace Aronia.DevTools.Demo;
 /// <summary>How slow the made-up hosts are. The checks replace it to decide when each answer comes.</summary>
 public class Pace
 {
-    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>changesets</c>, <c>changeset</c>, <c>save</c>, <c>check</c>, <c>run</c>, <c>file</c> or <c>upload</c>.</param>
+    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>pages</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>changesets</c>, <c>changeset</c>, <c>save</c>, <c>check</c>, <c>run</c>, <c>status</c>, <c>file</c> or <c>upload</c>.</param>
     /// <param name="about">The environment, type or id that is asked for, with <c>@2</c> after it when it is read through the third changeset.</param>
     public virtual Task Wait(string what, string about, CancellationToken ct) => Task.Delay(what switch
     {
-        "list" => 10, "open" => 350, "signin" => 2500, "table" => 120, "refresh" => 400, "entry" => 70, "references" => 160, "history" => 110, "listing" => 180, "record" => 90, "more" => 150,
-        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "changesets" => 110, "changeset" => 60, "save" => 130, "check" => 140, "run" => 220, "file" => 90, "upload" => 160, _ => 0,
+        "list" => 10, "open" => 350, "signin" => 2500, "table" => 120, "refresh" => 400, "entry" => 70, "references" => 160, "history" => 110, "listing" => 180, "pages" => 120, "record" => 90, "more" => 150,
+        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "changesets" => 110, "changeset" => 60, "save" => 130, "check" => 140, "run" => 220, "status" => 60, "file" => 90, "upload" => 160, _ => 0,
     }, ct);
 
     /// <summary>Loads a table a bit at a time.</summary>
@@ -46,6 +46,10 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, 
     private readonly Pace _pace = pace ?? new();
     private readonly Lazy<DemoContent> _content = new(() => new(articles));
     private volatile bool _signedIn;
+    /// <summary>The host whose database is a copy that nobody has adopted, or null for none.</summary>
+    public Uri? RestoredAt { get; init; } = Staging;
+    // It stays adopted when the environment is opened again.
+    private DemoRestored? _restored;
     public DemoContent Content => _content.Value;
 
     public async Task<IReadOnlyList<EnvironmentRef>> ListAsync(string? projectFolder, CancellationToken ct)
@@ -67,13 +71,25 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, 
         if (environment.Url == Guarded) { throw new DevToolsException(Failure.Refused, "Your account may not use the Authoring API.", "Ask an administrator of this host for the role Developer."); }
         if (environment.Url == Local || environment.Url == Staging || environment.Url == Production || environment.Url == Partner)
         {
-            return new DemoWorkspace(environment, environment.Url == Local ? "development" : environment.Url == Production ? "production" : "staging", Content, _pace, uncounted);
+            return new DemoWorkspace(environment, environment.Url == Local ? "development" : environment.Url == Production ? "production" : "staging", Content, _pace, uncounted,
+                restored: environment.Url == RestoredAt ? _restored ??= new(true) : new(false));
         }
         throw new DevToolsException(Failure.Unreachable, $"No answer from {environment.Url.Host}.", "Is the host running, and are you on the right network?");
     }
 }
 
-public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoContent content, Pace pace, bool uncounted, Func<DateTimeOffset>? now = null) : IWorkspace
+/// <summary>Whether a made-up host's database is a restored copy, which an adoption ends.</summary>
+public sealed class DemoRestored(bool restored)
+{
+    private volatile bool _is = restored;
+    public bool Is => _is;
+    /// <summary>The environment the copy is of. Null when it is the host's own.</summary>
+    public string? From => _is ? "production" : null;
+    public string? Kind => From;
+    public void Adopt() => _is = false;
+}
+
+public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoContent content, Pace pace, bool uncounted, Func<DateTimeOffset>? now = null, DemoRestored? restored = null) : IWorkspace
 {
     /// <summary>The staging host has more articles than are read, as a large site may.</summary>
     private const int Limit = 20_000;
@@ -84,13 +100,19 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     private int _requests;
     private double _last;
 
-    private DemoOperations Operations => LazyInitializer.EnsureInitialized(ref _operations, () => new DemoOperations(environment, kind, content, Ask, now, Changesets));
+    private DemoOperations Operations => LazyInitializer.EnsureInitialized(ref _operations, () => new DemoOperations(environment, kind, content, Ask, now, Changesets, _restored));
 
     public EnvironmentRef Environment => environment;
     public string EnvironmentKind => kind;
-    public bool Restored => environment.Url == DemoEnvironments.Staging;
-    public string? RestoredFrom => Restored ? "production" : null;
-    public string? RestoredFromKind => Restored ? "production" : null;
+    private readonly DemoRestored _restored = restored ?? new(environment.Url == DemoEnvironments.Staging);
+    // As the host said last, which an adoption doesn't change by itself.
+    private (bool Is, string? From, string? Kind)? _told;
+    private (bool Is, string? From, string? Kind) Told => _told ??= (_restored.Is, _restored.From, _restored.Kind);
+    public bool Restored => Told.Is;
+    public string? RestoredFrom => Told.From;
+    public string? RestoredFromKind => Told.Kind;
+    public async Task ReadRestoredAsync(CancellationToken ct) { await Ask("status", "", ct); Learn(); }
+    private void Learn() => _told = (_restored.Is, _restored.From, _restored.Kind);
     public string HostVersion => "0.1.0";
     public string Actor => "Ines Moe";
     public IReadOnlyList<string> Locales => ["en", "nb"];
@@ -160,19 +182,20 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null) { await Ask("references", id.ToString(), ct); return content.IncomingTo(id); }
     public async Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) { await Ask("history", id.ToString(), ct); return content.History(id); }
 
-    private readonly Lazy<DemoListings> _listings = new(() => new(content, kind, environment.Name, environment.Url == DemoEnvironments.Staging, environment.Url == DemoEnvironments.Staging ? "production" : null, environment.Url == DemoEnvironments.Staging ? "production" : null));
+    private DemoListings? _listed;
+    private DemoListings Lists => LazyInitializer.EnsureInitialized(ref _listed, () => new DemoListings(content, kind, environment.Name, _restored));
     private readonly Lazy<DemoPages> _pages = new(() => new(content));
-    public IReadOnlyList<Listing> Listings => _listings.Value.All;
+    public IReadOnlyList<Listing> Listings => Lists.All;
 
     public async Task<PageBranch> PagesAsync(string site, Guid? parent, string? after, CancellationToken ct, Guid? changeset = null)
     {
-        await Ask("listing", $"pages:{site}", ct);
+        await Ask("pages", parent is null ? site : $"{site}/{parent}", ct);
         if (changeset is { } id) { Changesets.View(id); }
         return _pages.Value.Read(site, parent, after, changeset);
     }
-    public async Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct) { await Ask("listing", listing, ct); return _listings.Value.List(listing, after); }
-    public async Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct) { await Ask("record", id, ct); return _listings.Value.Record(listing, id); }
-    public async Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct) { await Ask("more", section, ct); return _listings.Value.More(listing, id, section, after); }
+    public async Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct) { await Ask("listing", listing, ct); if (listing == "sync") { Learn(); } return Lists.List(listing, after); }
+    public async Task<RecordDetail> RecordAsync(string listing, string id, CancellationToken ct) { await Ask("record", id, ct); return Lists.Record(listing, id); }
+    public async Task<Section> MoreAsync(string listing, string id, string section, string after, CancellationToken ct) { await Ask("more", section, ct); return Lists.More(listing, id, section, after); }
 
     public Task<FoundEntries> FindAsync(string text, string? type, string? after, CancellationToken ct) => Operations.FindAsync(text, type, after, ct);
     public Task<IReadOnlyList<Operation>> OperationsAsync(CancellationToken ct) => Operations.ListAsync(ct);

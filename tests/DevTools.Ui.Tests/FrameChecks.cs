@@ -50,6 +50,55 @@ public class FrameChecks
     }, environment: DemoEnvironments.Production);
 
     [Fact]
+    public Task A_restored_database_is_told_of_in_every_place_and_leads_to_Sync() => TestApp.Run(async bed =>
+    {
+        const string text = "This database was restored from production. Jobs, webhooks and email are off until it is adopted.";
+        await bed.Ready();
+        foreach (var go in (Func<Task>[])[() => Task.CompletedTask, () => bed.Open("Jobs"), () => bed.Operations(), () => bed.Press(PhysicalKey.P, Bed.Alt)])
+        {
+            await go();
+            Assert.Contains(text, bed.Texts(bed.Window));
+            Assert.Equal(text + " Show it in Sync", Avalonia.Automation.AutomationProperties.GetName(bed.Button(text)));
+        }
+        // A list that has a record open tells of the database again.
+        await bed.Click(bed.Button(text));
+        await bed.Until(() => bed.Window.Place is ListingPlace { Listing.Key: "sync", Reading: false }, "Sync");
+        await bed.Press(PhysicalKey.ArrowDown);
+        await bed.Record();
+        Assert.False(bed.List.Drawer.OnAbout);
+        bed.Window.Run("Show where the database came from");
+        await bed.Settle();
+        Assert.True(bed.List.Drawer.OnAbout);
+        await Choose(bed, "local");
+        await bed.Until(() => bed.Window.Workspace?.Environment.Name == "local", "local");
+        Assert.Null(bed.Find("This database was restored"));
+    }, environment: DemoEnvironments.Staging);
+
+    [Fact]
+    public Task A_database_of_the_hosts_own_has_no_strip_and_asks_for_nothing() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        bed.Window.Written();
+        await bed.Settle();
+        Assert.Null(bed.Find("This database was restored"));
+        Assert.DoesNotContain(bed.Window.Commands, c => c.Title == "Show where the database came from" && c.CanRun);
+        Assert.Equal(0, bed.Pace.Count("status"));
+    });
+
+    [Fact]
+    public Task A_restored_production_host_isnt_said_to_have_anything_off()
+    {
+        var pace = new HeldPace();
+        return TestApp.Run(async bed =>
+        {
+            await bed.Ready();
+            var strip = Avalonia.Automation.AutomationProperties.GetName(bed.Button("This database was restored"))!;
+            Assert.Contains("isn't adopted yet. Jobs, webhooks and email stay on, since this is a production host.", strip);
+            Assert.DoesNotContain("off", strip);
+        }, pace, environment: DemoEnvironments.Production, environments: new DemoEnvironments(pace, 3000) { RestoredAt = DemoEnvironments.Production });
+    }
+
+    [Fact]
     public Task Signing_in_waits_can_be_cancelled_and_then_opens() => TestApp.Run(async bed =>
     {
         bed.Pace.Hold.Add("signin");

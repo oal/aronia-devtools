@@ -32,7 +32,7 @@ public sealed class ListingPlace : IPlace, IRecords
     private HostSettings _host = new();
     private CancellationTokenSource _open = new();
     private string? _after, _sort;
-    private bool _descending, _reading, _refreshing, _paging, _stuck, _showing;
+    private bool _descending, _reading, _refreshing, _paging, _stuck, _showing, _again;
     private Exception? _failure, _pageFailure;
     private int _round;
 
@@ -53,13 +53,16 @@ public sealed class ListingPlace : IPlace, IRecords
     /// <summary>What covers the list: a failure, or that there is nothing.</summary>
     public Notice? Notice => _over.IsVisible ? _over.Child as Notice : null;
     private string Label => Listing.Label.Length > 1 && char.IsLower(Listing.Label[1]) ? char.ToLowerInvariant(Listing.Label[0]) + Listing.Label[1..] : Listing.Label;
-    private RecordDrawerState State => _frame.Settings.Records;
+    private IDrawerState State => _own ?? (IDrawerState)_frame.Settings.Records;
+    // Sync's drawer tells of the database, so it is open whatever the other lists have.
+    private readonly SyncWords.Drawer? _own;
     public IEnumerable<Command> Commands => _commands;
     public bool CanGoBack => State.Open && _drawer.CanGo(-1);
 
     public ListingPlace(IFrame frame, Listing listing)
     {
         (_frame, Listing) = (frame, listing);
+        if (listing.Key == SyncWords.Key) { _own = new(frame.Settings.Records); }
         AutomationProperties.SetName(Grid, listing.Label);
         _box = Ui.Input($"Filter {Label}", $"Find in {Label}", mono: true, 17);
         var line = Ui.Box(Ui.Cells("Auto,*", "Auto", Ui.Icon(Ui.Search, Ui.Accent, 19).At(), _box.Margin(11).At(1)), Ui.Surface, new(16, 6, 12, 6), new(0, 0, 0, 1));
@@ -140,7 +143,7 @@ public sealed class ListingPlace : IPlace, IRecords
         _open.Cancel();
         _open = new();
         (_workspace, _after, _sort, _failure, _pageFailure) = (workspace, null, null, null, null);
-        (_reading, _refreshing, _paging, _stuck) = (false, false, false, false);
+        (_reading, _refreshing, _paging, _stuck, _again) = (false, false, false, false, false);
         _round++;
         Forget();
         Table = null;
@@ -152,7 +155,12 @@ public sealed class ListingPlace : IPlace, IRecords
     }
 
     public void Focus() { _work.Lay(); Grid.Focus(); }
-    public void Renew() => Refresh();
+    /// <summary>An answer that is on its way may be older than what was written, so the list is read once more after it.</summary>
+    public void Renew() { if (_reading || _refreshing) { _again = true; } else { Refresh(); } }
+    private void Again() { if (_again && !_reading && !_refreshing) { _again = false; Refresh(); } }
+
+    /// <summary>Tells of the whole list, in the drawer.</summary>
+    public void ShowAbout() => About();
 
     /// <summary>Opens a record that another place refers to, whether the list has come to it or not.</summary>
     public void Open(string id, string? title)
@@ -189,13 +197,14 @@ public sealed class ListingPlace : IPlace, IRecords
             (_reading, _failure) = (false, e);
             _over.Margin = default;
             var text = e is DevToolsException { Hint: { } hint } && hint != e.Message ? $"{e.Message}\n{hint}" : e.Message;
-            _over.Child = e is DevToolsException { NeedsAdmin: true }
+            _over.Child = _own is not null && e is DevToolsException { Failure: Failure.NotFound } ? SyncWords.Missing(_frame, _workspace?.Restored == true) : e is DevToolsException { NeedsAdmin: true }
                 ? new Notice($"{Listing.Label} can't be read", text, Ui.Button("Sign in with admin rights", _frame.SignInWithAdmin, true), Ui.Button("Try again", Refresh))
                 : new Notice($"{Listing.Label} can't be read", text, Ui.Button("Try again", Refresh, true));
             _over.IsVisible = true;
             Say();
         }
         _frame.Update();
+        Again();
     }
 
     private async Task MoreAsync()
@@ -279,6 +288,7 @@ public sealed class ListingPlace : IPlace, IRecords
             Say();
         }
         _frame.Update();
+        Again();
     }
 
     // Finding and sorting.
@@ -325,6 +335,7 @@ public sealed class ListingPlace : IPlace, IRecords
         _over.Child = Filter.Length > 0 && Table!.Count > 0
             ? new Notice(_after is null ? "Nothing matches" : "Nothing matches so far", _after is null ? null : $"There are more {Label} on the host than the {Table.Count:N0} that are read.",
                 _after is null ? [Ui.Button("Clear the filter", () => _box.Text = "")] : [Ui.Button("Read more", () => _ = MoreAsync(), true), Ui.Button("Clear the filter", () => _box.Text = "")])
+            : _own is not null ? SyncWords.Empty()
             : new Notice(_after is null ? $"There are no {Label}" : $"No {Label} so far", Listing.Description);
     }
 

@@ -8,8 +8,7 @@ using Aronia.DevTools.Host;
 namespace Aronia.DevTools.Demo;
 
 /// <summary>What the made-up hosts have besides content. Together they show every part of the contract: pages, long lists and texts, links, values nobody knows, and sections that fail.</summary>
-public sealed class DemoListings(DemoContent content, string kind, string hostName = "local", bool restored = false,
-    string? restoredFrom = null, string? restoredFromKind = null)
+public sealed class DemoListings(DemoContent content, string kind, string hostName, DemoRestored restored)
 {
     private static readonly DateTime Now = new(2026, 12, 29, 14, 20, 0, DateTimeKind.Utc);
     private static readonly string[] People = ["Ines Moe", "Tomas Berg", "Priya Nair", "Jonas Lie", "Claude"];
@@ -315,17 +314,22 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
 
     private RecordList ReadSync()
     {
-        using var sources = JsonDocument.Parse(SyncSourcesJson(kind, hostName, restored));
-        using var status = JsonDocument.Parse(SystemStatusJson(hostName, kind, restored, restoredFrom, restoredFromKind));
-        IReadOnlyList<DetailAction> actions = restored
-            ? [new OperationAction("Adopt database", new OperationCall("environment.adopt", "{}"))]
-            : [new OperationAction("Fetch files", new OperationCall("sync.fetchFiles", "{}"))];
+        using var sources = JsonDocument.Parse(SyncSourcesJson(kind, hostName));
+        using var status = JsonDocument.Parse(SystemStatusJson(hostName, kind, restored.Is, restored.From, restored.Kind));
+        IReadOnlyList<DetailAction> actions =
+        [
+            .. restored.Is ? [new OperationAction("Adopt database", new OperationCall(Adopt.Name, "{}"))] : (OperationAction[])[],
+            Action("Pull", SyncPull.Name, "{}"), Action("Fetch files", FetchFiles.Name, "{}"),
+        ];
         return SyncListing.Read(sources.RootElement, status.RootElement, actions: actions);
     }
 
+    private OperationAction Action(string label, string operation, string json) =>
+        new(label, new OperationCall(operation, json)) { Off = RestoredMode.Off(operation, RestoredMode.Quiet(restored.Is, kind)) };
+
     private RecordDetail SyncRecord(string id)
     {
-        using var document = JsonDocument.Parse(SyncSourcesJson(kind, hostName, restored));
+        using var document = JsonDocument.Parse(SyncSourcesJson(kind, hostName));
         var root = document.RootElement;
         JsonElement found = default;
         var exists = false;
@@ -390,8 +394,8 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
         var actions = direction == "pull"
             ? (IReadOnlyList<DetailAction>)
             [
-                new OperationAction("Pull from here", new OperationCall("sync.pull", $"{{\"source\":{DemoOperations.JsonText(id)}}}")),
-                new OperationAction("Fetch files from here", new OperationCall("sync.fetchFiles", $"{{\"source\":{DemoOperations.JsonText(id)}}}")),
+                Action("Pull from here", SyncPull.Name, $"{{\"source\":{DemoOperations.JsonText(id)}}}"),
+                Action("Fetch files from here", FetchFiles.Name, $"{{\"source\":{DemoOperations.JsonText(id)}}}"),
             ]
             : [];
         return new RecordDetail(id, envName ?? id, Text(state, tone), facts, [], json) { Actions = actions };
@@ -419,7 +423,7 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
     }
 
     /// <summary>The made-up answer of sync.sources, in the host's own shape.</summary>
-    public static string SyncSourcesJson(string kind, string hostName = "local", bool restored = false) => Write(w =>
+    public static string SyncSourcesJson(string kind, string hostName) => Write(w =>
     {
         w.WriteStartObject();
         w.WriteStartArray("items");

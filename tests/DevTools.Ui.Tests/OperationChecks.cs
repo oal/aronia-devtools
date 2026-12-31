@@ -697,29 +697,33 @@ public class OperationChecks
     });
 
     [Fact]
-    public Task The_only_source_is_filled_in_and_nothing_is_checked() => TestApp.Run(async bed =>
+    public Task The_only_source_is_filled_in_and_goes_on_to_its_review() => TestApp.Run(async bed =>
     {
         await bed.Operations();
         AskToPull(bed);
-        await bed.Until(() => bed.Ops.Work?.Operation.Name == Pull, "the form");
-        Assert.Equal("""{"source":"staging"}""", bed.Ops.Work!.Draft.Json);
-        Assert.Equal(0, bed.Pace.Count("check") + Runs(bed));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        Assert.Equal((Pull, """{"source":"staging"}"""), (bed.Ops.Work!.Operation.Name, bed.Ops.Work.Draft.Json));
+        Assert.Equal(0, Runs(bed));
     });
 
     [Fact]
-    public Task Several_sources_are_choices_and_stay_so() => TestApp.Run(async bed =>
+    public Task Several_sources_are_choices_and_stay_so()
     {
-        await bed.Operations();
-        AskToPull(bed);
-        await bed.Until(() => bed.Ops.Work?.Operation.Name == Pull, "the form");
-        Assert.Null(bed.Ops.Work!.Draft.Get(["source"]));
-        await bed.Click(bed.Button("source: archive"));
-        Assert.Equal("archive", bed.Ops.Work.Draft.Get(["source"])!.Value.GetString());
-        // The host is asked for the operation again when what it requires is another.
-        await bed.Until(() => bed.Pace.Count("operation") > 0, "the operation");
-        await bed.Rest(100);
-        Assert.NotNull(bed.Find("source: production"));
-    }, environment: DemoEnvironments.Staging);
+        var pace = new HeldPace();
+        return TestApp.Run(async bed =>
+        {
+            await bed.Operations();
+            AskToPull(bed);
+            await bed.Until(() => bed.Ops.Work?.Operation.Name == Pull, "the form");
+            Assert.Null(bed.Ops.Work!.Draft.Get(["source"]));
+            await bed.Click(bed.Button("source: archive"));
+            Assert.Equal("archive", bed.Ops.Work.Draft.Get(["source"])!.Value.GetString());
+            // The host is asked for the operation again when what it requires is another.
+            await bed.Until(() => bed.Pace.Count("operation") > 0, "the operation");
+            await bed.Rest(100);
+            Assert.NotNull(bed.Find("source: production"));
+        }, pace, environment: DemoEnvironments.Staging, environments: new DemoEnvironments(pace, 3000) { RestoredAt = null });
+    }
 
     [Fact]
     public Task A_host_without_a_source_names_the_setting() => TestApp.Run(async bed =>
@@ -889,5 +893,5 @@ public class OperationChecks
         await bed.Press(PhysicalKey.Enter);
         Assert.Contains("No key agrees to this.", bed.Texts(bed.Ops.Review!));
         Assert.Equal(0, Runs(bed));
-    });
+    }, environment: DemoEnvironments.Staging);
 }

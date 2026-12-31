@@ -85,14 +85,16 @@ public sealed class DemoOperations
     private readonly IReadOnlyList<Operation> _operations;
     private readonly Dictionary<string, string> _changesetTitles = [];
     private readonly DemoChangesets? _changesets;
+    private readonly DemoRestored _restored;
     // The changesets that were made here, by the number of the review.
     private readonly Dictionary<int, Guid> _made = [];
     private readonly Lock _lock = new();
     private int _reviewCounter;
 
     public DemoOperations(EnvironmentRef environment, string kind, DemoContent content,
-        Func<string, string, CancellationToken, Task> ask, Func<DateTimeOffset>? now = null, DemoChangesets? changesets = null)
+        Func<string, string, CancellationToken, Task> ask, Func<DateTimeOffset>? now = null, DemoChangesets? changesets = null, DemoRestored? restored = null)
     {
+        _restored = restored ?? new(environment.Url == DemoEnvironments.Staging);
         _changesets = changesets;
         (_environment, _kind, _content, _ask) = (environment, kind, content, ask);
         _now = now ?? (() => DateTimeOffset.UtcNow);
@@ -179,7 +181,7 @@ public sealed class DemoOperations
         {
             Destination = DestinationOf(operation, doc.RootElement),
             NotShown = NotShownOf(operation, previewDoc.RootElement),
-            NothingToDo = FetchFiles.Is(operation) ? Host.Fetching.NothingToDo(previewDoc.RootElement) : null,
+            NothingToDo = FetchFiles.Is(operation) ? Host.Fetching.NothingToDo(previewDoc.RootElement) : Adopt.Is(operation) ? Host.Adoption.NothingToDo(previewDoc.RootElement) : null,
         };
     }
 
@@ -262,6 +264,7 @@ public sealed class DemoOperations
             return Unknown("The connection closed before the host answered.");
         }
         var repeated = review.MayHaveRun;
+        if (Adopt.Is(operation)) { var adopted = AdoptJson(doc.RootElement); _restored.Adopt(); return new Outcome.Done(Host.Answers.Read(operation.Name, adopted), repeated); }
         if (operation.Name == "changesets.create" && _changesets is not null && Str(doc.RootElement, "id") is null)
         {
             lock (_lock) { if (!_made.ContainsKey(review.Number)) { _made[review.Number] = _changesets.Make(Str(doc.RootElement, "title")).Id; } }
@@ -414,9 +417,11 @@ public sealed class DemoOperations
         });
     }
 
-    /// <summary>What adopting would do. The demo's databases are their hosts' own, so nothing is turned off.</summary>
-    private string AdoptJson() => Json(w =>
+    /// <summary>What adopting does: nothing when the database is the host's own, and only a new stamp on a production host.</summary>
+    private string AdoptJson(JsonElement input) => Json(w =>
     {
+        var (own, quiet) = (!_restored.Is, RestoredMode.Quiet(_restored.Is, _kind));
+        var keep = input.ValueKind == JsonValueKind.Object && input.TryGetProperty("keepCredentials", out var kept) && kept.ValueKind == JsonValueKind.True;
         w.WriteStartObject();
         w.WriteString("id", IdOf(1, 0x40));
         w.WriteString("name", _environment.Name);
@@ -427,8 +432,19 @@ public sealed class DemoOperations
         w.WriteString("configuredKind", _kind);
         w.WriteBoolean("restored", false);
         w.WriteBoolean("outboundOn", true);
-        w.WriteNull("adoptedFrom");
-        w.WriteNull("quieted");
+        if (own) { w.WriteNull("adoptedFrom"); w.WriteNull("quieted"); w.WriteEndObject(); return; }
+        w.WriteStartObject("adoptedFrom");
+        w.WriteString("name", _restored.From);
+        w.WriteString("kind", _restored.Kind);
+        w.WriteEndObject();
+        w.WriteStartObject("quieted");
+        foreach (var (name, count, credential) in new[]
+        {
+            ("webhooks", 2, false), ("deliveries", 31, false), ("jobRuns", 1, false), ("recoveryRequests", 0, false),
+            ("tokens", 12, true), ("connections", 4, true), ("sessions", 7, true), ("clientSecrets", 1, true), ("links", 3, true),
+        }) { w.WriteNumber(name, quiet && !(credential && keep) ? count : 0); }
+        if (quiet && !keep) { w.WriteString("keptToken", IdOf(2, 0x40)); } else { w.WriteNull("keptToken"); }
+        w.WriteEndObject();
         w.WriteEndObject();
     });
 
@@ -946,7 +962,7 @@ public sealed class DemoOperations
         "forms.list" => """{"items":[]}""",
         SyncPull.Name => SyncPullJson(Str(input, "source"), 1, dryRun),
         FetchFiles.Name => FetchFilesJson(input, dryRun),
-        Adopt.Name => AdoptJson(),
+        Adopt.Name => AdoptJson(input),
         _ => "{}",
     };
 

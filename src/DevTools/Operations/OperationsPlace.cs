@@ -103,6 +103,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     private Work? _work;
     // A call that came before the list was read.
     private OperationCall? _wanted;
+    private bool _reviewed;
     private Operation? _next;
     // The names that this host pulls from, once they are read.
     private IReadOnlyList<string> _sources = [];
@@ -209,7 +210,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             _all = [.. all.OrderBy(Inputs.Group, StringComparer.Ordinal).ThenBy(o => o.Name, StringComparer.Ordinal)];
             Cover(_all.Count == 0 ? new Notice("This host has no operations", null) : null);
             Fill();
-            if (_wanted is { } call) { _wanted = null; Open(call); } else { Blank(); }
+            if (_wanted is { } call) { _wanted = null; Open(call, review: _reviewed); } else { Blank(); }
         }
         catch (Exception e)
         {
@@ -268,9 +269,10 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     // One operation.
 
     /// <summary>Opens a call from elsewhere: filled in when it writes, and answered at once when it only reads and nothing is missing.</summary>
-    public void Open(OperationCall call, bool form = false)
+    /// <param name="review">Goes on to the review of a call that writes, when nothing is missing.</param>
+    public void Open(OperationCall call, bool form = false, bool review = false)
     {
-        if (_all.Count == 0) { _wanted = call; if (_reading is { IsCompleted: true } or null) { _ = ReadAsync(); } return; }
+        if (_all.Count == 0) { (_wanted, _reviewed) = (call, review); if (_reading is { IsCompleted: true } or null) { _ = ReadAsync(); } return; }
         if (_all.FirstOrDefault(o => o.Name == call.Operation) is not { } operation) { _frame.Say($"This host has no operation {call.Operation}"); return; }
         var work = Of(operation);
         _list.Mark(operation.Name);
@@ -283,6 +285,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         Into();
         _ = ShapeAsync(work);
         if (!form && operation is { Effect: Effect.Read, Blocked: null, GivesFile: false } && work.Draft.Stops.Count == 0) { _ = CheckAsync(work); }
+        else if (review && operation.Blocked is null && work.Draft.Stops.Count == 0) { _ = CheckAsync(work); }
     }
 
     /// <summary>Opens an operation as the list does, with what was typed for it before.</summary>
@@ -646,7 +649,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
     /// <summary>Why this host can't be pulled into, or null when it can. Known once the operations are read.</summary>
     public string? NoPull => _all.FirstOrDefault(SyncPull.Is) is not { } pull ? _all.Count == 0 ? "The operations can't be read" : "This host can't pull content" : pull.Blocked;
 
-    /// <summary>Opens the form of a pull with what this host can pull from: the only source filled in, or several to choose from.</summary>
+    /// <summary>Opens a pull: its review when this host has one source, or its form with several to choose from.</summary>
     public async Task PullAsync()
     {
         if (_workspace is not { } workspace) { return; }
@@ -669,7 +672,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         // The person may have gone to another place meanwhile, and isn't taken back.
         if (!_view.IsEffectivelyVisible || _all.FirstOrDefault(SyncPull.Is) is not { } operation) { return; }
         if (Of(operation) is { Stage: not Stage.Sending } work) { work.Draft.Use(Sourced(operation)); }
-        Open(call, form: true);
+        Open(call, form: true, review: _sources.Count == 1);
     }
 
     /// <summary>The operation with the host's sources to choose from, when it is a pull and there are several.</summary>

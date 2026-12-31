@@ -8,12 +8,14 @@ namespace Aronia.DevTools;
 /// <summary>What a person can do with what they read, as the host side offers it: an operation's form filled in, or a page of the host.</summary>
 public static class Actions
 {
-    private static string Name(DetailAction action) => action is PageAction ? action.Label + ", in the browser" : action.Label;
+    private static string Name(DetailAction action) => action.Off is not null ? action.Label + ", off now" : action is PageAction ? action.Label + ", in the browser" : action.Label;
 
     private static void Do(IFrame frame, DetailAction action)
     {
+        if (action.Off is { } off) { frame.Say(off); return; }
         switch (action)
         {
+            case OperationAction { Call: { Operation: SyncPull.Name or FetchFiles.Name or Adopt.Name } call }: frame.Sync(call); break;
             case OperationAction o: frame.Run(o.Call); break;
             case PageAction p: frame.Browse(p.Page); break;
         }

@@ -22,7 +22,7 @@ public sealed class MainWindow : Window, IProjectFrame
     public const string Product = "Aronia DevTools";
     private readonly IEnvironments _environments;
     private readonly IProjects _projects;
-    private readonly Border _top = new() { Height = 3, Background = Brushes.Transparent }, _side = Ui.Box(null, Ui.Raised, border: new(0, 0, 1, 0)), _chip = new(), _through = new(), _told = new() { IsVisible = false, Background = Ui.WarnSoft, BorderBrush = Ui.Line, BorderThickness = new(0, 0, 0, 1), Padding = new(16, 3, 8, 3) }, _state = new() { Background = Ui.Surface };
+    private readonly Border _top = new() { Height = 3, Background = Brushes.Transparent }, _side = Ui.Box(null, Ui.Raised, border: new(0, 0, 1, 0)), _chip = new(), _through = new(), _told = new() { IsVisible = false, Background = Ui.WarnSoft, BorderBrush = Ui.Line, BorderThickness = new(0, 0, 0, 1), Padding = new(16, 3, 8, 3) }, _strip = new() { IsVisible = false, Background = Ui.WarnSoft, BorderBrush = Ui.Line, BorderThickness = new(0, 0, 0, 1) }, _state = new() { Background = Ui.Surface };
     private readonly Panel _body = new();
     private readonly TextBlock _who = Ui.Text("", 12, Ui.Ink3), _said = Ui.Text("", 12, Ui.Ink2), _traffic = Ui.Text("", 11.5, Ui.Ink3, mono: true);
     private readonly DispatcherTimer _quiet;
@@ -110,6 +110,9 @@ public sealed class MainWindow : Window, IProjectFrame
             // In the project's place the same keys find in the log.
             FindEntryCommand.Create(ShowFindEntry, () => _workspace is not null && Place != _project),
             new("Window", "Pull content from another environment", null, PullContent, () => _workspace is not null && (_operations is not { All.Count: > 0 } read || read.NoPull is null)),
+            new("Window", "Fetch files from the sources", null, () => Sync(new(FetchFiles.Name, "{}")), () => _workspace is not null),
+            new("Window", "Adopt the database", null, () => Sync(new(Adopt.Name, "{}")), () => _workspace is not null),
+            new("Window", "Show where the database came from", null, ShowRestored, () => _workspace is { Restored: true }),
             new("Window", "Upload a file", null, () => Upload(), () => _workspace is not null),
             new("Window", "Show or hide the sidebar", "Ctrl+B", () => { Settings.Sidebar = !Settings.Sidebar; Sidebar(); Settings.Touch(); }, () => _workspace is null || Place.Side is not null),
             new("Window", "Back to the place before", "Alt+Left", Back, () => _past.Count > 0 && !Place.CanGoBack),
@@ -139,7 +142,7 @@ public sealed class MainWindow : Window, IProjectFrame
         AutomationProperties.SetLiveSetting(_said, AutomationLiveSetting.Polite);
         var status = Ui.Box(Ui.Cells("Auto,*,Auto,Auto", "Auto", _who.At(), _said.At(1), _unsaved.At(2), _traffic.At(3)), Ui.Raised, new(14, 3), new(0, 1, 0, 0));
         status.MinHeight = 24;
-        Content = new Panel { Children = { Ui.Cells("*", "Auto,Auto,Auto,*,Auto", _top.At(), bar.At(0, 1), _told.At(0, 2), middle.At(0, 3), status.At(0, 4)), Overlays } };
+        Content = new Panel { Children = { Ui.Cells("*", "Auto,Auto,Auto,Auto,*,Auto", _top.At(), bar.At(0, 1), _strip.At(0, 2), _told.At(0, 3), middle.At(0, 4), status.At(0, 5)), Overlays } };
         Overlays.Fallback = () => { if (_workspace is not null || !Place.NeedsEnvironment) { Place.Focus(); } else { Focus(); } };
         _ways = Always();
         Update();
@@ -530,7 +533,47 @@ public sealed class MainWindow : Window, IProjectFrame
 
     public void Return() { if (Place == _operations) { Back(); } }
 
-    public void Written() { _changesets.Check(TimeSpan.Zero); _old.UnionWith(_entered); if (_operations is not null) { _old.Remove(_operations); } if (Place != _operations && _old.Remove(Place)) { Place.Renew(); } }
+    public void Written() { _changesets.Check(TimeSpan.Zero); _old.UnionWith(_entered); if (_operations is not null) { _old.Remove(_operations); } if (Place != _operations && _old.Remove(Place)) { Place.Renew(); } if (_workspace is { Restored: true } workspace) { _ = ReadRestoredAsync(workspace); } }
+
+    /// <summary>An adoption may have been what was written, and then the strip goes.</summary>
+    private async Task ReadRestoredAsync(IWorkspace workspace)
+    {
+        try { await Task.Run(() => workspace.ReadRestoredAsync(CancellationToken.None)); }
+        // The strip stays as it was. Reading Sync again asks for it too.
+        catch (Exception) { return; }
+        if (workspace == _workspace) { Update(); }
+    }
+
+    /// <summary>A database that was restored is told of in every place, and leads to Sync.</summary>
+    private void Strip()
+    {
+        var text = SyncWords.Strip(_workspace);
+        if (_strip.IsVisible == text is not null && (_strip.Child as Tap)?.Tag as string == text) { return; }
+        _strip.IsVisible = text is not null;
+        if (text is null) { _strip.Child = null; return; }
+        var said = Ui.Text(text, 13, Ui.Ink, wrap: true);
+        said.VerticalAlignment = VerticalAlignment.Center;
+        _strip.Child = new Tap(Ui.Cells("Auto,*", "Auto", Ui.Icon(Ui.Warning, Ui.Warn, 15).At(), said.Margin(8).At(1)), ShowRestored, $"{text} Show it in Sync", new(15, 2), 0) { Rest = Ui.WarnSoft, Tag = text };
+    }
+
+    private void ShowRestored()
+    {
+        if (_workspace?.Listings.FirstOrDefault(l => l.Key == SyncWords.Key) is not { } listing) { Say("This host doesn't show its sync"); return; }
+        var place = List(listing);
+        Go(place);
+        place.ShowAbout();
+    }
+
+    public void Sync(OperationCall call)
+    {
+        if (_workspace is not { } workspace) { return; }
+        if (RestoredMode.Off(call.Operation, RestoredMode.Quiet(workspace.Restored, workspace.EnvironmentKind)) is { } off) { Say(off); return; }
+        if (call is { Operation: SyncPull.Name, Json: "{}" }) { PullContent(); return; }
+        if (Place != _operations) { _past.Add((Place, FocusManager?.GetFocusedElement())); }
+        Show(Operations);
+        Operations.Open(call, review: true);
+        Update();
+    }
 
     private void Back()
     {
@@ -582,6 +625,7 @@ public sealed class MainWindow : Window, IProjectFrame
     private async void PullContent()
     {
         if (_workspace is not { } workspace) { return; }
+        if (RestoredMode.Off(SyncPull.Name, RestoredMode.Quiet(workspace.Restored, workspace.EnvironmentKind)) is { } off) { Say(off); return; }
         var from = (Place, FocusManager?.GetFocusedElement());
         if (_entered.Add(Operations)) { Operations.Enter(workspace); }
         await Operations.ReadAsync();
@@ -883,6 +927,7 @@ public sealed class MainWindow : Window, IProjectFrame
     public void Update()
     {
         Chip();
+        Strip();
         Sidebar();
         var places = _ways.Where(w => w.Group == "Places").Select(w => (w.Title["Go to ".Length..], w.Keys, w.Run!)).ToList();
         _placeBar.Show(places, Math.Max(0, places.FindIndex(p => p.Item1 == Place.Title)));

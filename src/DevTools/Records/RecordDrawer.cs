@@ -70,7 +70,7 @@ public sealed class RecordDrawer : UserPanel
         Cut(0);
         _at = 0;
         if (_about is { } about) { Add(new(_listing.Key, null, about.Title, about), null, TimeSpan.Zero); }
-        else { _body.Child = Ui.Down(4, Ui.Text(_listing.Description, 13, Ui.Ink2, wrap: true), Ui.Text(_any ? "Choose a record to read it." : null, 13, Ui.Ink3, wrap: true)).Margin(16, 12); }
+        else { _body.Child = Ui.Down(4, Ui.Text(_listing.Description, 13, Ui.Ink2, wrap: true), Ui.Text(_any ? "Choose a record to read it." : null, 13, Ui.Ink3, wrap: true)).Margin(16, 12, 16); }
         Lay();
     }
 

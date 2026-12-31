@@ -50,6 +50,12 @@ public interface IFrame
     /// <summary>Opens an operation with its input filled in. One that only reads, and has all it needs, runs at once. Any other waits for the person. Back leads here again.</summary>
     void Run(OperationCall call);
 
+    /// <summary>
+    /// Opens the review of a pull, of fetching files or of an adoption, for a call that asks to do it and not to fill in its form. A pull without a source asks for
+    /// one first when there are several. Says why instead when it can't be done now. Back leads here again.
+    /// </summary>
+    void Sync(OperationCall call);
+
     /// <summary>Checks a file for an upload in the operations, for a field or for a new entry.</summary>
     /// <param name="path">Null lets the person choose it.</param>
     void Upload(string? path = null, FileUse? use = null);
