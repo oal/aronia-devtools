@@ -520,7 +520,7 @@ public sealed class UploadChecks : IDisposable
         Assert.True(bed.Window.IsVisible);
         Assert.Equal("local", bed.Window.Workspace!.Environment.Name);
         Release(bed);
-        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
+        await Filled(bed);
     });
 
     [Fact]
