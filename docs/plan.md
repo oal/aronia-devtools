@@ -57,7 +57,7 @@ The host checks the input. The form shows each error at its field.
 **Nothing is written without a review that the host answered and a person agreed to.** The exceptions are drafts, an upload, whose dry run would send the file
 twice, and a reset's seed, which can't be tried before the content is gone, so only its form is checked.
 
-**One door in the code.** `HostSession` has one method that can write. It takes a checked call, which only `Writer` can make, and `Writer` runs only the reviews it made itself. A read may be a POST only when the catalog gives its effect as `read`. `CliRunner` alone starts the CLI, from a
+**One door in the code.** `HostSession` has one method that can write. It takes a checked call, which only `Writer` can make, and `Writer` runs only the reviews it made itself. A read may be a POST only when the catalog gives its effect as `read`. The environment that a push comes from is read by `SourceFeed`, whose handler lets nothing but a GET through. `CliRunner` alone starts the CLI, from a
 fixed list of commands, and those that write need a review too. A test fails when another file uses `HttpClient`, `HostClient` or `Process`, apart from a
 short list for signing in.
 
