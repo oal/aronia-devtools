@@ -62,6 +62,66 @@ public class ReviewedChecks
     });
 
     [Fact]
+    public Task A_form_that_is_closed_is_not_reviewed_any_more() => TestApp.Run(async bed =>
+    {
+        await Begin(bed, "Lanterns");
+        bed.Pace.Hold.Add("run:changesets.create");
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await bed.Until(() => bed.Pace.Held == 1, "the changeset");
+        await bed.Press(PhysicalKey.Escape);
+        Assert.Null(bed.Place.New);
+        // Another form is written meanwhile.
+        await bed.Go("author");
+        await bed.Press(PhysicalKey.N, Bed.Ctrl);
+        await bed.Type("Ines");
+        bed.Pace.Hold.Clear();
+        bed.Pace.Release();
+        await bed.Rest(300);
+        Assert.Equal("New author", bed.Place.New?.Title);
+        Assert.Null(bed.Place.Reviewing.Review);
+        Assert.Equal(0, Asked(bed, "check:entries.create"));
+        Assert.Equal(["New article", "New author"], bed.Place.Editing.Written.Order());
+    });
+
+    [Fact]
+    public Task A_pane_that_is_closed_is_not_reviewed_any_more() => TestApp.Run(async bed =>
+    {
+        await BulkChecks.List(bed);
+        await BulkChecks.Field(bed, "words", 3);
+        await bed.Type("7");
+        bed.Pace.Hold.Add("changesets");
+        await bed.Press(PhysicalKey.Enter);
+        await bed.Until(() => bed.Pace.Held > 0, "the changesets");
+        await bed.Click(bed.Button("Close without changing anything"));
+        Assert.Null(bed.Place.Bulk);
+        bed.Pace.Hold.Clear();
+        bed.Pace.Release();
+        await bed.Rest(300);
+        Assert.Null(Call(bed).Review);
+        Assert.Equal(0, bed.Pace.Count("check"));
+        Assert.True(bed.Line.IsEffectivelyVisible);
+    });
+
+    [Fact]
+    public Task Two_forms_at_once_make_one_changeset() => TestApp.Run(async bed =>
+    {
+        await Begin(bed, "Lanterns");
+        bed.Pace.Hold.Add("check:changesets.create");
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await bed.Until(() => bed.Pace.Held == 1, "the changeset");
+        await bed.Press(PhysicalKey.Escape);
+        await bed.Go("author");
+        await bed.Press(PhysicalKey.N, Bed.Ctrl);
+        await bed.Type("Ines");
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await bed.Rest(200);
+        bed.Pace.Hold.Clear();
+        bed.Pace.Release();
+        await NewChecks.Agreed(bed);
+        Assert.Equal(1, Sets(bed).List().Items.Count(c => c is { Mine: true, Title: EditTarget.NewTitle }));
+    });
+
+    [Fact]
     public Task Signing_in_again_does_not_forget_that_an_answer_was_lost() => TestApp.Run(async bed =>
     {
         await Begin(bed, "Lanterns");
@@ -76,6 +136,42 @@ public class ReviewedChecks
         Assert.Contains("had no answer, and may have been carried out", bed.Texts(Call(bed).Review!));
     });
 
+    [Fact]
+    public Task A_form_is_gone_when_its_entry_is_made_wherever_the_person_is() => TestApp.Run(async bed =>
+    {
+        await Begin(bed, "Lanterns");
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await NewChecks.Agreed(bed);
+        bed.Pace.Hold.Add("run:entries.create");
+        await bed.Press(PhysicalKey.Enter);
+        await bed.Until(() => bed.Pace.Held == 1, "the sending");
+        await bed.Click(bed.Place.Types.Row("author")!);
+        await bed.Answered();
+        bed.Pace.Hold.Clear();
+        bed.Pace.Release();
+        await bed.Until(() => bed.Texts(bed.Window).Contains("Created in ") && !bed.Place.Busy, "the end");
+        // Or it would be made a second time.
+        Assert.Empty(bed.Place.Editing.Written);
+    });
+
+    [Fact]
+    public Task What_came_of_it_can_be_left_wherever_the_person_is() => TestApp.Run(async bed =>
+    {
+        await Begin(bed, "Lanterns");
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await NewChecks.Agreed(bed);
+        bed.Pace.Hold.Add("run:entries.create");
+        await bed.Press(PhysicalKey.Enter);
+        await bed.Until(() => bed.Pace.Held == 1, "the sending");
+        await bed.Click(bed.Place.Types.Row("author")!);
+        await bed.Answered();
+        bed.Pace.Hold.Clear();
+        bed.Pace.Release();
+        await bed.Until(() => bed.Texts(bed.Window).Contains("It may have been carried out"), "the outcome");
+        await bed.Press(PhysicalKey.Escape);
+        Assert.True(bed.Line.IsEffectivelyVisible);
+    }, pace: new Breaks());
+
     /// <summary>The connection breaks after the call has gone.</summary>
     private sealed class Breaks : HeldPace
     {
@@ -85,6 +181,42 @@ public class ReviewedChecks
             if ((what, about) == ("run", "entries.create")) { throw new InvalidOperationException("The connection closed."); }
         }
     }
+
+    [Fact]
+    public Task A_file_that_comes_while_the_changeset_is_found_is_not_left_out() => TestApp.Run(async bed =>
+    {
+        await NewChecks.List(bed, "image");
+        await bed.Press(PhysicalKey.N, Bed.Ctrl);
+        var form = Form(bed);
+        form.Put(new(new string('a', 64), "first.png", "image/png", 10));
+        bed.Pace.Hold.Add("run:changesets.create");
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await bed.Until(() => bed.Pace.Held == 1, "the changeset");
+        form.Put(new(new string('b', 64), "second.png", "image/png", 10));
+        bed.Pace.Hold.Clear();
+        bed.Pace.Release();
+        await bed.Rest(300);
+        // The review would show the first one, and the form go with the second in it.
+        Assert.Null(Call(bed).Review);
+        Assert.Contains("second.png", form.Editor("blob")!.Text.Text);
+        await bed.Press(PhysicalKey.S, Bed.Ctrl);
+        await NewChecks.Agreed(bed);
+        Assert.Contains("second.png", bed.Texts(Call(bed).Review!));
+    });
+
+    [Fact]
+    public Task What_is_written_after_a_lost_answer_is_not_lost_with_it() => TestApp.Run(async bed =>
+    {
+        await Begin(bed, "Lanterns");
+        await Lose(bed);
+        Form(bed).Editor("heading")!.Text.Text = "Lanterns along the quay";
+        await bed.Click(bed.Button("Ask again"));
+        await NewChecks.Made(bed);
+        Assert.Equal("Lanterns", bed.Drawer.Pane!.Detail!.Title);
+        Assert.Equal(["New article"], bed.Place.Editing.Written);
+        await bed.Press(PhysicalKey.N, Bed.Ctrl);
+        Assert.Equal("Lanterns along the quay", Heading(bed));
+    });
 
     [Fact]
     public Task The_name_on_production_is_for_the_review_that_was_shown() => TestApp.Run(async bed =>
@@ -108,6 +240,20 @@ public class ReviewedChecks
         Assert.NotNull(Call(bed).Review!.Name_);
         Assert.False(Call(bed).Review!.Agree.Allowed);
     }, environment: DemoEnvironments.Production);
+
+    [Fact]
+    public Task Starting_over_asks_first() => TestApp.Run(async bed =>
+    {
+        await Begin(bed, "Lanterns");
+        await bed.Click(bed.Button("Start over"));
+        Assert.True(bed.Window.Overlays.Open);
+        await bed.Press(PhysicalKey.Escape);
+        Assert.Equal("Lanterns", Heading(bed));
+        await bed.Click(bed.Button("Start over"));
+        await bed.Click(bed.Button("Discard"));
+        Assert.Equal("", Heading(bed));
+        Assert.Empty(bed.Place.Editing.Written);
+    });
 
     /// <summary>Shows the first rows of a table in another order or number, as newer data does.</summary>
     private static void Newer(Bed bed, params int[] rows) =>

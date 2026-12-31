@@ -122,6 +122,8 @@ public sealed class Editing
 
     // The changeset that is being made, whose answer was lost.
     private Review? _making;
+    // The way to it, which two forms that ask at once have between them, or each would make one.
+    private (IWorkspace For, Task<ChangesetChoice?> Way)? _finding;
 
     /// <summary>
     /// The changeset that something new is checked in, with the environment's name when the person typed it for this. On this machine nothing is asked: it is the one
@@ -132,9 +134,15 @@ public sealed class Editing
     {
         if (_workspace is not { } workspace) { return null; }
         if (!Here) { return await ForReviewAsync(again) is { Target.Changeset: { } agreed, Typed: var typed } ? (agreed, typed) : null; }
+        if (_finding is not { Way.IsCompleted: false } finding || finding.For != workspace) { _finding = finding = (workspace, FindOrMakeAsync(workspace)); }
+        return await finding.Way is { } changeset && workspace == _workspace ? (changeset, null) : null;
+    }
+
+    private async Task<ChangesetChoice?> FindOrMakeAsync(IWorkspace workspace)
+    {
         var making = _making;
         var found = await FoundAsync(workspace);
-        if (found is not null || workspace != _workspace) { return found is null ? null : (found, null); }
+        if (found is not null || workspace != _workspace) { return found; }
         // The same review again when its answer was lost, so that there aren't two.
         _making = making ??= await Task.Run(() => workspace.CheckAsync(new("changesets.create", $$"""{"title":{{JsonEdit.Text(EditTarget.NewTitle).GetRawText()}}}"""), CancellationToken.None));
         var outcome = await Task.Run(() => workspace.RunAsync(making, null, CancellationToken.None));
@@ -142,7 +150,7 @@ public sealed class Editing
         switch (outcome)
         {
             case Outcome.Done done:
-                using (var json = System.Text.Json.JsonDocument.Parse(done.Answer.Json)) { return (await workspace.ChangesetAsync(json.RootElement.GetProperty("id").GetGuid(), CancellationToken.None), null); }
+                using (var json = System.Text.Json.JsonDocument.Parse(done.Answer.Json)) { return await workspace.ChangesetAsync(json.RootElement.GetProperty("id").GetGuid(), CancellationToken.None); }
             case Outcome.Refused refused: throw refused.Problem;
             case Outcome.Stale stale: throw new DevToolsException(Failure.Refused, stale.Message);
             default: throw new DevToolsException(Failure.Unreachable, "It isn't known whether the changeset was made.", "Review it again. That asks for the same one, so there won't be two.");

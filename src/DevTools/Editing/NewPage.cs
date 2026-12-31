@@ -13,7 +13,8 @@ namespace Aronia.DevTools;
 /// <summary>What came of a <see cref="NewPage"/>.</summary>
 /// <param name="Language">The language that was written.</param>
 /// <param name="Fresh">Whether the entry is new, and not only its language.</param>
-public sealed record Made(EntryRef Entry, string? Language, ChangesetChoice Changeset, bool Fresh);
+/// <param name="Later">Whether something was written in the form after this was sent, which isn't in it.</param>
+public sealed record Made(EntryRef Entry, string? Language, ChangesetChoice Changeset, bool Fresh, bool Later);
 
 /// <summary>
 /// A form for a new entry, or for a new language of one. Each field has the editor of its kind, and what isn't filled in is left out of the call, so that the host gives
@@ -43,12 +44,14 @@ public sealed class NewPage : UserPanel
     private readonly ScrollViewer _scroll;
     private readonly WorkFoot _foot;
     private readonly Action _close;
-    private readonly Action<Made> _made;
+    private readonly Action<NewPage, Made> _made;
     private readonly bool _localized;
     private EntryDetail? _source;
     private (string Text, Tone Tone, IReadOnlyList<(string Label, Action Run)> Ways)? _said;
     private bool _starting, _finding;
     private int _round;
+    // Goes up with everything that is written.
+    private int _writing;
 
     /// <summary>What it is for, as in "New article".</summary>
     public string Title { get; }
@@ -65,7 +68,7 @@ public sealed class NewPage : UserPanel
     /// <param name="language">The one to begin with.</param>
     /// <param name="source">Reads the entry in a language it has, to show what stands there.</param>
     public NewPage(IFrame frame, Editing editing, EditorHelp help, ReviewedCall call, TypeInfo type, IReadOnlyList<Site> sites, IReadOnlyList<string> languages, string? language, EntryDetail? entry,
-        Func<Task<EntryDetail>>? source, Action close, Action<Made> made)
+        Func<Task<EntryDetail>>? source, Action close, Action<NewPage, Made> made)
     {
         (_frame, _editing, _call, _type, _entry, _close, _made) = (frame, editing, call, type, entry, close, made);
         _help = help with { Saves = null, Form = true };
@@ -91,6 +94,9 @@ public sealed class NewPage : UserPanel
             {
                 part.Note.Text = "";
                 part.Note.IsVisible = false;
+                _writing++;
+                // A file can come while the changeset is found, and the call was put together without it.
+                Halt();
                 _call.Drop();
                 _said = null;
                 if (part == _start) { Editors(); }
@@ -175,7 +181,7 @@ public sealed class NewPage : UserPanel
         if (File is not { } part || part.Text.Null || HostFiles.Is(part.Text.Text, file)) { return false; }
         Say($"This form was begun with {HostFiles.Told(part.Text.Text).Name}. {file.Name} is uploaded too.", Tone.Attention,
             ($"Use {Short(file.Name)} here", () => { _said = null; Put(file); Tell(); Enter(); }),
-            ($"Start over with {Short(file.Name)}", () => { _said = null; Clear(); Put(file); Tell(); Enter(); }));
+            ($"Start over with {Short(file.Name)}", () => _ = ClearAsync(file)));
         return true;
         static string Short(string name) => name.Length > 28 ? name[..27] + "…" : name;
     }
@@ -236,7 +242,7 @@ public sealed class NewPage : UserPanel
         {
             buttons.Add(("Review", Check, true));
             foreach (var (label, run) in ways) { buttons.Add((label, run, false)); }
-            if (Written) { buttons.Add(("Start over", Clear, false)); }
+            if (Written) { buttons.Add(("Start over", () => _ = ClearAsync(null), false)); }
             if (text.Length == 0)
             {
                 text = _parts.Any(p => p.Note.IsVisible) ? "The host has something to say about the marked fields. It can still be made, and published later."
@@ -246,14 +252,22 @@ public sealed class NewPage : UserPanel
         if (_foot.Say(text, tone, buttons) && checking && !_foot.IsKeyboardFocusWithin) { _foot.Enter(); }
     }
 
-    private void Clear()
+    /// <param name="file">What the form begins with instead.</param>
+    private async Task ClearAsync(HostFile? file)
     {
+        if (Written && !await LeaveCard.LoseAsync(_frame.Overlays, [Title], "start over")) { return; }
+        _said = null;
         foreach (var part in _parts.Where(p => p.Text.Said).ToList()) { part.Text.Forget(); }
+        if (file is not null) { Put(file); }
         Editors();
+        Tell();
         Enter();
     }
 
     // The check.
+
+    /// <summary>Ends what comes before the check: the form is closed, or says something else now.</summary>
+    public void Halt() { if (_starting) { (_starting, _finding, _round) = (false, false, _round + 1); } }
 
     private void Stop() { if (!_starting) { _call.Stop(); return; } (_starting, _round) = (false, _round + 1); Failed(null); }
 
@@ -309,7 +323,7 @@ public sealed class NewPage : UserPanel
         }
         catch (Exception e) { if (round != _round) { return; } (_starting, _finding) = (false, false); if (!_call.Lost(e)) { Failed(e as DevToolsException ?? new(Failure.Unexpected, e.Message)); } return; }
         input["changeset"] = changeset.Id.ToString();
-        var language = _locale?.Text.Text;
+        var (language, writing) = (_locale?.Text.Text, _writing);
         var operation = _entry is null ? "entries.create" : "entries.addLocale";
         var call = new OperationCall(operation, input.ToJsonString());
         await _call.CheckAsync(new()
@@ -319,7 +333,7 @@ public sealed class NewPage : UserPanel
             Title = _ => _entry is null ? $"Create {_type.Key}" : $"Add {language}",
             Sending = "The host makes it as a draft.",
             Failed = Failed, Refused = Failed, Reviewed = Warned,
-            Done = done => _made(new(Entry(done.Answer.Json), language, changeset, _entry is null)),
+            Done = done => _made(this, new(Entry(done.Answer.Json), language, changeset, _entry is null, _writing != writing)),
         });
     }
 

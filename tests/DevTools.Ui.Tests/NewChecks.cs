@@ -126,6 +126,7 @@ public class NewChecks
         Assert.True(bed.Window.IsVisible);
         await bed.Press(PhysicalKey.Escape);
         await bed.Click(bed.Button("Start over"));
+        await bed.Click(bed.Button("Discard"));
         Assert.Empty(bed.Place.Editing.Written);
         Assert.True(Form(bed).Editor("heading")!.IsKeyboardFocusWithin);
         // An emptied text says nothing either.

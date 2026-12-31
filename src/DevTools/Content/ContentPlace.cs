@@ -32,6 +32,8 @@ public sealed class ContentPlace : IPlace, IEntries
     // The form for something new, and the review or the outcome over it or over the list.
     private NewPage? _new;
     private Control? _cover;
+    // The call that the cover belongs to. The person can have gone on to another list since.
+    private ReviewedCall? _covering;
     // What covers the whole place: a review, or what came of one.
     private readonly Border _page = new() { IsVisible = false };
     private readonly List<Command> _commands;
@@ -97,7 +99,7 @@ public sealed class ContentPlace : IPlace, IEntries
     /// <summary>Setting one field in the picked entries, while it is open.</summary>
     public BulkPane? Bulk => _dock.Bulk ? _bulk : null;
     /// <summary>The call that the person looks at the review of, or what came of it.</summary>
-    public ReviewedCall Reviewing => _new is null ? _call : _making;
+    public ReviewedCall Reviewing => _cover is null ? _new is null ? _call : _making : _covering!;
     /// <summary>The form for a new entry or language, while it is open.</summary>
     public NewPage? New => _new;
     /// <summary>What covers the grid: a failure, or that nothing matches.</summary>
@@ -108,9 +110,9 @@ public sealed class ContentPlace : IPlace, IEntries
         (_frame, _editing) = (frame, editing);
         Help = new(frame.Overlays, types => _workspace is { } w ? FindEntry.PickOfAsync(_frame, w, types, CancellationToken.None) : Task.FromResult<FoundEntry?>(null)) { Upload = use => _frame.Upload(use: use) };
         _editing.Changed += edit => _drawer!.Edited(edit);
-        _call = new(frame, Cover, () => _bulk!.Tell());
+        _call = new(frame, page => Cover(page, _call), () => _bulk!.Tell());
         _bulk = new(frame, editing, Grid, Help, _call, () => CloseBulk(), Written, () => _pickAgain is null ? Task.CompletedTask : _picksBack.Task);
-        _making = new(frame, Cover, () => _new?.Tell());
+        _making = new(frame, page => Cover(page, _making), () => _new?.Tell());
         _editing.Learned += Learn;
         // The refresh reads it, and the drawer with it.
         _editing.Unread += edit => { _known.Remove(edit.Id); Refresh(); };
@@ -782,6 +784,7 @@ public sealed class ContentPlace : IPlace, IEntries
     {
         if (!_dock.Bulk) { return; }
         (_dock.Bulk, _bulk.IsVisible, _drawer.IsVisible) = (false, false, true);
+        _bulk.Halt();
         _call.Drop();
         _work.Lay();
         if (!back) { return; }
@@ -799,9 +802,9 @@ public sealed class ContentPlace : IPlace, IEntries
     private bool _again;
 
     /// <summary>Puts a page over the place, or takes it away.</summary>
-    private void Cover(Control? page)
+    private void Cover(Control? page, ReviewedCall? of = null)
     {
-        _cover = page;
+        (_cover, _covering) = (page, of);
         var top = page ?? _new;
         (_page.Child, _page.IsVisible) = (top, top is not null);
         foreach (var part in (Control[])[_line, _summary, _work]) { part.IsVisible = top is null; }
@@ -879,6 +882,7 @@ public sealed class ContentPlace : IPlace, IEntries
         if (_editing.New.GetValueOrDefault(key) is not { } page) { _editing.New[key] = page = make(); }
         if (_making.Unanswered is null) { _making.Leave(); }
         else if (_waiting is { } waiting && waiting != page) { _frame.Say($"\"{_making.Unanswered}\" has no answer yet. Ask for that first."); page = waiting; }
+        if (_new != page) { _new?.Halt(); }
         _new = page;
         page.Tell();
         Cover(null);
@@ -888,6 +892,7 @@ public sealed class ContentPlace : IPlace, IEntries
     private void CloseNew(bool back = true)
     {
         if (_new is not { } page) { return; }
+        page.Halt();
         _making.Drop();
         _new = null;
         _waiting = _making.Unanswered is null ? null : page;
@@ -905,16 +910,17 @@ public sealed class ContentPlace : IPlace, IEntries
     private Made? _arriving;
 
     /// <summary>It is made. It shows in the drawer at once, and in the list as soon as that has it.</summary>
-    private void Made(Made made)
+    private void Made(NewPage page, Made made)
     {
-        foreach (var key in _editing.New.Where(p => p.Value == _new).Select(p => p.Key).ToList()) { _editing.New.Remove(key); }
-        CloseNew(false);
+        // What was written after the call was sent, as when its answer was lost, is nowhere else.
+        if (!made.Later) { foreach (var key in _editing.New.Where(p => p.Value == page).Select(p => p.Key).ToList()) { _editing.New.Remove(key); } }
+        if (_new == page) { CloseNew(false); }
         _known.Remove(made.Entry.Id);
         Written(made.Changeset);
         Visit(new(made.Entry, made.Language), "");
         _drawer.Heading = made.Fresh ? "New entry" : $"Entry, in {made.Language}";
         _arriving = made;
-        _frame.Say(made.Fresh ? $"Created in {_editing.Where}" : $"{made.Language} is added in {_editing.Where}");
+        _frame.Say((made.Fresh ? $"Created in {_editing.Where}" : $"{made.Language} is added in {_editing.Where}") + (made.Later ? ", as it was sent. What you wrote after that is still in the form" : ""));
     }
 
     /// <summary>Goes to what was made once the list has it.</summary>

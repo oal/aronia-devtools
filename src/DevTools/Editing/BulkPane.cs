@@ -170,6 +170,9 @@ public sealed class BulkPane : UserPanel
 
     // The check.
 
+    /// <summary>Ends what comes before the check, as the pane is closed.</summary>
+    public void Halt() { if (_starting) { (_starting, _round) = (false, _round + 1); } }
+
     private void Stop() { if (!_starting) { _call.Stop(); return; } (_starting, _round) = (false, _round + 1); Failed(null); }
 
     public void Check() => _ = CheckAsync(false, null);
