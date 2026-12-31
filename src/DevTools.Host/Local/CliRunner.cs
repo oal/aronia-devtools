@@ -52,7 +52,10 @@ internal sealed record CliAnswer(int ExitCode, JsonDocument? Envelope, string Er
     public void Dispose() => Envelope?.Dispose();
 }
 
-/// <summary>The one place that starts the project's CLI, from a fixed list of commands. A test fails when another file starts a process.</summary>
+/// <summary>
+/// The one place that starts the project's CLI, from a fixed list of commands. A test fails when another file starts a process. This one also starts the person's
+/// shell (<see cref="LoginShell"/>).
+/// </summary>
 internal sealed class CliRunner
 {
     /// <summary>What <c>aronia dev</c> takes to stop when its input ends. CLIs from before it answer <c>unknownOption</c>, and start nothing.</summary>
@@ -63,14 +66,17 @@ internal sealed class CliRunner
 
     private readonly CliContext _context;
     private readonly Func<Project, (ToolFinder.Found? Tool, DevToolsException? Problem)> _find;
+    private readonly ToolPath _path;
     private readonly Lock _gate = new();
     private readonly HashSet<string> _trusted = new(StringComparer.Ordinal);
 
     /// <param name="find">Finds the project's CLI. Null is <see cref="ToolFinder"/>, and tests give a program of their own.</param>
-    public CliRunner(CliContext context, Func<Project, (ToolFinder.Found? Tool, DevToolsException? Problem)>? find = null)
+    /// <param name="path">The PATH for the CLI and what it starts. Null is this window's own.</param>
+    public CliRunner(CliContext context, Func<Project, (ToolFinder.Found? Tool, DevToolsException? Problem)>? find = null, ToolPath? path = null)
     {
         _context = context;
-        _find = find ?? (project => ToolFinder.Find(project.Folder, project.Dev?.WebFolder, context.GetEnvironmentVariable));
+        _path = path ?? new(context.GetEnvironmentVariable);
+        _find = find ?? (project => ToolFinder.Find(project.Folder, project.Dev?.WebFolder, _path.Full));
     }
 
     /// <summary>Whether the CLI signs in as an agent, as this window does.</summary>
@@ -210,6 +216,7 @@ internal sealed class CliRunner
         {
             info.ArgumentList.Add(argument);
         }
+        _path.Give(info.Environment);
         // The first is a secret of this window's. The others would make the CLI use another environment, or print another command.
         info.Environment.Remove("ARONIA_TOKEN");
         info.Environment.Remove("ARONIA_ENV");
@@ -265,6 +272,82 @@ internal sealed class CliRunner
             }
             return null;
         }
+    }
+}
+
+/// <summary>Asks the person's own shell what a terminal has. That is their code and not the project's, so it needs no trust and runs in their home folder.</summary>
+internal static class LoginShell
+{
+    /// <summary>A shell that loads much takes a second or two.</summary>
+    public static readonly TimeSpan Longest = TimeSpan.FromSeconds(5);
+
+    private const int OutputLimit = 1024 * 1024;
+
+    /// <summary>Waits for the answer. Null when there is none in time.</summary>
+    /// <param name="shell">What <c>SHELL</c> says. Null is what the system gives a new person.</param>
+    public static ShellAnswer? Ask(string? shell, string home, TimeSpan longest)
+    {
+        var program = string.IsNullOrEmpty(shell) ? OperatingSystem.IsMacOS() ? "/bin/zsh" : "/bin/bash" : shell;
+        if (!Path.IsPathFullyQualified(program) || !File.Exists(program))
+        {
+            return null;
+        }
+        // A shell may greet, and say goodbye, on the same output. sh gives the answer, since the others don't agree on how a PATH is written.
+        // The mark is put together there, so that a shell which repeats its command doesn't write it.
+        var id = Guid.NewGuid().ToString("N");
+        var info = new ProcessStartInfo(program)
+        {
+            WorkingDirectory = Directory.Exists(home) ? home : "/",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var argument in new[] { "-i", "-l", "-c", $"exec /bin/sh -c 'm={id}; printf %s \"<$m>$PATH<$m>$DOTNET_ROOT<$m>\"'" })
+        {
+            info.ArgumentList.Add(argument);
+        }
+        info.Environment.Remove("ARONIA_TOKEN");
+        try
+        {
+            using var process = new CliProcess(Process.Start(info)!, stopsWithInput: true, windows: false);
+            process.CloseInput();
+            return AnswerAsync(process, $"<{id}>", longest).GetAwaiter().GetResult();
+        }
+        catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<ShellAnswer?> AnswerAsync(CliProcess process, string mark, TimeSpan longest)
+    {
+        using var enough = new CancellationTokenSource(longest);
+        var output = new MemoryStream();
+        ShellAnswer? answer = null;
+        try
+        {
+            await process.RunAsync(bytes =>
+            {
+                output.Write(bytes);
+                // Something that the shell started may hold the output open, so its end isn't waited for.
+                if ((answer ??= Read(Encoding.UTF8.GetString(output.GetBuffer(), 0, (int)output.Length))) is not null || output.Length > OutputLimit)
+                {
+                    enough.CancelAfter(TimeSpan.Zero);
+                }
+            }, _ => { }, enough.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            if (answer is null)
+            {
+                process.KillTree();
+            }
+        }
+        return answer;
+
+        ShellAnswer? Read(string text) => text.Split(mark) is [_, { Length: > 0 } path, var root, _, ..] ? new(path, root.Length == 0 ? null : root) : null;
     }
 }
 

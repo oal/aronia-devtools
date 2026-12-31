@@ -9,14 +9,16 @@ public sealed class LocalProjects : IProjects
     private readonly CliContext _context;
     private readonly CliRunner _runner;
     private readonly PlanWork _plans;
+    private readonly ToolPath _path;
 
-    public LocalProjects() : this(CliContext.FromConsole()) =>
+    public LocalProjects() : this(CliContext.FromConsole(), ToolPath.OfThisWindow(Environment.GetEnvironmentVariable)) =>
         // What a crash left. It isn't waited for.
         Task.Run(() => PlanCopy.DeleteLeftOvers(new PlanCopy.Rules().Root, DateTime.UtcNow));
 
-    internal LocalProjects(CliContext context)
+    internal LocalProjects(CliContext context, ToolPath? path = null)
     {
-        (_context, _runner) = (context, new CliRunner(context));
+        (_context, _path) = (context, path ?? new(context.GetEnvironmentVariable));
+        _runner = new CliRunner(context, path: _path);
         _plans = new PlanWork(_runner, new PlanCopy.Rules());
     }
 
@@ -24,7 +26,12 @@ public sealed class LocalProjects : IProjects
     {
         var project = ProjectReader.Read(folder, _context);
         ct.ThrowIfCancellationRequested();
-        var (found, problem) = ToolFinder.Find(project.Folder, project.Dev?.WebFolder, _context.GetEnvironmentVariable);
+        var (found, problem) = ToolFinder.Find(project.Folder, project.Dev?.WebFolder, _path.Near);
+        if (found is null && _path.MayHaveMore)
+        {
+            // Only the person's shell may know where it is.
+            (found, problem) = ToolFinder.Find(project.Folder, project.Dev?.WebFolder, _path.Full);
+        }
         return project with { Tool = found?.Tool, ToolProblem = problem };
     }, ct);
 
