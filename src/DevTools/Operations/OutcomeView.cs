@@ -88,8 +88,8 @@ public sealed class OutcomeView : UserPanel
         {
             // This comes before everything else there is to say of it.
             { SeedNotApplied: true } => new OutcomeView(help, Tone.Bad, Gone, [where, done.Answer.State?.Text], done.Answer with { State = null }, known: name),
-            // A pull tells in its state why the content isn't published.
-            { Answer.State.Text: { } left } when SyncPull.Is(review.Operation) => new OutcomeView(help, Tone.Attention, "The pull isn't finished", [where, left], done.Answer with { State = null }, known: name),
+            // Its state tells why the content isn't published, or which files aren't here.
+            { Answer.State.Text: { } left } when Stepped.Is(review.Operation) => new OutcomeView(help, Tone.Attention, Unfinished(review.Operation), [where, left], done.Answer with { State = null }, known: name),
             { File: { } file } => new OutcomeView(help, Tone.Good, $"{review.Upload?.Name ?? file.Name} is uploaded", [where, uses is { Count: 0 } ? "This host has no type of asset that can have it." : "The host removes it after a day when no entry has it."], done.Answer, known: name),
             { Repeated: true } => new OutcomeView(help, Tone.Good, "It was already done", [where, "The host had carried out this call when it was asked again, and did nothing twice.", MakesSecret(review) ? "A secret that the call made is only shown the first time, so it isn't here. If you don't have it, make a new one." : null], done.Answer, known: name),
             _ when review.Work == ProjectWork.WriteSeed => new OutcomeView(help, Tone.Good, $"{review.Files:N0} {(review.Files == 1 ? "file was" : "files were")} written", [where, review.WritesTo, done.Answer.State?.Text], done.Answer with { State = null }, known: name),
@@ -117,16 +117,18 @@ public sealed class OutcomeView : UserPanel
 
     private void Refused(string? why) => (_why.Text, _why.IsVisible) = (why, why is not null);
 
+    private static string Unfinished(Operation? operation) => operation is not null && FetchFiles.Is(operation) ? "Not every file was fetched" : "The pull isn't finished";
+
     /// <param name="moved">Whether earlier steps of a pull were done, so that something was changed.</param>
     /// <param name="emptied">Whether a reset had deleted the content before it was refused.</param>
     public static OutcomeView Refused(IWorkHelp help, Review review, DevToolsException problem, bool doubt, bool moved, Action edit, Action signIn, bool emptied = false, Action? seed = null, Action? again = null) =>
-        new OutcomeView(help, Tone.Bad, review.Upload is { } file ? $"{file.Name} wasn't uploaded" : emptied ? Gone : review.Work is not null ? doubt ? "It was refused this time" : "Nothing was changed" : moved ? "The pull stopped before the end" : doubt ? "The host refused it this time" : "The host refused, and nothing was changed", [problem.Message, Listed(problem.Errors), Hint(problem), doubt && !moved && !emptied ? Doubt : null], null)
+        new OutcomeView(help, Tone.Bad, review.Upload is { } file ? $"{file.Name} wasn't uploaded" : emptied ? Gone : review.Work is not null ? doubt ? "It was refused this time" : "Nothing was changed" : moved ? FetchFiles.Is(review.Operation) ? "It stopped before every file was fetched" : "The pull stopped before the end" : doubt ? "The host refused it this time" : "The host refused, and nothing was changed", [problem.Message, Listed(problem.Errors), Hint(problem), doubt && !moved && !emptied ? Doubt : null], null)
             .With(emptied && seed is not null ? Ui.Button("Apply the seed", seed, true) : null, problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, !emptied) : null, again is null ? null : Ui.Button("Check again", again, !problem.NeedsAdmin), Ui.Button(review.Upload is null ? Back_(review.Work, "Change the input") : "Choose another file", edit, !problem.NeedsAdmin && !emptied && again is null));
 
     /// <param name="moved">As for <see cref="Refused(IWorkHelp, Review, DevToolsException, bool, bool, Action, Action, bool, Action)"/>.</param>
-    public static OutcomeView Stale(IWorkHelp help, string message, bool doubt, bool moved, Action edit, Action again, ProjectWork? work = null)
+    public static OutcomeView Stale(IWorkHelp help, string message, bool doubt, bool moved, Action edit, Action again, ProjectWork? work = null, Operation? of = null)
     {
-        var view = new OutcomeView(help, Tone.Attention, moved ? "The pull isn't finished" : doubt ? "The review no longer holds" : "The review no longer holds, and nothing was changed", [message, work is null ? "The input is kept." : null, doubt && !moved ? Doubt : null], null);
+        var view = new OutcomeView(help, Tone.Attention, moved ? Unfinished(of) : doubt ? "The review no longer holds" : "The review no longer holds, and nothing was changed", [message, work is null ? "The input is kept." : null, doubt && !moved ? Doubt : null], null);
         return view.With(view.Sure("Check again", true, false, again), Ui.Button(Back_(work, "Change the input"), edit));
     }
 

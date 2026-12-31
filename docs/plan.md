@@ -67,7 +67,7 @@ short list for signing in.
 - The dry run is asked for in the header and the query. If the answer doesn't say that it was one, the window says that the call may have been carried out.
 - Its confirm token, if any, goes with the real call. After ten minutes, or when the content has changed, there is a new dry run and a new question. Without a token
   the host doesn't compare, so only the ten minutes hold.
-- What a dry run can't show is said in words: what a job will do, a plan too large to try, and the later pages of a pull, which go on under the same review.
+- What a dry run can't show is said in words: what a job will do, a plan too large to try, and the later pages of a pull or of fetching files, which go on under the same review.
   The host can try the first page of a push, and not the later ones. A plan's dry run does upload its files.
 
 **Plans and the seed (step 4).** The CLI works on a private copy of the plan's folder, made before the check, so what was reviewed is what runs. When the
@@ -107,13 +107,14 @@ entry, is named with the reason and has to be taken out (`Writing/Fields.cs`).
 with the first file, so the answer's hash is compared.
 
 **A lost answer.** Every real call to a host has an idempotency key, made with the review, and so has a CLI command that writes there.
+Each step of a call that goes on in steps has a key of its own.
 After a broken connection the same call is sent once more. If that fails too, the window says "It may have been carried out" and can ask again with the same key.
 
 **Who is asked, and how:**
 
 | Host | Before a real call |
 |---|---|
-| Development or test, on this machine | The review. Enter agrees, except when it deletes, pulls, writes the seed, or is a plan that couldn't be tried. |
+| Development or test, on this machine | The review. Enter agrees, except when it deletes, pulls, pushes, adopts a database, writes the seed, or is a plan that couldn't be tried. |
 | Development, test or staging elsewhere | The review and a click. No key agrees. |
 | Production, or a kind the tool doesn't know | The review, and the environment's name typed. |
 

@@ -48,6 +48,10 @@ namespace Aronia.DevTools.Demo;
 //   RunAsync gives Outcome.Done. In development the content is published, and elsewhere it waits for approval.
 //   With the source "lost-answer" the third step first gives Outcome.Unknown, and the second RunAsync goes on from it.
 //   With the source "refused" the third step gives Outcome.Refused, and with "needs-confirmation" the last one gives Outcome.Stale.
+//
+// Fetching files, which is three pages with a sentence after each:
+//   sync.fetchFiles {}
+//   In development RunAsync gives Outcome.Done with one file that couldn't be fetched, and elsewhere there is nothing to do.
 
 /// <summary>
 /// The operations of the made-up hosts. Names, inputs and answers follow the Authoring API's own operations.
@@ -175,6 +179,7 @@ public sealed class DemoOperations
         {
             Destination = DestinationOf(operation, doc.RootElement),
             NotShown = NotShownOf(operation, previewDoc.RootElement),
+            NothingToDo = FetchFiles.Is(operation) ? Host.Fetching.NothingToDo(previewDoc.RootElement) : null,
         };
     }
 
@@ -182,12 +187,16 @@ public sealed class DemoOperations
     /// A review is sent by one call at a time. A second call while it runs, or after it has ended, gives the same
     /// outcome and sends nothing. Only a review whose last sending was Unknown goes on.
     /// </summary>
-    /// <param name="progress">Gets a sentence after each step of a pull.</param>
+    /// <param name="progress">Gets a sentence after each step of an operation in several.</param>
     public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null)
     {
         if (review is not DemoReview mine || !ReferenceEquals(mine.Owner, this))
         {
             throw new ArgumentException("The review wasn't made by this workspace. Nothing was sent.", nameof(review));
+        }
+        if (mine.NothingToDo is { } nothing)
+        {
+            return new Outcome.Refused(new DevToolsException(Failure.Refused, $"{nothing} Nothing was sent."));
         }
         if (mine.Consent == Consent.Name && !string.Equals(typedName, mine.Environment.Name, StringComparison.Ordinal))
         {
@@ -220,9 +229,9 @@ public sealed class DemoOperations
         }
         var operation = For(review.Call);
         using var doc = Parse(review.Call);
-        if (SyncPull.Is(operation))
+        if (Stepped.Is(operation))
         {
-            return await PullAsync(review, Str(doc.RootElement, "source"), progress, ct).ConfigureAwait(false);
+            return await StepsAsync(review, Str(doc.RootElement, "source"), progress, ct).ConfigureAwait(false);
         }
         try
         {
@@ -282,41 +291,43 @@ public sealed class DemoOperations
             Run: operation.Name == "jobs.run" ? RunIdOf(review.Number) : null);
     }
 
-    private async Task<Outcome> PullAsync(DemoReview review, string? source, IProgress<string>? progress, CancellationToken ct)
+    private async Task<Outcome> StepsAsync(DemoReview review, string? source, IProgress<string>? progress, CancellationToken ct)
     {
-        var pull = review.Pull ??= new Host.Pull(_environment.Url);
+        var (steps, files) = (review.Taken ??= Host.Stepping.Of(review.Operation, review.Call, _environment.Url)!, FetchFiles.Is(review.Operation));
         while (true)
         {
             var number = review.Steps + 1;
             try
             {
-                await _ask("run", SyncPull.Name, ct).ConfigureAwait(false);
+                await _ask("run", review.Operation.Name, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 review.MayHaveRun = true;
-                return pull.Ended(Unknown("The waiting was stopped, and not the call."));
+                return steps.Ended(Unknown("The waiting was stopped, and not the call."));
             }
-            if (number == 3 && source == "lost-answer" && !review.MayHaveRun)
+            if (!files && number == 3 && source == "lost-answer" && !review.MayHaveRun)
             {
                 review.MayHaveRun = true;
-                return pull.Ended(Unknown("The connection closed before the host answered."));
+                return steps.Ended(Unknown("The connection closed before the host answered."));
             }
-            if (number == 3 && source == "refused")
+            if (!files && number == 3 && source == "refused")
             {
-                return pull.Ended(new Outcome.Refused(new DevToolsException(Failure.Refused, "The source refused this host's token.", "Give the source a new token in this host's configuration.")));
+                return steps.Ended(new Outcome.Refused(new DevToolsException(Failure.Refused, "The source refused this host's token.", "Give the source a new token in this host's configuration.")));
             }
-            if (number == PullPages + 1 && source == "needs-confirmation")
+            if (!files && number == PullPages + 1 && source == "needs-confirmation")
             {
-                return pull.Ended(new Outcome.Stale("The call needs a confirm token."));
+                return steps.Ended(new Outcome.Stale("The call needs a confirm token."));
             }
-            var end = pull.Take(new Outcome.Done(Host.Answers.Read(SyncPull.Name, SyncPullJson(source, number, dryRun: false)), review.MayHaveRun));
+            using var input = Parse(steps.Next);
+            var json = files ? FetchFilesJson(input.RootElement, dryRun: false) : SyncPullJson(source, number, dryRun: false);
+            var end = steps.Take(new Outcome.Done(Host.Answers.Read(review.Operation.Name, json), review.MayHaveRun));
             (review.Steps, review.MayHaveRun) = (number, false);
-            progress?.Report(pull.Progress);
+            progress?.Report(steps.Progress);
             if (end is not null || ct.IsCancellationRequested)
             {
-                return end ?? pull.Stopped();
+                return end ?? steps.Stopped();
             }
         }
     }
@@ -361,6 +372,63 @@ public sealed class DemoOperations
             w.WriteString("approvalPath", $"/admin/changesets/{SampleChangesetId}");
         }
         w.WriteBoolean("dryRun", dryRun);
+        w.WriteEndObject();
+    });
+
+    private static readonly string[] FileNames = ["harbour-winter.jpg", "reading-room.jpg", "timetable.pdf", "market-hall.jpg", "ferry.jpg", "seed-list.pdf", "north-pier.jpg", "opening-hours.pdf"];
+
+    /// <summary>A page of the files that are still at the source. One of them is gone there. The files stay in the list, since the demo keeps nothing of a run.</summary>
+    private string FetchFilesJson(JsonElement input, bool dryRun)
+    {
+        var limit = input.TryGetProperty("limit", out var l) && TryInteger(l, out var given) ? (int)Math.Clamp(given, 1, 100) : 20;
+        var after = Str(input, "after");
+        var all = _kind != "development" || Str(input, "source") is not (null or "staging") ? [] : Enumerable.Range(0, 48)
+            .Select(i => (Hash: Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"file {i}"))), Number: i)).OrderBy(f => f.Hash, StringComparer.Ordinal).ToList();
+        var page = all.Where(f => string.CompareOrdinal(f.Hash, after) > 0).Take(limit).ToList();
+        var next = page.Count > 0 ? page[^1].Hash : after;
+        var total = _kind == "development" ? 48 : 0;
+        return Json(w =>
+        {
+            w.WriteStartObject();
+            w.WriteStartArray("files");
+            foreach (var (hash, number) in page)
+            {
+                var gone = !dryRun && number == 7;
+                w.WriteStartObject();
+                w.WriteString("sha256", hash);
+                w.WriteString("source", "staging");
+                w.WriteString("asset", _content.Types[0].Id(number));
+                w.WriteString("name", FileNames[number % FileNames.Length]);
+                w.WriteNumber("size", 180_000 + (number * 37_000));
+                w.WriteString("outcome", dryRun ? "wouldFetch" : gone ? "failed" : "fetched");
+                WriteNullable(w, "reason", gone ? "missing" : null);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            // What was fetched before this page is no longer at the source.
+            w.WriteNumber("left", dryRun ? total : total - all.Count(f => f.Number != 7 && string.CompareOrdinal(f.Hash, next) <= 0));
+            WriteNullable(w, "next", next);
+            w.WriteBoolean("more", page.Count == limit);
+            w.WriteBoolean("dryRun", dryRun);
+            w.WriteEndObject();
+        });
+    }
+
+    /// <summary>What adopting would do. The demo's databases are their hosts' own, so nothing is turned off.</summary>
+    private string AdoptJson() => Json(w =>
+    {
+        w.WriteStartObject();
+        w.WriteString("id", IdOf(1, 0x40));
+        w.WriteString("name", _environment.Name);
+        w.WriteString("kind", _kind);
+        w.WriteString("createdAt", "2026-01-05T09:00:00Z");
+        w.WriteNull("adoptedAt");
+        w.WriteString("configuredName", _environment.Name);
+        w.WriteString("configuredKind", _kind);
+        w.WriteBoolean("restored", false);
+        w.WriteBoolean("outboundOn", true);
+        w.WriteNull("adoptedFrom");
+        w.WriteNull("quieted");
         w.WriteEndObject();
     });
 
@@ -848,6 +916,10 @@ public sealed class DemoOperations
         {
             sentences.Add(Host.Pull.NotShown);
         }
+        if (FetchFiles.Is(operation))
+        {
+            sentences.AddRange(Host.Fetching.NotShown(answer));
+        }
         if (operation.Name == "jobs.run")
         {
             sentences.Add("The dry run only shows that the job can be queued, and not what the job will do.");
@@ -886,6 +958,8 @@ public sealed class DemoOperations
         "system.reset" => SystemResetJson(dryRun),
         "forms.list" => """{"items":[]}""",
         SyncPull.Name => SyncPullJson(Str(input, "source"), 1, dryRun),
+        FetchFiles.Name => FetchFilesJson(input, dryRun),
+        Adopt.Name => AdoptJson(),
         _ => "{}",
     };
 
@@ -2009,6 +2083,28 @@ public sealed class DemoOperations
                 Layer = Layer.None,
                 Examples = [Example("Pull what is new in staging", """{ "source": "staging" }""")],
             },
+            new("sync.fetchFiles",
+                "Fetch the files of pulled assets that are still at their source, a page a call.",
+                Effect.Write,
+                [
+                    new("source", InputKind.Text, false) { Nullable = true, Description = "Only files from this source. Every source's when left out." },
+                    new("after", InputKind.Text, false) { Nullable = true, Description = "The previous page's next: the SHA-256 after which this page starts." },
+                    new("limit", InputKind.Integer, false) { Nullable = true, Minimum = 1, Maximum = 100, Description = "Files per page. 20 when left out." },
+                ])
+            {
+                Layer = Layer.None,
+                Examples = [Example("The files of every source", "{}")],
+            },
+            new("environment.adopt",
+                "Make a database restored from another environment this environment's, and turn its jobs, webhooks and email on.",
+                Effect.Write,
+                [
+                    new("keepCredentials", InputKind.Switch, false) { Nullable = true, Description = "Keep the tokens, connections and sessions that came with the copy. Otherwise all but your own are revoked." },
+                ])
+            {
+                Layer = Layer.None,
+                Examples = [Example("Adopt a restored copy", "{}")],
+            },
             new("forms.list",
                 "List the forms of a site.",
                 Effect.Unknown,
@@ -2045,8 +2141,8 @@ public sealed class DemoOperations
         public Lock Lock { get; } = new();
         public Task<Outcome>? Run { get; set; }
         public bool MayHaveRun { get; set; }
-        public Host.Pull? Pull { get; set; }
-        /// <summary>How many steps of a pull are done.</summary>
+        public Host.Stepping? Taken { get; set; }
+        /// <summary>How many steps are done.</summary>
         public int Steps { get; set; }
     }
 }

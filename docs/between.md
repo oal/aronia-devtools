@@ -105,7 +105,7 @@ An attack is a review by someone who didn't write the package.
 
 A, B, F and H start together. Then C, D, G and I can run at the same time, and E is last.
 
-In `plan.md`, F changes "Plans, resets and writing the seed are offered only in the first row", and A adds adopt and push to the table.
+In `plan.md`, F changes "Plans, resets and writing the seed are offered only in the first row".
 
 ## Attacks a review must try
 

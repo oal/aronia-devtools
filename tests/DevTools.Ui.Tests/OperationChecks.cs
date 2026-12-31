@@ -853,4 +853,41 @@ public class OperationChecks
         Assert.Contains("before someone approves it", bed.Ops.Outcome.Said);
         Assert.NotNull(bed.Find("Approve in admin"));
     }, environment: DemoEnvironments.Staging);
+
+    [Fact]
+    public Task Fetching_files_agrees_by_Enter_and_says_which_file_did_not_come() => TestApp.Run(async bed =>
+    {
+        await Step(bed);
+        await bed.Reviewed(FetchFiles.Name, "{}");
+        var review = bed.Texts(bed.Ops.Review!);
+        Assert.Contains("Among the host's files. No entry is changed.", review);
+        Assert.Contains("Only the first page is listed. 48 files are still at a source", review);
+        await bed.Rest(750);
+        await bed.Press(PhysicalKey.Enter);
+        await bed.Until(() => bed.Ops.Outcome is not null, "the outcome");
+        Assert.Equal("Not every file was fetched", bed.Ops.Outcome!.Heading);
+        Assert.Contains("1 file couldn't be fetched", bed.Ops.Outcome.Said);
+        Assert.Equal(3, Runs(bed));
+        Assert.Equal("{}", bed.Ops.Work!.Draft.Json);
+    });
+
+    [Fact]
+    public Task With_no_file_at_a_source_there_is_nothing_to_agree_to() => TestApp.Run(async bed =>
+    {
+        await Step(bed);
+        await bed.Reviewed(FetchFiles.Name, "{}");
+        Assert.Contains("No file is still at a source.", bed.Texts(bed.Ops.Review!));
+        Assert.Equal(0, Runs(bed));
+    }, environment: DemoEnvironments.Staging);
+
+    [Fact]
+    public Task No_key_adopts_a_database() => TestApp.Run(async bed =>
+    {
+        await Step(bed);
+        await bed.Reviewed(Adopt.Name, "{}");
+        await bed.Rest(750);
+        await bed.Press(PhysicalKey.Enter);
+        Assert.Contains("No key agrees to this.", bed.Texts(bed.Ops.Review!));
+        Assert.Equal(0, Runs(bed));
+    });
 }
