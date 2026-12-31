@@ -10,7 +10,7 @@ Progress belongs in commits and issues. Take out a step when it is done, after w
 - **Light.** At most 150 MB of memory at the first frame.
 - **Honest.** It says how much is loaded, what a query could not decide yet, and which environment is open. Production is unmistakable.
 - **For the keyboard first,** and complete with a mouse.
-- **On Linux, macOS and Windows.** Only Linux has been tried.
+- **On Linux, macOS and Windows.** Every test runs on all three, and the native program opens there with made-up content. Only on Linux has it been used against a host.
 
 ## Decisions
 
