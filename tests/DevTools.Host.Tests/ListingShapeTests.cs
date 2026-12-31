@@ -443,6 +443,76 @@ public class ListingShapeTests
     }
 
     [Fact(Timeout = 20000)]
+    public void SyncListingKeepsTheHostsShapeAndSaysWhenAValueIsMissing()
+    {
+        var sources = """
+            {
+              "items": [
+                { "name": "staging", "direction": "pull", "environment": null, "cursor": "1.1",
+                  "pendingChangeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c000000", "caughtUp": true,
+                  "lastSyncedAt": "2026-01-02T10:00:00Z", "lastPublishedAt": null },
+                { "name": "push:0195f3a0-1a2b-7c3d-8e4f-5a6b7c8d9e02", "direction": "push",
+                  "environment": { "id": "0195f3a0-1a2b-7c3d-8e4f-5a6b7c8d9e02", "name": "local", "kind": "development" },
+                  "cursor": null, "pendingChangeset": null, "caughtUp": false, "lastSyncedAt": null, "lastPublishedAt": null }
+              ],
+              "configured": ["staging"]
+            }
+            """;
+        var status = """
+            {
+              "environment": "staging",
+              "restored": "restored",
+              "consumers": [],
+              "identity": {
+                "id": "0195f3a0-1a2b-7c3d-8e4f-5a6b7c8d9e02", "name": "production", "kind": "production",
+                "configuredName": "staging", "configuredKind": "staging", "restored": true, "outboundOn": false
+              }
+            }
+            """;
+        using var sourcesDocument = JsonDocument.Parse(sources);
+        using var statusDocument = JsonDocument.Parse(status);
+        var list = SyncListing.Read(sourcesDocument.RootElement, statusDocument.RootElement);
+        Assert.Equal(["environment", "how", "state", "lastSyncedAt", "lastPublishedAt", "changeset"], list.Columns.Select(c => c.Key));
+        Assert.Equal(2, list.Records.Count);
+        Assert.Equal(("pulled from here", "waits for approval"), (PlaceSample.Cell(list, 0, "how").Text, PlaceSample.Cell(list, 0, "state").Text));
+        Assert.Equal("push:0195f3a0-1a2b-7c3d-8e4f-5a6b7c8d9e02", list.Records[1].Id);
+        Assert.Equal("local", PlaceSample.Cell(list, 1, "environment").Text);
+        Assert.Equal("pushes to here", PlaceSample.Cell(list, 1, "how").Text);
+        Assert.Equal(("never", Tone.Quiet), (PlaceSample.Cell(list, 1, "state").Text, PlaceSample.Cell(list, 1, "state").Tone));
+        var about = Assert.IsType<RecordDetail>(list.About);
+        Assert.Equal("This database came from production", about.Title);
+        Assert.Equal("yes", PlaceSample.Fact(about, "Restored").Value.Text);
+        Assert.Equal("production (production)", PlaceSample.Fact(about, "Database from").Value.Text);
+        Assert.Equal("staging (staging)", PlaceSample.Fact(about, "This host").Value.Text);
+        Assert.Equal("0195f3a0-1a2b-7c3d-8e4f-5a6b7c8d9e02", PlaceSample.Fact(about, "Database id").Value.Text);
+        Assert.Equal("Jobs, webhooks, email, embeddings and pulls are off until the database is adopted.",
+            PlaceSample.Fact(about, "Off until adopted").Value.Text);
+        Assert.All(about.Facts, f => Assert.False(string.IsNullOrEmpty(f.Value.Text)));
+        var waiting = PlaceSample.Section<RecordsSection>(about, "work");
+        Assert.Equal("Work that waits", waiting.Title);
+        Assert.Equal("No work waits.", waiting.Note);
+    }
+
+    [Fact(Timeout = 20000)]
+    public void SyncListingWithoutAnIdentitySaysNotKnownAndNeverZero()
+    {
+        using var sourcesDocument = JsonDocument.Parse("""{"configured":[]}""");
+        using var statusDocument = JsonDocument.Parse("""{"restored":"notChecked"}""");
+        var list = SyncListing.Read(sourcesDocument.RootElement, statusDocument.RootElement);
+        var about = Assert.IsType<RecordDetail>(list.About);
+        Assert.Equal("Sync", about.Title);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "Restored").Value.Text);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "Database from").Value.Text);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "This host").Value.Text);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "Database id").Value.Text);
+        Assert.Equal("Not known", PlaceSample.Fact(about, "Off until adopted").Value.Text);
+        Assert.All(about.Facts, f => Assert.NotEqual("0", f.Value.Text));
+        var waiting = PlaceSample.Section<RecordsSection>(about, "work");
+        Assert.Equal("Work that waits", waiting.Title);
+        Assert.Equal("The host doesn't say.", waiting.Note);
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task ConflictNotesQuoteOnlyAShortStartWithoutSplittingASurrogatePair()
     {
         var theirs = new string('a', 59) + "😀" + new string('b', 30);

@@ -7,8 +7,8 @@ internal static class Places
 {
     public static IReadOnlyList<Listing> ListingsFor(IReadOnlyList<string>? permissions, IReadOnlyList<string>? scopes)
     {
-        var list = new List<Listing>(6);
-        // In the order to show them: changesets, schema, jobs, handlers, webhooks, redirects.
+        var list = new List<Listing>(7);
+        // In the order to show them: changesets, schema, jobs, handlers, webhooks, redirects, sync.
         if (Allows(permissions, "content.read"))
         {
             list.Add(ChangesetListing.Info);
@@ -32,6 +32,10 @@ internal static class Places
         if (Allows(permissions, "content.read"))
         {
             list.Add(RedirectListing.Info);
+        }
+        if (Allows(permissions, "content.read"))
+        {
+            list.Add(SyncListing.Info);
         }
         return list;
     }
@@ -71,6 +75,7 @@ internal static class Places
         "handlers" => HandlerListing.ListAsync(workspace, ct),
         "webhooks" => WebhookListing.ListAsync(workspace, ct),
         "redirects" => RedirectListing.ListAsync(workspace, after, ct),
+        "sync" => SyncListing.ListAsync(workspace, ct),
         _ => throw new DevToolsException(Failure.NotFound, $"There is no listing '{listing}'."),
     };
 
@@ -82,6 +87,7 @@ internal static class Places
         "handlers" => HandlerListing.RecordAsync(workspace, id, ct),
         "webhooks" => WebhookListing.RecordAsync(workspace, id, ct),
         "redirects" => throw new DevToolsException(Failure.NotFound, $"There is no record '{id}' in 'redirects'."),
+        "sync" => SyncListing.RecordAsync(workspace, id, ct),
         _ => throw new DevToolsException(Failure.NotFound, $"There is no listing '{listing}'."),
     };
 
@@ -89,7 +95,7 @@ internal static class Places
     {
         if (listing != "changesets")
         {
-            if (listing is "schema" or "jobs" or "handlers" or "webhooks" or "redirects")
+            if (listing is "schema" or "jobs" or "handlers" or "webhooks" or "redirects" or "sync")
             {
                 throw new DevToolsException(Failure.NotFound, $"There is no more of section '{section}' in '{listing}'.");
             }
