@@ -87,6 +87,8 @@ internal sealed class PushTo
     /// <summary>The entries that were changed here.</summary>
     public HashSet<string> Changed { get; } = [];
     public HashSet<string> Invalid { get; } = [];
+    /// <summary>The entries that are the same here, which the host neither writes nor names.</summary>
+    public HashSet<string> Same { get; } = [];
     public Dictionary<string, byte[]> Files { get; } = [];
     /// <summary>Entries in the changeset, and those that are published.</summary>
     public List<string> Written { get; } = [];
@@ -207,6 +209,7 @@ internal sealed class PushTo
         {
             var id = item.GetProperty("entry").GetString()!;
             if (Changed.Contains(id) && !Is("theirs")) { conflicts.Add($$"""{"entry":"{{id}}","type":"article","reason":"changedHere","detail":"The heading was changed here."}"""); continue; }
+            if (Same.Contains(id)) { continue; }
             applied.Add(id);
             if (item.TryGetProperty("blobs", out var blobs))
             {
@@ -221,6 +224,7 @@ internal sealed class PushTo
             Cursor = changes.GetProperty("next").GetString();
             if (applied.Count > 0) { Pending = "open"; }
         }
+        if (applied.Count == 0 && conflicts.Count == 0 && Pending is null && !changes.GetProperty("more").GetBoolean()) { return (Result("upToDate", more: false, dry: dry), 200); }
         return (Result("pushed", string.Join(",", applied.Select((a, i) => $$"""{"index":{{i}},"action":"upsert","entry":"{{a}}","type":"article","title":"As here","outcome":"created"}""")), left, more: true, dry: dry), 200);
     }
 }

@@ -369,7 +369,9 @@ internal sealed class Pushing : Stepping
                 }
                 _stage = Stage.File;
                 return null;
-            case "awaitingApproval":
+            case "upToDate" or "awaitingApproval":
+                // Everything was the same there and nothing is left of an earlier push, or that one waits for someone now.
+                _pages += step == "upToDate" ? 1 : 0;
                 return Ending(step);
             default:
                 return Failed($"{_target} gave an answer to a page that this version doesn't know.");
@@ -378,7 +380,7 @@ internal sealed class Pushing : Stepping
 
     private void Counted(JsonElement answer)
     {
-        _written += Items(answer, "applied").Count(a => Text(a, "outcome") != "unchanged");
+        _written += PushShown.Applied(answer).Values.Count(a => a.Outcome != "unchanged");
         foreach (var left in PushShown.Left(answer, _page?.Items ?? []))
         {
             _leftCount++;

@@ -27,18 +27,26 @@ internal sealed class PushShown
         _waits = step == "awaitingApproval" && (waits || !ending);
         _left = [.. Left(answer, pages[0].Items)];
         _missing = step == "missingBlobs" && !ending ? Missing(answer, pages[0]) is { Count: > 0 } files ? files : throw Unknown() : [];
-        if (!ending && step is not ("pushed" or "missingBlobs" or "awaitingApproval"))
+        if (!ending && step is not ("pushed" or "upToDate" or "missingBlobs" or "awaitingApproval"))
         {
             throw Unknown();
         }
-        _tried = Stepping.Items(answer, "applied").Where(a => JsonValues.GuidOf(a, "entry") is not null).GroupBy(a => JsonValues.GuidOf(a, "entry")!.Value)
-            .ToDictionary(g => g.Key, g => (PushPage.Shown(Stepping.Text(g.Last(), "outcome")), PushPage.Shown(Stepping.Text(g.Last(), "title"))));
+        _tried = Applied(answer);
+        if (!ending && step is "pushed" or "upToDate")
+        {
+            // The host doesn't name what it wouldn't write.
+            foreach (var item in Pages.Take(1).SelectMany(p => p.Items))
+            {
+                _tried.TryAdd(item.Id, ("unchanged", null));
+            }
+        }
         _approval = _waits ? Stepping.PageAt(baseUrl, Stepping.Text(answer, "approvalPath")) : null;
         _nothingNew = ending && !_waits && pending is null;
         var from = feed.Environment.Name;
         NothingToDo = _waits ? "An earlier push waits for approval here, so nothing more can be sent before someone has approved or abandoned it."
             : _nothingNew ? hasCursor && !choice.Reset ? $"{from} has published nothing since the last push." : $"{from} has no published content to send."
-            : !ending && !_pending && readAll && pages.Count == 1 && _left.Count > 0 && Sent().Count == 0 ? $"Everything that is new in {from} is left out, so there is nothing to send." : null;
+            : ending || _pending || !readAll || pages.Count > 1 || _missing.Count > 0 || Sent().Exists(i => _tried.GetValueOrDefault(i.Id).Outcome != "unchanged") ? null
+            : _left.Count > 0 ? $"Everything that is new in {from} is left out, so there is nothing to send." : $"Everything that was read in {from} is the same here, so there is nothing to send.";
         Told = new PushReview(feed.Environment, source.Kind, choice)
         {
             Read = Pages.Sum(p => p.Items.Count),
@@ -84,7 +92,7 @@ internal sealed class PushShown
                 {
                     var (outcome, title) = _tried.GetValueOrDefault(i.Id);
                     var name = i.Title ?? title ?? i.Id.ToString();
-                    return new Record(null, [new(name, Target: outcome is "updated" or "unchanged" ? new EntryTarget(new EntryRef(i.Id, i.Type, name)) : null), new(i.Type),
+                    return new Record(null, [new(name, Target: outcome is "updated" || (outcome == "unchanged" && i.State != "deleted") ? new EntryTarget(new EntryRef(i.Id, i.Type, name)) : null), new(i.Type),
                         new(i.State, Tone: i.State == "published" ? Tone.Plain : Tone.Attention), new(outcome)]);
                 })]));
         }
@@ -156,6 +164,11 @@ internal sealed class PushShown
     }
 
     public static Guid? Changeset(JsonElement answer) => answer.ValueKind == JsonValueKind.Object ? JsonValues.GuidOf(answer, "changeset") : null;
+
+    /// <summary>What was done with each entry. The host has a step for each language and more, of which the one that changed most counts.</summary>
+    public static Dictionary<Guid, (string? Outcome, string? Title)> Applied(JsonElement answer) =>
+        Stepping.Items(answer, "applied").Where(a => JsonValues.GuidOf(a, "entry") is not null).GroupBy(a => JsonValues.GuidOf(a, "entry")!.Value)
+            .ToDictionary(g => g.Key, g => (PushPage.Shown(g.Select(a => Stepping.Text(a, "outcome")).MinBy(o => o switch { "created" => 0, "unchanged" => 2, _ => 1 })), PushPage.Shown(Stepping.Text(g.Last(), "title"))));
 
     /// <summary>The files that the target asks for, as the page has them. Null when it asks for one that the page doesn't name.</summary>
     public static List<PushFile>? Missing(JsonElement answer, PushPage page)

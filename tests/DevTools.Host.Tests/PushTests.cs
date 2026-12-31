@@ -204,6 +204,43 @@ public class PushTests
     }
 
     [Fact(Timeout = 20000)]
+    public async Task AnEntryWithSeveralStepsCountsOnce()
+    {
+        // The host has a step for the entry, for each language and for its publishing.
+        using var rig = new PushRig();
+        rig.From.Add("One");
+        rig.From.Add("Two");
+        rig.To.Rewrite = (json, _, _) => System.Text.RegularExpressions.Regex.Replace(json, "\\{\"index\":0,[^}]*\\}", m => $"{m.Value},{m.Value.Replace("created", "updated", StringComparison.Ordinal)},{m.Value.Replace("created", "unchanged", StringComparison.Ordinal)}");
+        var review = await rig.CheckAsync();
+        Assert.Equal(["created", "created"], Cells(review.Preview, PushReview.Entries).Select(c => c[3]));
+        Assert.Equal("2", Fact(Assert.IsType<Outcome.Done>(await rig.RunAsync(review)).Answer, "Entries written"));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task WhatIsTheSameHereIsSaidAndNotSentAlone()
+    {
+        using var rig = new PushRig();
+        var (one, two) = (rig.From.Add("One"), rig.From.Add("Two"));
+        rig.To.Same.UnionWith([one, two]);
+        rig.To.Cursor = "1.0";
+        var same = await rig.CheckAsync(reset: true);
+        Assert.Equal("Everything that was read in staging is the same here, so there is nothing to send.", same.NothingToDo);
+        Assert.Equal(["unchanged", "unchanged"], Cells(same.Preview, PushReview.Entries).Select(c => c[3]));
+        Assert.False(same.Push!.CanSendAll);
+
+        rig.To.Changed.Add(two);
+        var left = await rig.CheckAsync(reset: true);
+        Assert.Equal("Everything that is new in staging is left out, so there is nothing to send.", left.NothingToDo);
+
+        // On a later page it is only known when that one is sent.
+        rig.To.Changed.Clear();
+        rig.To.Same.Add(rig.From.Add("Three"));
+        var done = Assert.IsType<Outcome.Done>(await rig.RunAsync(await rig.CheckAsync(reset: true)));
+        Assert.Equal("There was nothing to publish.", done.Answer.State!.Text);
+        Assert.Equal((2, "1.3"), (rig.To.Pushes.Count, rig.To.Cursor));
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task ALongFeedIsReadInPartAndSentWhole()
     {
         using var rig = new PushRig();
