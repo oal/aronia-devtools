@@ -34,6 +34,8 @@ public sealed class Overlays : Panel
         (card.HorizontalAlignment, card.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Top);
         card.Margin = new(16, 64, 16, 24);
         if (anchor is null && card is Border { MaxWidth: var most } && double.IsFinite(most)) { card.Width = Math.Max(240, Math.Min(most, ((Visual)Parent!).Bounds.Width - 32)); }
+        // Before it is measured, since its texts have the window's font only when they are in it.
+        Children.Add(card);
         if (anchor?.TranslatePoint(at ?? new Point(0, anchor.Bounds.Height + 2), (Visual)Parent!) is { } p)
         {
             card.Measure(Size.Infinity);
@@ -41,7 +43,6 @@ public sealed class Overlays : Panel
             (card.HorizontalAlignment, card.VerticalAlignment) = (HorizontalAlignment.Left, VerticalAlignment.Top);
             card.Margin = new(Math.Max(8, Math.Min(p.X, w - card.DesiredSize.Width - 8)), Math.Max(8, Math.Min(p.Y, h - card.DesiredSize.Height - 8)), 0, 8);
         }
-        Children.Add(card);
         card.UpdateLayout();
         if (focus is not null) { focus.Focus(NavigationMethod.Tab); } else { Focusable = true; Focus(); }
     }

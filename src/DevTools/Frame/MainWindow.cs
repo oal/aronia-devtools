@@ -17,7 +17,7 @@ namespace Aronia.DevTools;
 /// The frame: which environment is open, the place that is shown, the sidebar's edge, the status line, commands and
 /// their overlays. It opens environments, and shows what stands in the way when one can't be opened.
 /// </summary>
-public sealed class MainWindow : Window, IProjectFrame
+public sealed partial class MainWindow : Window, IProjectFrame
 {
     public const string Product = "Aronia DevTools";
     private readonly IEnvironments _environments;
@@ -61,7 +61,7 @@ public sealed class MainWindow : Window, IProjectFrame
     public Settings Settings { get; }
     public Overlays Overlays { get; } = new();
     /// <summary>Content, and the lists that were opened in this environment. The project belongs to none.</summary>
-    public IReadOnlyList<IPlace> Places => _operations is null ? [_content, .. _lists.Values] : [_content, .. _lists.Values, _operations];
+    public IReadOnlyList<IPlace> Places => [_content, .. _lists.Values, .. new IPlace?[] { _operations, _push }.OfType<IPlace>()];
     public OperationsPlace Operations => _operations ??= new(this);
     public bool KeyRepeats { get; private set; }
     public IPlace Place { get; private set; }
@@ -110,6 +110,7 @@ public sealed class MainWindow : Window, IProjectFrame
             // In the project's place the same keys find in the log.
             FindEntryCommand.Create(ShowFindEntry, () => _workspace is not null && Place != _project),
             new("Window", "Pull content from another environment", null, PullContent, () => _workspace is not null && (_operations is not { All.Count: > 0 } read || read.NoPull is null)),
+            .. PushCommands(),
             new("Window", "Fetch files from the sources", null, () => Sync(new(FetchFiles.Name, "{}")), () => _workspace is not null),
             new("Window", "Adopt the database", null, () => Sync(new(Adopt.Name, "{}")), () => _workspace is not null),
             new("Window", "Show where the database came from", null, ShowRestored, () => _workspace is { Restored: true }),
@@ -238,10 +239,14 @@ public sealed class MainWindow : Window, IProjectFrame
         if (await ReadEnvironmentsAsync() is null && list.IsEffectivelyVisible) { list.Fill(); }
     }
 
-    public async void Open(EnvironmentRef environment)
+    public void Open(EnvironmentRef environment) => Open(environment, null);
+
+    /// <param name="push">Where a push to it comes from, which is checked once it is open.</param>
+    private async void Open(EnvironmentRef environment, EnvironmentRef? push)
     {
         // A file that came for a field is a text that isn't saved, so the upload is asked about first.
-        if (!await LeaveUploadAsync($"open {environment.Name}") || !await _editing.MayOpenAsync(environment)) { return; }
+        if (!await LeaveSendingAsync($"open {environment.Name}") || !await _editing.MayOpenAsync(environment)) { return; }
+        if (push is not null) { _pushAfter = (environment.Url, push, true); } else if (_pushAfter?.To != environment.Url) { _pushAfter = null; }
         var (mine, ct) = Leave(environment);
         Wait($"Connecting to {environment.Name}", environment.Url.Authority == environment.Name ? null : environment.Url.Authority, mine);
         var opening = Task.Run(() => _environments.OpenAsync(environment, ct), CancellationToken.None);
@@ -264,7 +269,13 @@ public sealed class MainWindow : Window, IProjectFrame
             _restore = null;
             // Signing in again goes on where the person was. Any other start is without a changeset.
             if (restore?.Changeset is { } through) { _changesets.Use(through); }
-            if (Place == _project) { Show(_project); Say($"{environment.Name} is open"); }
+            if (_pushAfter is var (_, from, left))
+            {
+                _pushAfter = null;
+                Show(Pushing);
+                Pushing.Begin(from, left);
+            }
+            else if (Place == _project) { Show(_project); Say($"{environment.Name} is open"); }
             else if (restore is null)
             {
                 Show(_last == OperationsKey ? Operations : workspace.Listings.FirstOrDefault(l => l.Key == _last) is { } last ? List(last) : _content);
@@ -301,7 +312,7 @@ public sealed class MainWindow : Window, IProjectFrame
     private void Wait(string heading, string? text, CancellationTokenSource mine)
     {
         _connecting = true;
-        var cancel = Ui.Button("Cancel", () => { if (mine == _opening) { Leave(null); _connecting = false; Offer(); } });
+        var cancel = Ui.Button("Cancel", () => { if (mine == _opening) { Leave(null); _pushAfter = null; _connecting = false; Offer(); } });
         Cover(new Notice(heading, text, cancel), cancel);
     }
 
@@ -330,9 +341,10 @@ public sealed class MainWindow : Window, IProjectFrame
 
     private async void SignInAsync(bool admin)
     {
-        if (!await LeaveUploadAsync("sign in again") || _environment is not { } environment) { return; }
+        if (!await LeaveSendingAsync("sign in again") || _environment is not { } environment) { return; }
         // When the host ended the sign-in, the place was remembered then.
         var restore = RememberPlace() ?? _restore;
+        KeepPush();
         var (mine, ct) = Leave(environment);
         _restore = restore;
         Wait($"Signing in to {environment.Name}", "Finish signing in in your browser. This window goes on by itself when you are done.", mine);
@@ -361,6 +373,8 @@ public sealed class MainWindow : Window, IProjectFrame
     private PlaceState? Remembered()
     {
         if (_workspace is not { Environment.Url: var url }) { return null; }
+        // Nothing but the changeset that content is read through.
+        if (Place == _push) { return new(url, null, null, null, null, null, null, null); }
         if (Place == _operations) { return new(url, null, null, null, null, null, null, null, _operations.Kept); }
         if (Place is ListingPlace listing)
         {
@@ -402,6 +416,7 @@ public sealed class MainWindow : Window, IProjectFrame
     {
         // What is typed in a form must be there again after signing in.
         var restore = RememberPlace();
+        KeepPush();
         Leave(_environment);
         _restore = restore;
         Fail(error);
@@ -419,7 +434,7 @@ public sealed class MainWindow : Window, IProjectFrame
         if (!_body.Children.Contains(place.View)) { _body.Children.Insert(0, place.View); }
         if (_workspace is { } workspace)
         {
-            if (place != _project) { _last = place == _operations ? OperationsKey : (place as ListingPlace)?.Listing.Key; }
+            if (place != _project) { _last = place == _operations ? OperationsKey : place == _push ? SyncWords.Key : (place as ListingPlace)?.Listing.Key; }
             Sidebar();
             if (_entered.Add(place)) { place.Enter(workspace); }
             else if (_old.Remove(place)) { place.Renew(); }
@@ -596,6 +611,7 @@ public sealed class MainWindow : Window, IProjectFrame
         foreach (var list in _lists.Values) { _body.Children.Remove(list.View); }
         _lists.Clear();
         if (_operations is not null) { _body.Children.Remove(_operations.View); _operations = null; }
+        if (_push is not null) { _body.Children.Remove(_push.View); _push = null; }
         // The project has nothing to do with the environment.
         if (Place != _project) { Place = _content; }
     }
@@ -735,7 +751,7 @@ public sealed class MainWindow : Window, IProjectFrame
         base.OnClosing(e);
         // The system stops every program itself, and the project stops when this one ends.
         if (e.Cancel) { return; }
-        if (e.CloseReason != WindowCloseReason.OSShutdown && (_editing.Unsaved.Count > 0 || _editing.Written.Count > 0 || _operations?.Uploading is not null)) { e.Cancel = true; _ = LeaveWorkAsync(); return; }
+        if (e.CloseReason != WindowCloseReason.OSShutdown && (_editing.Unsaved.Count > 0 || _editing.Written.Count > 0 || _operations?.Uploading is not null || _push?.Sending is not null)) { e.Cancel = true; _ = LeaveWorkAsync(); return; }
         if (_leaving == Leaving.Now || !(_project.Busy || _project.Plans.Running || _project.Plans.Sending) || e.CloseReason == WindowCloseReason.OSShutdown) { return; }
         e.Cancel = true;
         if (_leaving == Leaving.No && _project.Plans.Running) { _leaving = Leaving.Waiting; _ = WaitAsync(); }
@@ -752,7 +768,7 @@ public sealed class MainWindow : Window, IProjectFrame
     {
         if (_asks) { return; }
         _asks = true;
-        var may = await LeaveUploadAsync("close the window") && await _editing.LeaveAllAsync("close the window");
+        var may = await LeaveSendingAsync("close the window") && await _editing.LeaveAllAsync("close the window");
         _asks = false;
         if (may) { Close(); }
     }

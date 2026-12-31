@@ -31,7 +31,7 @@ All six make sense in a window. `tree --drafts` is left out, since unpublished p
 
 ## Pushing
 
-"Push to another environment" and "Push here from" list the project's other environments, or all known ones without a project.
+"Push to another environment" and "Push here from another environment" list the project's other environments, or all known ones without a project. The first one opens the environment that is written to, and leads back afterwards. Neither can be used while the open database is a restored copy.
 
 **The check** reads both databases' status, the target's cursor and then the source's feed. It tries the first page as a dry run at the target. Later pages can't be tried, because a page has to continue from the cursor the target has.
 
@@ -44,12 +44,14 @@ All six make sense in a window. `tree --drafts` is left out, since unpublished p
 - where it comes from, and that this is only read
 - the changeset it writes in
 - the entries that are left out because the target changed them
-- the entries to send, with title, type and whether they are published, not published or deleted at the source
+- the entries to send, with title, type and whether they are published, not published or deleted at the source, and the groups that may see them when some aren't for everyone
 - the files the target lacks, with sizes
 - what couldn't be tried: later pages, and all steps when files are missing
-- whether it is published at once, as in development, or waits for approval, as everywhere else
+- whether it is published at once or waits for approval. It is published only in development, by someone who may publish, and when no approval rule covers it
 
 "Take local's version" is offered only when entries were left out, and "Send everything again" only when there is nothing to send or the host refuses the cursor. Either makes a new review. An entry that was left out isn't sent by the next push, since the cursor has passed it. The review says so.
+
+The source's page doesn't say that an entry has become public, and the dry run doesn't either. The review can't show it. The changeset in admin does.
 
 **There is nothing to send** when the source has published nothing since the last push, or when the target has all of it already or leaves all of it out. An entry that is the same in both isn't named by the host, and the review calls it "unchanged".
 
@@ -65,6 +67,9 @@ All six make sense in a window. `tree --drafts` is left out, since unpublished p
 - An entry counts once, also when the source names it on several pages. One that the target takes out of the changeset at the end counts as left out, and not as written.
 - When someone sends the changeset to review meanwhile, the run ends and says that the rest wasn't sent.
 - When the environment is closed between two steps, nothing more is sent, and the outcome says how many steps were done.
+- Every check opens the source anew. It is closed when the review is left, runs to an end or can't be run, and it stays open after a lost answer, until that has been asked for again.
+- Closing the window, opening another environment or signing in again asks first while it is sent: wait, stop or stay. Waiting goes on only when the push ended as reviewed. After a stop, what was sent stays in the changeset and nothing is published.
+- When the sign-in to the target ends during a check, the check is made again after signing in. A push that was being sent doesn't go on by itself.
 - The outcome links to the changeset, or to the admin for approval, and has "Back to local".
 
 ## Applying a plan elsewhere

@@ -27,8 +27,9 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
     private readonly Lock _lock = new();
     private Task<IWorkspace>? _inner;
 
-    public static ISource Source(EnvironmentRef environment, DemoContent content, Pace pace, DemoRestored restored) =>
-        MadeUp.Source(environment, new From(environment, content, (about, ct) => pace.Wait("push", about, ct), restored));
+    /// <param name="closed">Told when the source is closed, for the checks.</param>
+    public static ISource Source(EnvironmentRef environment, DemoContent content, Pace pace, DemoRestored restored, Action closed) =>
+        MadeUp.Source(environment, new From(environment, content, (about, ct) => pace.Wait("push", about, ct), restored, closed));
 
     /// <summary>One host for as long as the workspace is open, which remembers what was pushed.</summary>
     private Task<IWorkspace> InnerAsync()
@@ -90,9 +91,12 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
         private readonly string _kind;
         private const int Page = 6;
         private readonly DemoRestored _restored;
+        private readonly Action _closed;
+        private int _ended;
 
-        public From(EnvironmentRef environment, DemoContent content, Func<string, CancellationToken, Task> wait, DemoRestored restored)
+        public From(EnvironmentRef environment, DemoContent content, Func<string, CancellationToken, Task> wait, DemoRestored restored, Action closed)
         {
+            _closed = closed;
             (_restored, _environment, _wait, _kind) = (restored, environment, wait, environment.Url == DemoEnvironments.Local ? "development" : environment.Url == DemoEnvironments.Production ? "production" : "staging");
             var articles = content["article"];
             var count = Math.Min(articles.Count, _kind == "development" ? 4 : 9);
@@ -109,6 +113,8 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
                 _items.Add($$"""{"entry":"{{articles.Id(row)}}","type":"article","site":"main","live":{{(live && !deleted ? "true" : "false")}},"deleted":{{(deleted ? "true" : "false")}},"invariant":{"heading":{{Text(articles.Title(row))}}}{{(row == 5 ? ",\"visibility\":[[\"members\"]]" : "")}}{{blobs}}}""");
             }
         }
+
+        protected override void Dispose(bool disposing) { base.Dispose(disposing); if (Interlocked.Exchange(ref _ended, 1) == 0) { _closed(); } }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -140,7 +146,9 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
         {
             var path = request.RequestUri!.PathAndQuery[Api.Length..].Split('?')[0];
             var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken);
-            await wait(path, cancellationToken);
+            // A check lets a sign-in end this way, and it is answered as a host does.
+            try { await wait(path, cancellationToken); }
+            catch (DevToolsException e) when (e.Failure == Failure.NotSignedIn) { return Problem(401, "unauthenticated", "token", e.Message); }
             string? Header(string name) => request.Headers.TryGetValues(name, out var values) ? values.First() : null;
             lock (_lock)
             {

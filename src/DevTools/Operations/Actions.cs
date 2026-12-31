@@ -17,6 +17,7 @@ public static class Actions
         {
             case OperationAction { Call: { Operation: SyncPull.Name or FetchFiles.Name or Adopt.Name } call }: frame.Sync(call); break;
             case OperationAction o: frame.Run(o.Call); break;
+            case PushAction p: frame.Push(p.Here); break;
             case PageAction p: frame.Browse(p.Page); break;
         }
     }

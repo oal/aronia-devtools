@@ -10,7 +10,7 @@ using Aronia.DevTools.Core;
 namespace Aronia.DevTools;
 
 /// <summary>What came of a call: a sentence that can't be misread, what to do now, and the host's answer when there is one.</summary>
-public sealed class OutcomeView : UserPanel
+public sealed partial class OutcomeView : UserPanel
 {
     private readonly Guard _guard;
     private readonly TextBlock _why = Ui.Text("", 13, Ui.Warn, wrap: true);

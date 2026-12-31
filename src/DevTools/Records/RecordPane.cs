@@ -57,6 +57,8 @@ public sealed class RecordPane : UserPanel
 
     /// <summary>For something to agree to: warnings come before everything else, and what changes before the single facts, unless the detail has an order of its own.</summary>
     public bool Weighed { get; init; }
+    /// <summary>What leads it says enough when there is nothing else.</summary>
+    public bool Brief { get; init; }
 
     /// <summary>Whether there is JSON to show, so that the page has tabs.</summary>
     public bool Tabbed { init => _tabs.IsVisible = value; }
@@ -188,7 +190,7 @@ public sealed class RecordPane : UserPanel
         blocks.AddRange(Facts(rest));
         foreach (var section in (weighed ? detail.Sections.Where(s => !Weighs(s)) : detail.Sections).OrderBy(s => @long.Count > 0 && s is TextSection)) { if (section is TextSection) { Changes(); } blocks.AddRange(Part(detail, section)); }
         Changes();
-        if (blocks.Count == before) { blocks.Add(Words("The host says nothing more of this.", Ui.Ink3)); }
+        if (blocks.Count == before && !Brief) { blocks.Add(Words("The host says nothing more of this.", Ui.Ink3)); }
         blocks.Add(new(20, (_, _) => new Border { Height = 20 }));
         return blocks;
         void Changes() { foreach (var section in @long) { blocks.AddRange(Part(detail, section)); } @long.Clear(); }

@@ -56,6 +56,10 @@ public interface IFrame
     /// </summary>
     void Sync(OperationCall call);
 
+    /// <summary>Asks for the other environment of a push and then checks it. Says why instead when there can't be one now.</summary>
+    /// <param name="here">Whether the open environment is written to. Otherwise the other one is opened first, with the usual question about what would be lost.</param>
+    void Push(bool here);
+
     /// <summary>Checks a file for an upload in the operations, for a field or for a new entry.</summary>
     /// <param name="path">Null lets the person choose it.</param>
     void Upload(string? path = null, FileUse? use = null);

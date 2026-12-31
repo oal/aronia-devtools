@@ -51,6 +51,9 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, 
     // It stays adopted when the environment is opened again.
     private DemoRestored? _restored;
     public DemoContent Content => _content.Value;
+    private int _sources;
+    /// <summary>How many environments are open to be read by a push.</summary>
+    public int OpenSources => _sources;
 
     public async Task<IReadOnlyList<EnvironmentRef>> ListAsync(string? projectFolder, CancellationToken ct)
     {
@@ -67,7 +70,8 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, 
     public async Task<ISource> SourceAsync(EnvironmentRef environment, CancellationToken ct)
     {
         await AnswersAsync(environment, ct);
-        return DemoPush.Source(environment, Content, _pace, RestoredOf(environment));
+        Interlocked.Increment(ref _sources);
+        return DemoPush.Source(environment, Content, _pace, RestoredOf(environment), () => Interlocked.Decrement(ref _sources));
     }
 
     private DemoRestored RestoredOf(EnvironmentRef environment) => environment.Url == RestoredAt ? _restored ??= new(true) : new(false);
