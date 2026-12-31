@@ -110,10 +110,13 @@ public static class Consents
     /// <param name="deletes">The check showed that this call deletes something, or couldn't show whether it does.</param>
     public static Consent For(string kind, Uri address, Operation operation, bool deletes = false) => kind switch
     {
-        "development" or "test" when address.IsLoopback => deletes || operation.Destructive || operation.Effect is Effect.Destructive or Effect.Unknown || SyncPull.Is(operation) ? Consent.Click : Consent.Enter,
+        "development" or "test" when address.IsLoopback => deletes || operation.Destructive || operation.Effect is Effect.Destructive or Effect.Unknown || Sweeping(operation) ? Consent.Click : Consent.Enter,
         "development" or "test" or "staging" => Consent.Click,
         _ => Consent.Name,
     };
+
+    /// <summary>What changes more than its review can show or name, or signs others out. The host declares these as plain writes.</summary>
+    private static bool Sweeping(Operation operation) => SyncPull.Is(operation) || SyncPush.Is(operation) || Adopt.Is(operation);
 }
 
 /// <summary>

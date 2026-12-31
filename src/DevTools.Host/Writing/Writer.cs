@@ -50,8 +50,11 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         /// <summary>Whether the host refused the sign-in at the latest sending, which may be hidden behind an earlier one without an answer.</summary>
         internal bool SignedOut;
 
-        /// <summary>What has come of a pull so far. Null for every other operation, which is one call.</summary>
-        internal Pull? Pull;
+        /// <summary>What has come of the steps so far. Null for an operation that is one call.</summary>
+        internal Stepping? Steps;
+
+        /// <summary>The operation that the steps after the first are calls of.</summary>
+        internal HostOperation? Found;
 
         /// <summary>What a change of one field in many entries goes by. Null for every other operation.</summary>
         internal Many? Many;
@@ -62,10 +65,7 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         /// <summary>Why the latest look before a sending held it back: the entries aren't as the person saw them.</summary>
         internal string? Moved;
 
-        /// <summary>The request of a pull's steps after the first.</summary>
-        internal CallRequest? Following;
-
-        /// <summary>The step a pull has come to, with a key of its own. Null at the first, which is the review itself.</summary>
+        /// <summary>The step it has come to, with a key of its own. Null at the first, which is the review itself.</summary>
         internal Checked? Step;
     }
 
@@ -142,8 +142,9 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             Until = UntilOf(token, answer.Header("Aronia-Confirm-Token-Expires")),
             Destination = operation.Layer == Layer.None ? null : await DestinationAsync(changeset, ct).ConfigureAwait(false),
             NotShown = NotShown(operation, json.RootElement),
-            Pull = SyncPull.Is(operation) ? new Pull(session.BaseUrl) : null,
-            Following = SyncPull.Is(operation) ? Following(found, call) : null,
+            NothingToDo = FetchFiles.Is(operation) ? Fetching.NothingToDo(json.RootElement) : null,
+            Steps = Stepping.Of(operation, call, session.BaseUrl),
+            Found = found,
         };
     }
 
@@ -175,7 +176,7 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
     /// <summary>
     /// A review is sent by one call at a time. A second call while it is being sent, or after it has ended, gives the same outcome and sends nothing.
     /// </summary>
-    /// <param name="progress">Gets a sentence after each step of a pull, and now and then while a file is sent. Every other operation says nothing.</param>
+    /// <param name="progress">Gets a sentence after each step of an operation in several (<see cref="Stepped"/>), and now and then while a file is sent. Every other operation says nothing.</param>
     public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null)
     {
         if (review is not Checked mine || !ReferenceEquals(mine.Maker, this))
@@ -196,7 +197,7 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             // A run that threw was cancelled before anything was sent, or after the host had refused all that was.
             if (mine.Run is null || (mine.Run.IsCompleted && (!mine.Run.IsCompletedSuccessfully || mine.Run.Result is Outcome.Unknown)))
             {
-                mine.Run = Task.Run(() => mine.Pull is { } pull ? PullAsync(mine, pull, progress, ct) : mine.Many is { } many ? ManyAsync(mine, many, ct)
+                mine.Run = Task.Run(() => mine.Steps is { } steps ? StepsAsync(mine, steps, progress, ct) : mine.Many is { } many ? ManyAsync(mine, many, ct)
                     : mine.File is { } file ? UploadAsync(mine, file, progress, ct) : DeliverAsync(mine, ct), CancellationToken.None);
             }
             run = mine.Run;
@@ -205,11 +206,11 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
     }
 
     /// <summary>
-    /// The steps of a pull, one after the other, each delivered as any other call. A step without an answer stays with the review, so running it again asks for
+    /// The steps of an operation, one after the other, each delivered as any other call. A step without an answer stays with the review, so running it again asks for
     /// that one first. A step whose answer came long after it was sent, because it was asked for later or the machine slept, is the last one: what follows would
     /// be written and published on an agreement that nobody remembers.
     /// </summary>
-    private async Task<Outcome> PullAsync(Checked review, Pull pull, IProgress<string>? progress, CancellationToken ct)
+    private async Task<Outcome> StepsAsync(Checked review, Stepping steps, IProgress<string>? progress, CancellationToken ct)
     {
         while (true)
         {
@@ -222,20 +223,20 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             catch (OperationCanceledException) when (ct.IsCancellationRequested && review.Step is { MayHaveRun: false })
             {
                 // Stopped before this step was sent.
-                return pull.Stopped();
+                return steps.Stopped();
             }
             if (outcome is not Outcome.Done done)
             {
-                return pull.Ended(outcome);
+                return steps.Ended(outcome);
             }
-            var end = pull.Take(done);
+            var end = steps.Take(done);
             if (end is null)
             {
-                review.Step = StepAfter(review);
+                review.Step = StepAfter(review, steps.Next);
             }
             try
             {
-                progress?.Report(pull.Progress);
+                progress?.Report(steps.Progress);
             }
             catch (Exception)
             {
@@ -243,35 +244,34 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             }
             if (end is not null || ct.IsCancellationRequested || session.Now >= step.FirstSent + ReviewLifetime || session.Elapsed - step.FirstElapsed >= ReviewLifetime)
             {
-                return end ?? pull.Stopped();
+                return end ?? steps.Stopped();
             }
         }
     }
 
     /// <summary>
-    /// A later step of the pull that a person agreed to. The review's age and its confirm token count for the first one only. This one has an age of its own, so
+    /// A later step of what a person agreed to, always with a new key. The review's age and its confirm token count for the first one only. This one has an age of its own, so
     /// that a step without an answer is only asked about when it is old, as any other call.
     /// </summary>
-    private Checked StepAfter(Checked review) => new()
+    private Checked StepAfter(Checked review, OperationCall call) => new()
     {
         Maker = review.Maker,
-        Request = review.Following!,
+        Request = RequestOf(review.Found!, call),
         ConfirmToken = null,
         Made = session.Elapsed,
         Until = session.Now + ReviewLifetime,
         Environment = review.Environment,
         EnvironmentKind = review.EnvironmentKind,
         Operation = review.Operation,
-        Call = review.Call,
+        Call = call,
         Preview = review.Preview,
         Consent = review.Consent,
     };
 
-    private CallRequest Following(HostOperation found, OperationCall call)
+    private CallRequest RequestOf(HostOperation found, OperationCall call)
     {
-        var following = SyncPull.Following(call);
-        using var input = CallRequest.Input(following);
-        return CallRequest.Make(session.BaseUrl, found, following, input.RootElement);
+        using var input = CallRequest.Input(call);
+        return CallRequest.Make(session.BaseUrl, found, call, input.RootElement);
     }
 
     /// <summary>Sends the call, or asks for its answer. Throws a cancellation only when nothing was carried out.</summary>
@@ -555,6 +555,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         if (SyncPull.Is(operation))
         {
             sentences.Add(JsonValues.String(answer, "step") == "published" ? Pull.PublishesAtOnce : Pull.NotShown);
+        }
+        if (FetchFiles.Is(operation))
+        {
+            sentences.AddRange(Fetching.NotShown(answer));
         }
         if (operation.Name == "jobs.run")
         {
