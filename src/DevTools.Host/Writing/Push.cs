@@ -49,13 +49,14 @@ internal sealed partial class Writer
 
         async Task RestAsync(CancellationToken stop)
         {
-            var (entries, bytes) = (first.Items.Count, (long)first.Body.Length);
-            while (!reading.AtEnd && entries < MostPushEntries && bytes < MostPushBytes && pages.Count < MostPushPages)
+            var (entries, bytes) = (first.Items.Select(i => i.Id).ToHashSet(), (long)first.Body.Length);
+            while (!reading.AtEnd && entries.Count < MostPushEntries && bytes < MostPushBytes && pages.Count < MostPushPages)
             {
                 var page = await reading.NextAsync(stop).ConfigureAwait(false);
                 pages.Add(page);
-                (entries, bytes) = (entries + page.Items.Count, bytes + page.Body.Length);
-                Tell(progress, Stepping.Said($"{entries:N0} entries read at {from}"));
+                entries.UnionWith(page.Items.Select(i => i.Id));
+                bytes += page.Body.Length;
+                Tell(progress, Stepping.Said($"{entries.Count:N0} entries read at {from}"));
             }
         }
 
@@ -276,12 +277,15 @@ internal sealed class Pushing : Stepping
     private readonly Queue<PushFile> _files = [];
     private readonly Dictionary<string, int> _sendings = [];
     private readonly List<PushLeft> _left = [];
+
+    /// <summary>The entries that are counted. A source may name one on several pages.</summary>
+    private readonly HashSet<Guid> _written = [], _leftOut = [];
     private PushPage? _page;
     private byte[]? _finish;
     private Stage _stage;
     private Guid? _changeset;
     private string? _path;
-    private int _pages, _written, _leftCount, _sent;
+    private int _pages, _sent;
     private long _bytes;
 
     public Pushing(OperationCall call, Uri baseUrl, SourceFeed feed, string target, PushReading reading, IReadOnlyList<PushPage> pages, bool finishing) : base(call)
@@ -297,7 +301,7 @@ internal sealed class Pushing : Stepping
     /// <summary>The operation that takes the files. Null until it is needed.</summary>
     public HostOperation? Uploader { get; set; }
 
-    public override string Progress => Said($"{Count(_pages, "page")} sent: {Entries(_written)} written, {_leftCount:N0} left out, {Count(_sent, "file")} sent");
+    public override string Progress => Said($"{Count(_pages, "page")} sent: {Entries(_written.Count)} written, {_leftOut.Count:N0} left out, {Count(_sent, "file")} sent");
 
     // Pages are counted by themselves, and each file belongs to one.
     private protected override int Most => int.MaxValue;
@@ -380,11 +384,15 @@ internal sealed class Pushing : Stepping
 
     private void Counted(JsonElement answer)
     {
-        _written += PushShown.Applied(answer).Values.Count(a => a.Outcome != "unchanged");
+        _written.UnionWith(PushShown.Applied(answer).Where(a => a.Value.Outcome != "unchanged").Select(a => a.Key));
         foreach (var left in PushShown.Left(answer, _page?.Items ?? []))
         {
-            _leftCount++;
-            if (_left.Count < MostKept)
+            if (_stage == Stage.Finish)
+            {
+                // The host takes it out of the changeset again.
+                _written.Remove(left.Id);
+            }
+            if (_leftOut.Add(left.Id) && _left.Count < MostKept)
             {
                 _left.Add(left);
             }
@@ -396,7 +404,7 @@ internal sealed class Pushing : Stepping
         "published" => null,
         "awaitingApproval" => $"The content is in a changeset in {_target}, and isn't published before someone approves it.",
         "abandoned" => $"The changeset of the push was abandoned in {_target}, so nothing of it was published. Its changes only come again when they change at the source, or when everything is sent again.",
-        "upToDate" => _leftCount > 0 ? "Nothing was published, because everything was left out." : "There was nothing to publish.",
+        "upToDate" => _leftOut.Count > 0 ? "Nothing was published, because everything was left out." : "There was nothing to publish.",
         _ => $"{_target} didn't say whether it is published. Look at the changeset.",
     });
 
@@ -424,7 +432,7 @@ internal sealed class Pushing : Stepping
         var page = step == "awaitingApproval" ? PageAt(_baseUrl, Text(Last, "approvalPath")) : null;
         var facts = new List<Fact>
         {
-            new("From", new Value(_feed.Environment.Name)), new("Entries written", RecordReader.Number((long)_written)), new("Left out", RecordReader.Number((long)_leftCount)),
+            new("From", new Value(_feed.Environment.Name)), new("Entries written", RecordReader.Number((long)_written.Count)), new("Left out", RecordReader.Number((long)_leftOut.Count)),
             new("Files sent", new Value(_sent == 0 ? "0" : Said($"{_sent:N0}, {HostFiles.Size(_bytes)}"))),
         };
         if (_changeset is { } id)
@@ -437,14 +445,14 @@ internal sealed class Pushing : Stepping
             w.WriteString("step", step ?? "stopped");
             w.WriteString("changeset", _changeset?.ToString());
             w.WriteNumber("pages", _pages);
-            w.WriteNumber("written", _written);
-            w.WriteNumber("leftOutCount", _leftCount);
+            w.WriteNumber("written", _written.Count);
+            w.WriteNumber("leftOutCount", _leftOut.Count);
             w.WriteNumber("files", _sent);
             w.WriteNumber("fileBytes", _bytes);
             w.WriteString("approvalUrl", page?.AbsoluteUri);
         });
         return new Outcome.Done(new RecordDetail("", SyncPush.Name, state is null ? null : new Value(state, Tone: Tone.Attention), facts,
-            _left.Count == 0 ? [] : [PushShown.LeftOut(_left, _leftCount)], JsonEdit.TryRead(json, out var read, out _) ? JsonValues.Pretty(read) : json)
+            _left.Count == 0 ? [] : [PushShown.LeftOut(_left, _leftOut.Count)], JsonEdit.TryRead(json, out var read, out _) ? JsonValues.Pretty(read) : json)
         {
             Actions = page is null ? [] : [new PageAction("Approve in admin", page)],
         }, Repeated);

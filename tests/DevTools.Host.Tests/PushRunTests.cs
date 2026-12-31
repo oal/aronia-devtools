@@ -25,6 +25,46 @@ public class PushRunTests
         Assert.Contains("Type the environment's name, main", refused, StringComparison.Ordinal);
     }
 
+    [Fact(Timeout = 20000)]
+    public async Task AnEntryOnTwoPagesCountsOnce()
+    {
+        using var rig = new PushRig();
+        // Aronia names an entry once in a page, and again in a later one when it changed twice.
+        var one = Guid.NewGuid();
+        rig.From.Add("One", id: one);
+        rig.From.Add("Two");
+        rig.From.Add("One", id: one);
+        var review = await rig.CheckAsync();
+        Assert.Equal(2, review.Push!.Read);
+        Assert.Equal(2, review.Preview.Sections.OfType<RecordsSection>().Single(s => s.Key == PushReview.Entries).Records.Count);
+        Assert.Equal("2", Fact(await rig.RunAsync(review), "Entries written"));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AnEntryLeftOutOnTwoPagesIsNotAlsoListedAsSent()
+    {
+        using var rig = new PushRig();
+        var one = Guid.NewGuid();
+        rig.From.Add("One", id: one);
+        rig.From.Add("Two");
+        rig.From.Add("One", id: one);
+        rig.To.Changed.Add(one.ToString());
+        var review = await rig.CheckAsync();
+        Assert.Single(review.Preview.Sections.OfType<RecordsSection>().Single(s => s.Key == PushReview.Entries).Records);
+        var done = await rig.RunAsync(review);
+        Assert.Equal(("1", "1"), (Fact(done, "Entries written"), Fact(done, "Left out")));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task WhatIsSetAsideAtTheEndIsNotCountedAsWritten()
+    {
+        using var rig = new PushRig();
+        rig.To.Invalid.Add(rig.From.Add("One"));
+        rig.From.Add("Two");
+        var done = await rig.PushAsync();
+        Assert.Equal(("1", "1"), (Fact(done, "Entries written"), Fact(done, "Left out")));
+    }
+
     [Theory(Timeout = 20000)]
     [InlineData(1)]
     [InlineData(2)]

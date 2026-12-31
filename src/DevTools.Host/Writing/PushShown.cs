@@ -49,7 +49,7 @@ internal sealed class PushShown
             : _left.Count > 0 ? $"Everything that is new in {from} is left out, so there is nothing to send." : $"Everything that was read in {from} is the same here, so there is nothing to send.";
         Told = new PushReview(feed.Environment, source.Kind, choice)
         {
-            Read = Pages.Sum(p => p.Items.Count),
+            Read = Pages.SelectMany(p => p.Items).DistinctBy(i => i.Id).Count(),
             ReadAll = readAll,
             NotSent = _left.Count,
             MissingFiles = _missing.Count,
@@ -67,10 +67,11 @@ internal sealed class PushShown
     /// <summary>The pages that are sent, as far as they were read.</summary>
     public IReadOnlyList<PushPage> Pages { get; }
 
+    /// <summary>The entries to send. A source names one again on a later page when it was changed again, with the same content.</summary>
     private List<PushItem> Sent()
     {
         var left = _left.Select(l => l.Id).ToHashSet();
-        return [.. Pages.SelectMany((p, at) => at == 0 ? p.Items.Where(i => !left.Contains(i.Id)) : p.Items)];
+        return [.. Pages.SelectMany(p => p.Items).Where(i => !left.Contains(i.Id)).DistinctBy(i => i.Id)];
     }
 
     public RecordDetail Preview()
