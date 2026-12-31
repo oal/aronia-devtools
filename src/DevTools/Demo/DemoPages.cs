@@ -68,10 +68,7 @@ public sealed class DemoPages(DemoContent content)
                 var isLanding = i % 10 == 0;
                 var type = isLanding ? landing : article;
                 var row = isLanding ? i / 10 % landing.Count : i % article.Count;
-                var status = i == 0 ? "published"
-                    : i % 17 == 3 ? "unpublished"
-                    : i % 11 == 4 ? "changed"
-                    : "published";
+                var status = StatusOf(type, row);
                 var id = type.Id(row);
                 var hasChildren = i % 10 == 0;
                 pages.Add(new Page(id, type.Title(row), type.Key, ChangesetOf(status, changeset, i), null, hasChildren));
@@ -83,9 +80,8 @@ public sealed class DemoPages(DemoContent content)
                 for (var j = 0; j < count; j++)
                 {
                     var childRow = (500 + i * 2 + j) % article.Count;
-                    var childStatus = childRow % 4 == 0 ? "unpublished" : childRow % 5 == 0 ? "changed" : "published";
                     pages.Add(new Page(article.Id(childRow), article.Title(childRow), article.Key,
-                        ChangesetOf(j == 0 && i == 0 ? "unpublished" : childStatus, changeset, i + j + 1), id, false));
+                        ChangesetOf(StatusOf(article, childRow), changeset, i + j + 1), id, false));
                 }
             }
         }
@@ -96,7 +92,7 @@ public sealed class DemoPages(DemoContent content)
             for (var i = 0; i < DocsTopLevel; i++)
             {
                 var row = i % doc.Count;
-                var status = i == 0 ? "published" : i % 3 == 1 ? "changed" : i % 3 == 2 ? "unpublished" : "published";
+                var status = StatusOf(doc, row);
                 var id = doc.Id(row);
                 var hasChildren = i == 0;
                 pages.Add(new Page(id, doc.Title(row), doc.Key, ChangesetOf(status, changeset, i), null, hasChildren));
@@ -108,7 +104,7 @@ public sealed class DemoPages(DemoContent content)
                 {
                     var childRow = (1000 + j) % doc.Count;
                     pages.Add(new Page(doc.Id(childRow), doc.Title(childRow), doc.Key,
-                        ChangesetOf(j == 0 ? "unpublished" : "published", changeset, i + j + 1), id, false));
+                        ChangesetOf(StatusOf(doc, childRow), changeset, i + j + 1), id, false));
                 }
             }
         }
@@ -121,6 +117,9 @@ public sealed class DemoPages(DemoContent content)
         }
         return pages;
     }
+
+    /// <summary>The tree has the host's own word where the lists say draft or scheduled, so that the drawer and the tree agree.</summary>
+    private static string StatusOf(DemoType type, int row) => type.Status(row) is ("published" or "changed") and var status ? status : "unpublished";
 
     private static string ChangesetOf(string status, Guid? changeset, int index) =>
         changeset is not null && index == 1 ? "changed" : status;
