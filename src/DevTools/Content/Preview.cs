@@ -15,6 +15,10 @@ public sealed class Preview(StoredFile file)
     private Decorator? _place;
     private string _field = "";
     private CancellationToken? _asked;
+    private bool _gone;
+
+    /// <summary>What a picture may be in pixels, or a small file could take all the memory. The width is the one that is asked for, and the height is for long, narrow ones.</summary>
+    private const int MostWidth = 640, MostHeight = 8192;
 
     public Bitmap? Picture { get; private set; }
     /// <summary>Why there is no picture.</summary>
@@ -33,14 +37,14 @@ public sealed class Preview(StoredFile file)
     /// <summary>Reads the picture, unless it is here or on its way. An answer that nobody waits for any more is dropped.</summary>
     public async Task LoadAsync(Func<string, CancellationToken, Task<byte[]>> read, CancellationToken ct)
     {
-        if (Picture is not null || Problem is not null || _asked == ct) { return; }
+        if (Picture is not null || Problem is not null || _asked == ct || _gone) { return; }
         _asked = ct;
         Bitmap? picture = null;
         try
         {
             var bytes = await read(file.Sha256, ct);
             picture = await Task.Run(() => Decode(bytes), ct);
-            if (!ct.IsCancellationRequested && Picture is null) { (Picture, picture) = (picture, null); }
+            if (!ct.IsCancellationRequested && Picture is null && !_gone) { (Picture, picture) = (picture, null); }
         }
         catch (Exception e)
         {
@@ -50,8 +54,24 @@ public sealed class Preview(StoredFile file)
         if (!ct.IsCancellationRequested) { Draw(); }
     }
 
+    /// <summary>Stops waiting for the picture, when the entry that it belongs to couldn't be read.</summary>
+    public void GiveUp()
+    {
+        if (Picture is not null || Problem is not null) { return; }
+        Problem = "The preview wasn't read, because the entry couldn't be.";
+        Draw();
+    }
+
     private static Bitmap Decode(byte[] bytes)
     {
+        // Its size is in the first bytes, and nothing is unpacked to read it.
+        using (var head = SkiaSharp.SKCodec.Create(new MemoryStream(bytes)))
+        {
+            if (head is { Info: var info } && (info.Width > MostWidth || info.Height > MostHeight))
+            {
+                throw new DevToolsException(Failure.Unexpected, $"The host's picture is larger than was asked for: {info.Width} by {info.Height} pixels.");
+            }
+        }
         try { return new Bitmap(new MemoryStream(bytes)); }
         catch (Exception e) { throw new DevToolsException(Failure.Unexpected, "The host's picture is damaged, or of a kind that can't be shown here.", inner: e); }
     }
@@ -61,7 +81,7 @@ public sealed class Preview(StoredFile file)
     {
         if (_place is not null) { _place.Child = null; }
         Picture?.Dispose();
-        (Picture, _place) = (null, null);
+        (Picture, _place, _gone) = (null, null, true);
     }
 
     private void Draw()

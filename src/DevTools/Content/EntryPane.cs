@@ -305,6 +305,7 @@ public sealed class EntryPane : UserPanel
         {
             if (ct.IsCancellationRequested) { return; }
             Fields(e);
+            foreach (var preview in _previews.Values) { preview.GiveUp(); }
             Json_(e);
             foreach (var part in (StackPanel[])[_references, _history]) { part.Children.Clear(); part.Children.Add(Problem(e)); }
         }
@@ -330,7 +331,8 @@ public sealed class EntryPane : UserPanel
     private void Load()
     {
         var ct = _asked.Token;
-        if (_rested != ct || !(_wide || _tab == Tab.Fields)) { return; }
+        // A pane that the drawer has no room for has no parent, and is laid out when it comes back.
+        if (_rested != ct || Parent is null || !(_wide || _tab == Tab.Fields)) { return; }
         foreach (var preview in _previews.Values) { _ = preview.LoadAsync(_entries.PictureAsync, ct); }
     }
 
@@ -478,6 +480,8 @@ public sealed class EntryPane : UserPanel
 
     // The rows as they are made, before they take the place of those that are shown.
     private List<Control> _made = [];
+    // The previews that those rows have.
+    private readonly HashSet<(string, string)> _used = [];
 
     private void Fields(Exception? error)
     {
@@ -490,6 +494,7 @@ public sealed class EntryPane : UserPanel
             Drop();
         }
         _made = [];
+        _used.Clear();
         if (error is not null) { _made.Add(Problem(error)); } else { Notes(); }
         if (_detail is { } detail)
         {
@@ -531,6 +536,8 @@ public sealed class EntryPane : UserPanel
         }
         else if (error is null) { _made.Add(Ui.Text("Reading", 13, Ui.Ink3).Margin(0, 6)); }
         Place();
+        // The entry may have another file now. The one of a field that is being edited comes back when the editor closes.
+        foreach (var (at, old) in _previews.Where(p => !_used.Contains(p.Key) && p.Key.Field != _open).ToList()) { old.Unload(); _previews.Remove(at); }
         // A field may have got its file back when a text was discarded.
         Load();
         _fieldsView.Offset = offset;
@@ -810,6 +817,7 @@ public sealed class EntryPane : UserPanel
     {
         if (!file.Pictured) { return Pad(Ui.Text($"There is no preview of {file.MediaType}.", 12.5, Ui.Ink3, wrap: true)); }
         if (!_previews.TryGetValue((field, file.Sha256), out var preview)) { _previews[(field, file.Sha256)] = preview = new(file); }
+        _used.Add((field, file.Sha256));
         return preview.Show(field);
     }
 

@@ -187,7 +187,7 @@ public class DrawerChecks
         Assert.Equal((Tab.Json, Tab.History), (left.Tab, right.Tab));
 
         // The keys are for the pane with the focus.
-        left.Json.Surface.Focus();
+        await bed.Click(Head(left, "JSON"));
         await bed.Press(PhysicalKey.Digit3, Bed.Ctrl);
         Assert.Equal((Tab.References, Tab.History), (left.Tab, right.Tab));
         Assert.True(left.IsKeyboardFocusWithin);
@@ -279,6 +279,86 @@ public class DrawerChecks
         Assert.Empty(pane.Previews);
         await bed.Click(bed.Button("Discard blob"));
         await bed.Until(() => Shown(bed).Picture is not null, "the preview");
+    });
+
+    [Theory, InlineData(641, 10), InlineData(10, 8193)]
+    public Task A_picture_that_isnt_small_is_never_drawn(int width, int height) => TestApp.Run(async _ =>
+    {
+        // A few bytes can hold a picture that takes all the memory there is.
+        using var large = new SkiaSharp.SKBitmap(width, height);
+        using var data = large.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+        var preview = new Preview(new(new('a', 64), "image/png", width, height));
+        await preview.LoadAsync((_, _) => Task.FromResult(data.ToArray()), CancellationToken.None);
+        Assert.Null(preview.Picture);
+        Assert.Contains("larger than was asked for", preview.Problem);
+    });
+
+    [Fact]
+    public Task Only_the_file_that_the_entry_has_now_keeps_a_preview() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        bed.Pace.Hold.Add("picture");
+        await bed.Go("image");
+        bed.Grid.Focus();
+        await bed.Press(PhysicalKey.Space);
+        await Read(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the first to be asked for");
+        var (pane, first) = (bed.Drawer.Pane!, Shown(bed));
+        void Replace(char c) => pane.Learn(pane.Detail! with { Fields = [.. pane.Detail.Fields.Select(f => f.Key != "blob" ? f : f with { Raw = $$"""{"sha256":"{{new string(c, 64)}}"}""" })] });
+        Replace('b');
+        await bed.Until(() => bed.Pace.Held == 2, "the second to be asked for");
+        var second = Shown(bed);
+        Replace('c');
+        await bed.Until(() => bed.Pace.Held == 3, "the third to be asked for");
+        // The one that was replaced isn't asked for again.
+        Assert.Equal(3, bed.Pace.Count("picture"));
+        bed.Pace.Release();
+        await bed.Until(() => Shown(bed).Picture is not null, "the preview");
+        Assert.Null(first.Picture);
+        Assert.Null(second.Picture);
+    });
+
+    [Fact]
+    public Task An_entry_that_cant_be_read_again_leaves_no_preview_waiting() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        bed.Pace.Throw["picture"] = new DevToolsException(Failure.Refused, "This host renders no transforms.");
+        await bed.Go("image");
+        bed.Grid.Focus();
+        await bed.Press(PhysicalKey.Space);
+        await Read(bed);
+        await bed.Until(() => Shown(bed).Problem is not null, "the failure");
+        bed.Pace.Throw["entry"] = new DevToolsException(Failure.Unreachable, "No answer.");
+        await bed.Press(PhysicalKey.F5);
+        await bed.Until(() => bed.Texts(bed.Drawer).Contains("No answer."), "the entry's failure");
+        Assert.Contains("The preview wasn't read", bed.Texts(bed.Drawer));
+        bed.Pace.Throw.Clear();
+        await bed.Press(PhysicalKey.F5);
+        await bed.Until(() => bed.Drawer.Pane?.Previews.SingleOrDefault()?.Picture is not null, "the preview after another refresh");
+    });
+
+    [Fact]
+    public Task A_pane_that_isnt_shown_waits_with_its_preview() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        await bed.Go("image");
+        bed.Grid.Focus();
+        await bed.Press(PhysicalKey.Space);
+        await bed.Press(PhysicalKey.D, Bed.Ctrl | Bed.Shift);
+        await Read(bed);
+        var t = bed.Place.Table!;
+        var other = bed.Grid.EntryAt(1);
+        bed.Drawer.Follow(new EntryRef(t.Id(other), "image", t.Title(other)));
+        await Read(bed);
+        Assert.Equal(1, bed.Drawer.Beside);
+        await bed.Until(() => Shown(bed).Picture is not null, "the preview");
+        var before = bed.Pace.Count("picture");
+        bed.Drawer.Reread();
+        await bed.Until(() => bed.Drawer.Root!.Detail is not null && bed.Drawer.Pane!.Previews.SingleOrDefault()?.Picture is not null, "the trail again");
+        await bed.Rest(100);
+        Assert.Equal(before + 1, bed.Pace.Count("picture"));
+        await bed.Press(PhysicalKey.ArrowLeft, Bed.Alt);
+        await bed.Until(() => Shown(bed).Picture is not null, "the preview of the first");
     });
 
     [Fact]
