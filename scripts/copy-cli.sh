@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copies the smallest set of the Aronia CLI's files DevTools needs to share its
-# credentials, token refresh, keychain, project config and browser sign-in, and to
-# write a set of files whole or not at all. It also copies Aronia's Markdown parser
+# credentials, token refresh, keychain, project config and browser sign-in, to read
+# which files a plan names, and to write a set of files whole or not at all. It also copies Aronia's Markdown parser
 # and writer from the content core, which rich text is edited with.
 # Usage: scripts/copy-cli.sh <aronia checkout>
 set -euo pipefail
@@ -28,6 +28,7 @@ files=(
   Host/VersionComparison.cs
   Output/TerminalText.cs
   Plans/FileBatch.cs
+  Plans/Yaml.cs
 )
 
 # These compile in as Aronia.Content (DevTools.Core does not define ARONIA_CLI),
