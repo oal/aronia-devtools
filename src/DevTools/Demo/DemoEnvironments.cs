@@ -130,16 +130,21 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     {
         await Ask("refresh", table.Type.Key, ct);
         lock (_tables) { if (_tables.FirstOrDefault(t => t.Value == table).Key.Item3 is { } id) { Changesets.View(id); } }
+        ((DemoTable)table).Grow();
     }
 
     public async Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null)
     {
         var view = changeset is { } through ? Changesets.View(through) : null;
         await Ask("entry", At(id.ToString(), view), ct);
+        var (type, row) = content.Find(id);
+        if (row >= type.Count && view?.Made(type.Key).Contains(row) != true) { throw new DevToolsException(Failure.NotFound, $"There is no entry {id}"); }
         var detail = content.Detail(id, locale);
-        if (view is not null && content.Find(id) is var (type, row)) { detail = view.Of(type, row, detail); }
+        if (view is not null) { detail = view.Of(type, row, detail, locale); }
         return detail with { Reading = new DemoReading(this, detail.FromSharedDraft ? null : changeset, view?.Revision ?? 0) };
     }
+
+    public DemoContent Content => content;
 
     private DemoSaves? _saves;
     /// <summary>Saves drafts, and has what a check needs to make one go wrong.</summary>
@@ -187,7 +192,7 @@ public sealed class DemoTable : ITable
     {
         _view = view;
         (_type, Locale, Type, Total, _truncated) = (type, locale, info, Math.Min(limit, type.Count), type.Count > limit);
-        (_tried, _read) = (new bool[Total], new bool[Total]);
+        (_tried, _read, _made) = (new bool[Total], new bool[Total], view?.Made(type.Key) ?? []);
         // The title and status first, then the fields, then the rest, as the contract says.
         Columns = [.. type.Fields.Take(2).Concat(type.Fields.Skip(2).Where(f => !f.Listed)).Concat(type.Fields.Skip(2).Where(f => f.Listed)).Select(f => new DemoColumn(this, f))];
     }
@@ -196,7 +201,12 @@ public sealed class DemoTable : ITable
     public TypeInfo Type { get; }
     public string? Locale { get; }
     public IReadOnlyList<Column> Columns { get; }
-    public int Count => _listed;
+    public int Count => _listed + (_listed == Total ? _made.Length : 0);
+    // The entries that were made in the changeset come after the others.
+    private volatile int[] _made = [];
+    /// <summary>Lists what was made since.</summary>
+    public void Grow() { if (_view?.Made(_type.Key) is { } made && made.Length != _made.Length) { _made = made; Changed?.Invoke(); } }
+    private int At(int row) => row < Total ? row : _made[row - Total];
     /// <summary>Entries that were asked for, whether their fields could be read or not.</summary>
     public int Tried { get { lock (_lock) { return _done; } } }
     public IReadOnlyList<int> Preferred { get { lock (_lock) { return _preferred; } } }
@@ -229,24 +239,26 @@ public sealed class DemoTable : ITable
     public void WaitUntil(DateTimeOffset? until) { lock (_lock) { _waiting = until; } Changed?.Invoke(); }
     public void Prefer(IReadOnlyList<int> rows) { lock (_lock) { _preferred = rows; } }
 
-    public Guid Id(int row) => _type.Id(row);
-    public string Title(int row) => _view?.Title(_type, row) ?? _type.Title(row);
-    public string Status(int row) => _view?.Status(_type, row) ?? _type.Status(row);
-    public bool FromSharedDraft(int row) => _view?.FromSharedDraft(_type, row) == true;
-    public int? RowOf(Guid id) => _type.RowOf(id) is { } row && row < _listed ? row : null;
+    public Guid Id(int row) => _type.Id(At(row));
+    public string Title(int row) => _view?.Title(_type, At(row), Locale) ?? _type.Title(row);
+    public string Status(int row) => _view?.Status(_type, At(row)) ?? _type.Status(row);
+    public bool FromSharedDraft(int row) => _view?.FromSharedDraft(_type, At(row)) == true;
+    public int? RowOf(Guid id) => _type.RowOf(id) is not { } row ? null : row < Total ? row < _listed ? row : null : Array.IndexOf(_made, row) is >= 0 and var at && _listed == Total ? Total + at : null;
 
     private sealed class DemoColumn(DemoTable table, Values values) : Column(values.Key, values.Kind)
     {
-        // The title and the status are what a changeset has its own of.
-        private readonly bool _title = table._view is not null && values == table._type.Fields[0], _status = table._view is not null && values.Key == "status";
-        private bool Read(int row) => values.Listed || table._read[row];
-        private string? Saved(int row) => !_title && table._view is { } view && view.Has(table.Id(row), values.Key, out var json) ? json : null;
-        public override Cell State(int row) => !Read(row) ? Cell.Pending : (Saved(row) is { } saved ? saved != "null" : values.Has(row)) ? Cell.Value : Cell.Null;
-        public override string? Text(int row) => !Read(row) ? null : Saved(row) is { } saved ? table._view!.Text(values, saved) : _title ? table.Title(row) : _status ? table.Status(row) : values.Line(row);
-        public override double Number(int row) => Read(row) && Saved(row) is { } saved ? double.TryParse(saved, System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : double.NaN : Read(row) ? values.Number(row) : double.NaN;
+        // The title, the status and the languages are what a changeset has its own of.
+        private readonly bool _title = table._view is not null && values == table._type.Fields[0], _status = table._view is not null && values.Key == "status", _locales = table._view is not null && values.Key == "locales";
+        private bool Read(int row) => values.Listed || row >= table.Total || table._read[row];
+        private string? Saved(int row) => !_title && table._view is { } view && view.Has(table.Id(row), values.Key, out var json, table.Locale) ? json : null;
+        public override Cell State(int row) => !Read(row) ? Cell.Pending : (Saved(row) is { } saved ? saved != "null" : _title || _status || _locales || values.Has(table.At(row))) ? Cell.Value : Cell.Null;
+        public override string? Text(int row) => !Read(row) ? null : Saved(row) is { } saved ? table._view!.Text(values, saved) : _title ? table.Title(row) : _status ? table.Status(row)
+            : _locales ? string.Join(", ", table._view!.Languages(table.Id(row), (values.Text(table.At(row)) ?? "en").Split(", "))) : values.Line(table.At(row));
+        public override double Number(int row) => Read(row) && Saved(row) is { } saved ? double.TryParse(saved, System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : double.NaN : Read(row) ? values.Number(table.At(row)) : double.NaN;
         public override IReadOnlyList<string>? Categories => values.Categories;
-        public override int Category(int row) => !Read(row) ? -1 : Saved(row) is { } saved && values.Categories is { } all ? all.ToList().IndexOf(table._view!.Text(values, saved) ?? "") : _status ? Array.IndexOf((string[])values.Categories!, table.Status(row)) : values.Category(row);
-        public override IReadOnlyList<EntryRef> Refs(int row) => !Read(row) ? [] : Saved(row) is { } saved ? values is References ? table._view!.Refs(saved) : [] : values.Refs(row);
-        public override int Compare(int a, int b) => _title ? base.Compare(a, b) : _status ? Category(a).CompareTo(Category(b)) : Read(a) && Read(b) ? values.Compare(a, b) : Read(a).CompareTo(Read(b));
+        public override int Category(int row) => !Read(row) ? -1 : Saved(row) is { } saved && values.Categories is { } all ? all.ToList().IndexOf(table._view!.Text(values, saved) ?? "")
+            : _status ? Array.IndexOf((string[])values.Categories!, table.Status(row)) : _locales ? Array.IndexOf((string[])values.Categories!, Text(row)) : values.Category(table.At(row));
+        public override IReadOnlyList<EntryRef> Refs(int row) => !Read(row) ? [] : Saved(row) is { } saved ? values is References ? table._view!.Refs(saved) : [] : values.Refs(table.At(row));
+        public override int Compare(int a, int b) => _title ? base.Compare(a, b) : _status ? Category(a).CompareTo(Category(b)) : Read(a) && Read(b) ? values.Compare(table.At(a), table.At(b)) : Read(a).CompareTo(Read(b));
     }
 }

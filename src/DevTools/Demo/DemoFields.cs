@@ -111,7 +111,7 @@ public sealed partial class DemoSaves
             }
             review.Target.Chosen ??= workspace.Changesets.Make();
             var view = workspace.Changesets.View(review.Target.Chosen.Id);
-            foreach (var step in review.Steps) { view.Save(step.Id, review.Edit.Key, review.Edit.Json); }
+            foreach (var step in review.Steps) { view.Save(step.Id, review.Edit.Key, review.Edit.Json, review.Locale); }
             if (lose is not null)
             {
                 (review.MayHaveRun, review.Written) = (true, review.Target.Chosen.Id);
@@ -153,7 +153,7 @@ public sealed partial class DemoSaves
     {
         var (type, row) = content.Find(id);
         var (detail, view) = (content.Detail(id, table.Locale), changeset is { } c ? workspace.Changesets.View(c) : null);
-        if (view is not null) { detail = view.Of(type, row, detail); }
+        if (view is not null) { detail = view.Of(type, row, detail, table.Locale); }
         var enters = view?.FromSharedDraft(type, row) ?? type.Status(row) == "draft";
         var why = type.Key != table.Type.Key ? $"It is of the type {type.Key}, and not {table.Type.Key}."
             : view?.Parts.GetValueOrDefault(id) == ChangesetPart.Deletes ? "The changeset deletes the entry, so it can't also draft it."

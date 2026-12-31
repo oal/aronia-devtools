@@ -132,12 +132,12 @@ public sealed partial class DemoSaves(DemoWorkspace workspace, DemoContent conte
         await ask("save", $"{id}@{view.Index}", ct);
         if (RefuseNext is { } problem) { RefuseNext = null; return new SaveOutcome.Refused(problem); }
         var there = await workspace.GetAsync(id, save.Read.Locale, ct, changeset);
-        var keys = edits.Where(e => (read.Changeset != changeset || view.RevisionOf(id, e.Key) > read.Revision)
+        var keys = edits.Where(e => (read.Changeset != changeset || view.RevisionOf(id, e.Key, save.Read.Locale) > read.Revision)
             && !Same(ValueOf(save.Read, e.Key), ValueOf(there, e.Key)) && !Same(e.Json, ValueOf(there, e.Key))).Select(e => e.Key).ToList();
         if (keys.Count > 0) { return new SaveOutcome.Conflict(keys, there); }
         var lose = LoseNext ?? (first && row % 10 == 7 ? row % 20 == 7 : null);
         LoseNext = null;
-        if (lose != false) { foreach (var edit in edits) { view.Save(id, edit.Key, edit.Json); } }
+        if (lose != false) { foreach (var edit in edits) { view.Save(id, edit.Key, edit.Json, save.Read.Locale); } }
         if (lose is { } arrived)
         {
             var pending = _pending[id] = new Pending(target, save, arrived);

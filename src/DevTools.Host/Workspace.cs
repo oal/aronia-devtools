@@ -45,7 +45,7 @@ public sealed class Workspace : IWorkspace
         }
         Locales = locales;
         _siteNames = siteNames;
-        Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null, FieldListing.Info(t.Fields, enums)))];
+        Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null, FieldListing.Info(t.Fields, enums)) { New = t.New })];
         _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
         Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
         _catalog = new OperationCatalog(session);
@@ -228,7 +228,7 @@ public sealed class Workspace : IWorkspace
                     }
                 }
             }
-            types.Add(new SchemaTypeInfo(key, label, kind, description, JsonValues.String(item, "titleField"), fields));
+            types.Add(new SchemaTypeInfo(key, label, kind, description, JsonValues.String(item, "titleField"), fields) { New = NewEntries.Of(item, manifest) });
         }
         return (enums, types);
     }

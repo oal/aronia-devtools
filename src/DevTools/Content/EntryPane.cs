@@ -34,8 +34,9 @@ public interface IEntries
     string? Asked(Guid id);
     /// <summary>What an editor needs from the window.</summary>
     EditorHelp Help { get; }
-    /// <summary>Opens an operation's form with this filled in.</summary>
-    void Run(OperationCall call);
+    /// <summary>Opens the form for a new language of the entry.</summary>
+    /// <param name="language">The one to begin with, or null for the first that it lacks.</param>
+    void AddLanguage(EntryDetail entry, string? language);
     /// <summary>Reads what the drawer shows from the host again.</summary>
     void Reread();
 }
@@ -303,6 +304,8 @@ public sealed class EntryPane : UserPanel
         var ct = _asked.Token;
         if (Step is not { } step || _rested != ct) { return; }
         if (!_referencesAsked && (_wide || _tab == Tab.References)) { _referencesAsked = true; _ = PartAsync(_references, () => _entries.ReferencesAsync(step.Id, ct), found => References(found, step), ct); }
+        // The host has none for an entry that only a changeset has.
+        if (_entries.Part(step.Id) == ChangesetPart.Creates) { _history.Children.Clear(); _history.Children.Add(Ui.Text("It is new in this changeset. Its history starts when it is published.", 13, Ui.Ink3, wrap: true).Margin(0, 6)); return; }
         if (!_historyAsked && (_wide || _tab == Tab.History)) { _historyAsked = true; _ = PartAsync(_history, () => _entries.HistoryAsync(step.Id, ct), History, ct); }
     }
 
@@ -352,6 +355,8 @@ public sealed class EntryPane : UserPanel
         if (Stops(from).FirstOrDefault() is { } first) { first.Focus(NavigationMethod.Directional); }
         else if (!_wide) { _heads[_tab].Focus(NavigationMethod.Directional); }
         else { _json.Surface.Focus(NavigationMethod.Directional); }
+        // The fields can be entered once the entry is read, and then the first one is.
+        if (part is null && _detail is null && Step is not null) { _back = (null, TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement()); }
     }
 
     private static IEnumerable<Control> Stops(Control c)
@@ -505,7 +510,8 @@ public sealed class EntryPane : UserPanel
         if (_back is { } back && _detail is not null && (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is not Control now || now is TopLevel || now == back.From))
         {
             _back = null;
-            if (RowOf(back.Key) is { Focusable: true } row) { row.Focus(NavigationMethod.Directional); }
+            if (back.Key is null) { Enter(); }
+            else if (RowOf(back.Key) is { Focusable: true } row) { row.Focus(NavigationMethod.Directional); }
         }
         else if (_detail is not null) { _back = null; }
         Bar_();
@@ -521,8 +527,8 @@ public sealed class EntryPane : UserPanel
         _fields.Children.AddRange(_made.Skip(at + 1));
     }
 
-    // The field that gets the focus once it is there, and what had it when that was asked for.
-    private (string Key, IInputElement? From)? _back;
+    // The field that gets the focus once it is there, or null for the first one, and what had it when that was asked for.
+    private (string? Key, IInputElement? From)? _back;
 
     /// <summary>Puts the focus on a field, also when the entry isn't read yet.</summary>
     public void EnterField(string key, bool edit = false)
@@ -579,7 +585,7 @@ public sealed class EntryPane : UserPanel
         if (field.Localized && _detail is { Locale: { } locale, Locales: { } has } && !has.Contains(locale))
         {
             // The host would make the language on a write, with nothing in its other fields.
-            Offer($"This entry has no {locale} yet.", $"Add {locale}", () => _entries.Run(new("entries.addLocale", $$"""{"entry":"{{step!.Id}}","locale":{{JsonEdit.Text(locale).GetRawText()}}}""")));
+            Offer($"This entry has no {locale} yet.", $"Add {locale}", () => _entries.AddLanguage(_detail, locale));
             return;
         }
         // It is opened with the answer when the entry is read through another changeset now.

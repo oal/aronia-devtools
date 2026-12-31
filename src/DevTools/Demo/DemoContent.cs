@@ -12,6 +12,8 @@ public abstract class Values(string key, ColumnKind kind)
     public ColumnKind Kind => kind;
     /// <summary>Whether the list of entries has it. Fields come later.</summary>
     public bool Listed { get; init; }
+    /// <summary>How many entries have a value. Those that were made since have only what was written.</summary>
+    public int Rows { get; set; } = int.MaxValue;
     public abstract string? Text(int row);
     /// <summary>What the grid shows. A host's table has it ready, so making it up must not cost more than that.</summary>
     public virtual string? Line(int row) => Text(row);
@@ -25,8 +27,8 @@ public abstract class Values(string key, ColumnKind kind)
 
 public sealed class Texts(string key, ColumnKind kind, Func<int, string?> make, Func<int, string?>? line = null) : Values(key, kind)
 {
-    public override string? Text(int row) => make(row);
-    public override string? Line(int row) => (line ?? make)(row);
+    public override string? Text(int row) => row < Rows ? make(row) : null;
+    public override string? Line(int row) => row < Rows ? (line ?? make)(row) : null;
     public override bool Has(int row) => Line(row) is not null;
 }
 
@@ -34,8 +36,8 @@ public sealed class Texts(string key, ColumnKind kind, Func<int, string?> make, 
 public sealed class Exact(FieldInfo info, ColumnKind kind, Func<int, string?> json) : Values(info.Key, kind)
 {
     public FieldInfo Info => info;
-    public string Json(int row) => json(row) ?? "null";
-    public override string? Text(int row) => json(row) is { } value ? DemoValue.Text(value) : null;
+    public string Json(int row) => row < Rows ? json(row) ?? "null" : "null";
+    public override string? Text(int row) => row < Rows && json(row) is { } value ? DemoValue.Text(value) : null;
 }
 
 /// <summary>What the drawer and the grid say of a value that is only there as JSON.</summary>
@@ -59,45 +61,54 @@ public static class DemoValue
 
 public sealed class Choices(string key, ColumnKind kind, string[] names, byte[] values) : Values(key, kind)
 {
-    public override string? Text(int row) => values[row] < names.Length ? names[values[row]] : null;
+    private byte At(int row) => row < values.Length ? values[row] : byte.MaxValue;
+    public override string? Text(int row) => At(row) < names.Length ? names[At(row)] : null;
     public override IReadOnlyList<string> Categories => names;
-    public override int Category(int row) => values[row] < names.Length ? values[row] : -1;
-    public override int Compare(int a, int b) => values[a].CompareTo(values[b]);
+    public override int Category(int row) => At(row) < names.Length ? At(row) : -1;
+    public override int Compare(int a, int b) => At(a).CompareTo(At(b));
 }
 
 public sealed class Numbers(string key, int[] values) : Values(key, ColumnKind.Number)
 {
-    public override string? Text(int row) => values[row] < 0 ? null : values[row].ToString("N0", CultureInfo.InvariantCulture);
-    public override bool Has(int row) => values[row] >= 0;
-    public override double Number(int row) => values[row] < 0 ? double.NaN : values[row];
-    public override int Compare(int a, int b) => values[a].CompareTo(values[b]);
+    private int At(int row) => row < values.Length ? values[row] : -1;
+    public override string? Text(int row) => At(row) < 0 ? null : At(row).ToString("N0", CultureInfo.InvariantCulture);
+    public override bool Has(int row) => At(row) >= 0;
+    public override double Number(int row) => At(row) < 0 ? double.NaN : At(row);
+    public override int Compare(int a, int b) => At(a).CompareTo(At(b));
 }
 
 /// <summary>Minutes since 2020-01-01. Below zero is null.</summary>
 public sealed class Dates(string key, int[] minutes, bool time) : Values(key, ColumnKind.Date)
 {
     public static readonly DateTime Epoch = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-    public DateTime At(int row) => Epoch.AddMinutes(minutes[row]);
-    public override string? Text(int row) => minutes[row] < 0 ? null : At(row).ToString(time ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd", CultureInfo.InvariantCulture);
-    public override bool Has(int row) => minutes[row] >= 0;
-    public override double Number(int row) => minutes[row] < 0 ? double.NaN : At(row).Ticks;
-    public override int Compare(int a, int b) => minutes[a].CompareTo(minutes[b]);
+    private int Of(int row) => row < minutes.Length ? minutes[row] : -1;
+    /// <summary>What was made since is of this minute.</summary>
+    public DateTime At(int row) => Of(row) < 0 ? new(2026, 12, 29, 15, 0, 0, DateTimeKind.Utc) : Epoch.AddMinutes(Of(row));
+    public override string? Text(int row) => Of(row) < 0 ? null : At(row).ToString(time ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd", CultureInfo.InvariantCulture);
+    public override bool Has(int row) => Of(row) >= 0;
+    public override double Number(int row) => Of(row) < 0 ? double.NaN : At(row).Ticks;
+    public override int Compare(int a, int b) => Of(a).CompareTo(Of(b));
 }
 
 public sealed class References(string key, DemoType target, int[][] values, bool many) : Values(key, many ? ColumnKind.Refs : ColumnKind.Ref)
 {
     private string[]? _names;
     public DemoType Target => target;
-    public int[] Of(int row) => values[row];
-    public override bool Has(int row) => values[row].Length > 0;
-    public override string? Text(int row) => values[row] switch { [] => null, [var one] => target.Title(one), var all => string.Join(", ", all.Select(target.Title)) };
+    public int[] Of(int row) => row < values.Length ? values[row] : [];
+    public override bool Has(int row) => Of(row).Length > 0;
+    public override string? Text(int row) => Of(row) switch { [] => null, [var one] => target.Title(one), var all => string.Join(", ", all.Select(target.Title)) };
     public override IReadOnlyList<string>? Categories => many || target.Count > 1000 ? null : _names ??= [.. Enumerable.Range(0, target.Count).Select(target.Title)];
-    public override int Category(int row) => many || values[row].Length == 0 ? -1 : values[row][0];
-    public override IReadOnlyList<EntryRef> Refs(int row) => [.. values[row].Select(v => new EntryRef(target.Id(v), target.Key, target.Title(v)))];
+    public override int Category(int row) => many || Of(row).Length == 0 ? -1 : Of(row)[0];
+    public override IReadOnlyList<EntryRef> Refs(int row) => [.. Of(row).Select(v => new EntryRef(target.Id(v), target.Key, target.Title(v)))];
 }
 
 public sealed class DemoType(string key, string label, string kind, string? about, int count)
 {
+    /// <summary>How many entries of a type can be made while the app is open.</summary>
+    public const int Spare = 40;
+    private int _made;
+    /// <summary>The number of an entry that is made now.</summary>
+    public int Make() => count + Math.Min(Spare, Interlocked.Increment(ref _made)) - 1;
     private readonly int _salt = key.Sum(c => c * 131);
     private Dictionary<Guid, int>? _rows;
     public string Key => key;
@@ -107,8 +118,9 @@ public sealed class DemoType(string key, string label, string kind, string? abou
     public Func<int, bool> Unreadable { get; init; } = _ => false;
     public string Title(int row) => Fields[0].Text(row) ?? "(untitled)";
     public Values? Find(string name) => Fields.Find(c => c.Key == name);
-    public string Status(int row) => Find("status")!.Text(row)!;
-    public TypeInfo Info => new(key, label, kind, about, count, [.. Fields.Where(f => !f.Listed || f == Fields[0]).Select(FieldInfoOf)]);
+    public string Status(int row) => Find("status")!.Text(row) ?? "draft";
+    public NewEntry New { get; set; } = new([], []);
+    public TypeInfo Info => new(key, label, kind, about, count, [.. Fields.Where(f => !f.Listed || f == Fields[0]).Select(FieldInfoOf)]) { New = New };
 
     private FieldInfo FieldInfoOf(Values field)
     {
@@ -147,7 +159,7 @@ public sealed class DemoType(string key, string label, string kind, string? abou
 
     public int? RowOf(Guid id)
     {
-        if (_rows is null) { var rows = new Dictionary<Guid, int>(count); for (var i = 0; i < count; i++) { rows[Id(i)] = i; } _rows = rows; }
+        if (_rows is null) { var rows = new Dictionary<Guid, int>(count + Spare); for (var i = 0; i < count + Spare; i++) { rows[Id(i)] = i; } _rows = rows; }
         return _rows.TryGetValue(id, out var row) ? row : null;
     }
 }
@@ -198,7 +210,9 @@ public sealed class DemoContent
             t.Fields.Add(new Choices("updatedBy", ColumnKind.Enum, Actors, Bytes(n, Actors.Length)) { Listed = true });
             if (site) { t.Fields.Add(new Choices("site", ColumnKind.Enum, ["main", "docs"], Make(n, _ => (byte)(r.Next(9) == 0 ? 1 : 0))) { Listed = true }); }
             t.Fields.Add(new Choices("locales", ColumnKind.Enum, ["en", "en, nb", "nb"], Make(n, _ => (byte)(r.Next(10) switch { < 5 => 0, < 9 => 1, _ => 2 }))) { Listed = true });
+            foreach (var f in t.Fields) { f.Rows = n; }
             t.Fields.Add(new Texts("id", ColumnKind.Id, i => t.Id(i).ToString()) { Listed = true });
+            t.New = new(site ? ["main", "docs"] : [], []) { WhyNot = t.Info.Kind == "asset" ? "A new entry of this type starts with its file, and not with a form." : null };
         }
 
         string[] qualifiers = ["", " history", " today", " in winter", " and people", " guide", " projects", " by the sea", " basics", " notes"];
@@ -230,6 +244,8 @@ public sealed class DemoContent
         article.Fields.Add(new Texts("body", ColumnKind.Rich, i => i % 23 == 0 ? null : Body(i, i % 11 == 0 ? 60 : 4), i => i % 23 == 0 ? null : Sentence(i * 31)));
         End(article, true);
 
+        article.New = new(["main"], []) { Starts = ["body"] };
+
         string[] things = ["the reading list", "printing", "opening hours", "ticket sales", "search", "map layers", "newsletters"];
         var doc = New("docPage", "Documentation page", "page", 4_120, _ => P(["Set up", "Configure", "Troubleshoot", "Understand", "Migrate", "Test"]) + " " + P(things) + P(["", " step by step", " for teams", " offline"]), "heading");
         doc.Fields.Add(new References("author", author, Make(4_120, _ => new[] { r.Next(240) }), false));
@@ -237,11 +253,14 @@ public sealed class DemoContent
         doc.Fields.Add(new Texts("sections", ColumnKind.Json, i => i % 9 == 0 ? null : Components(i % 3 == 0 ? ["text", "code", "callout"] : ["text", "code"], i), i => i % 9 == 0 ? null : i % 3 == 0 ? "3 components: text, code, callout" : "2 components: text, code"));
         End(doc, true);
 
+        doc.New = new(["docs"], ["docPage"]) { ParentRequired = true };
+
         var landing = New("landingPage", "Landing page", "page", 128, i => i switch { 3 => "Besøk øya på vårparten", 4 => "港の図書館を訪ねる", 5 => "Join the choir 🎶 this spring", _ => P(["Visit", "Join", "Support", "Discover"]) + " " + Lower(P(who)) }, "heading");
         landing.Fields.Add(new Choices("showInMenu", ColumnKind.Boolean, ["false", "true"], Make(128, i => (byte)(i % 7 == 0 ? 9 : i % 3 == 0 ? 0 : 1))));
         landing.Fields.Add(new Texts("lead", ColumnKind.Text, i => i % 4 == 0 ? null : Sentence(i)));
         landing.Fields.Add(new Texts("sections", ColumnKind.Json, i => Components(i % 2 == 0 ? ["hero", "gallery", "quote"] : ["hero"], i), i => i % 2 == 0 ? "3 components: hero, gallery, quote" : "1 component: hero"));
         End(landing, true);
+        landing.New = new(["main", "docs"], ["landingPage"]);
 
         var redirect = New("redirect", "Redirect", "entry", 9_310, i => "/archive/" + (2009 + i % 14) + "/" + Heading().ToLowerInvariant().Replace(' ', '-').Replace(",", ""), "from");
         redirect.Fields.Add(new References("to", article, Make(9_310, _ => new[] { r.Next(n) }), false));
@@ -317,8 +336,8 @@ public sealed class DemoContent
     {
         var (type, row) = Find(id);
         var kept = type.Fields.Where(f => f.Key is not ("id" or "locales" or "status")).ToList();
-        var locales = type.Find("locales")!.Text(row)!.Split(", ");
-        var url = type.Info.Kind == "page" ? $"https://www.example.com/{type.Title(row).ToLowerInvariant().Replace(",", "").Replace(' ', '-')}" : null;
+        var locales = type.Find("locales")!.Text(row)?.Split(", ") ?? ["en"];
+        var url = type.Info.Kind == "page" && row < type.Count ? $"https://www.example.com/{type.Title(row).ToLowerInvariant().Replace(",", "").Replace(' ', '-')}" : null;
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream, new() { Indented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
         {
@@ -384,6 +403,7 @@ public sealed class DemoContent
     public IReadOnlyList<HistoryItem> History(Guid id)
     {
         var (type, row) = Find(id);
+        if (row >= type.Count) { return [new("draft", new(((Dates)type.Find("updatedAt")!).At(row)), "Ines Moe", false, "Created, not published")]; }
         var r = new Random(row);
         var at = new DateTimeOffset(((Dates)type.Find("updatedAt")!).At(row));
         var list = new List<HistoryItem>();

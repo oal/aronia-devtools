@@ -86,6 +86,14 @@ Select rows with Shift and the arrows, by dragging, or with Ctrl+A. Ctrl+Space o
 that can't be part is named with the reason, and one click takes it out and checks again. When somebody changes the field in one of the entries after the review, nothing is written
 and you review it again.
 
+### A new entry, or a new language
+
+"New" over the grid, or Ctrl+N, opens a form for the type on the screen. What is needed to publish comes first, and Enter goes to the next field. "Add a language" in the drawer opens the
+same form for an entry's other languages, with the text to translate over each field, or with a copy to start from.
+
+"Review", or Ctrl+S, asks the host what would happen. What the host refuses or warns about stands at its field. The entry goes into a changeset as a draft, by the same rules as a save, and
+then it is open in the drawer and selected in the grid. Escape closes the form, and what you wrote in it is there when you open it again.
+
 F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd takes the place of Ctrl.
 
 ## The other places

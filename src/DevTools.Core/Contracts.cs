@@ -172,7 +172,25 @@ public enum ChangesetPart { Changes, Creates, Unpublishes, Deletes }
 public sealed record ChangesetList(IReadOnlyList<ChangesetChoice> Items, bool More);
 
 /// <summary>A content type. <see cref="Kind"/> is <c>page</c>, <c>entry</c> or <c>asset</c>. <see cref="Count"/> is null while it isn't known.</summary>
-public sealed record TypeInfo(string Key, string Label, string Kind, string? Description, int? Count, IReadOnlyList<FieldInfo> Fields);
+public sealed record TypeInfo(string Key, string Label, string Kind, string? Description, int? Count, IReadOnlyList<FieldInfo> Fields)
+{
+    /// <summary>What a new entry of the type needs besides its fields.</summary>
+    public NewEntry New { get; init; } = new([], []);
+}
+
+/// <param name="Sites">The ids of the sites that it may belong to, of which it needs one. Empty when it needs none.</param>
+/// <param name="Parents">The types of page that it can stand under. Empty when it has no place in a tree of pages.</param>
+public sealed record NewEntry(IReadOnlyList<string> Sites, IReadOnlyList<string> Parents)
+{
+    /// <summary>Whether it can't be at the top of its site.</summary>
+    public bool ParentRequired { get; init; }
+
+    /// <summary>The fields that start with content of the type's own when they are left out.</summary>
+    public IReadOnlyList<string> Starts { get; init; } = [];
+
+    /// <summary>Why no entry of the type can be made here, as a sentence, or null when it can.</summary>
+    public string? WhyNot { get; init; }
+}
 
 public sealed record FieldInfo(string Key, string Kind, bool Localized, bool Required)
 {

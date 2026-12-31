@@ -27,6 +27,12 @@ public sealed record EditorHelp(Overlays Overlays, Func<IReadOnlyList<string>, T
     /// <summary>What it means when nothing is written, where there is no value to start from. Null where there is one.</summary>
     public string? Blank { get; init; }
 
+    /// <summary>Whether it is in a form for something new, where a value can be left out. Null is then only offered where that says something else.</summary>
+    public bool Form { get; init; }
+
+    /// <summary>Whether something of the model's own stands in the field when it is left out.</summary>
+    public bool Starts { get; init; }
+
     /// <summary>Whether the notes on a Markdown text show under it. The drawer has them beside its save button, where they are always in sight.</summary>
     public bool Notes { get; init; } = true;
 }
@@ -41,7 +47,7 @@ public sealed class FieldEditor : UserPanel
     private readonly EditorHelp _help;
     private readonly StackPanel _notes = Ui.Down(2);
     private readonly TextBlock _error = Ui.Text("", 12.5, Ui.Bad, wrap: true), _hint = Ui.Text("", 12, Ui.Ink3, wrap: true);
-    private readonly Tap _null;
+    private readonly Tap _null, _out;
     private readonly Decorator _body = new();
     private readonly DispatcherTimer _slow;
     private readonly List<Tap> _chosen = [];
@@ -68,13 +74,14 @@ public sealed class FieldEditor : UserPanel
     {
         (_text, _help) = (text, help);
         _null = new Tap(Ui.Text("Set to null", 12.5, Ui.Accent), SetNull, $"Set {text.Field.Key} to null", new(5, 1));
+        _out = new Tap(Ui.Text("Leave it out", 12.5, Ui.Accent), () => { _text.Forget(); Again(); }, $"Leave {text.Field.Key} out", new(5, 1)) { IsVisible = false };
         AutomationProperties.SetLiveSetting(_error, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(_notes, AutomationLiveSetting.Polite);
         _slow = new(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => { _slow!.Stop(); Notes_(); Tell(); });
         _slow.Stop();
         Make();
-        _null.VerticalAlignment = VerticalAlignment.Top;
-        var foot = Ui.Cells("*,Auto", "Auto", _hint.At(), _null.Margin(8, -2, 0, 0).At(1));
+        (_null.VerticalAlignment, _out.VerticalAlignment) = (VerticalAlignment.Top, VerticalAlignment.Top);
+        var foot = Ui.Cells("*,Auto,Auto", "Auto", _hint.At(), _out.Margin(8, -2, 0, 0).At(1), _null.Margin(8, -2, 0, 0).At(2));
         Content = Ui.Down(4, _body, _error, _notes, foot);
         _text.Changed += Changed;
         AttachedToVisualTree += (_, _) => { _text.Changed -= Changed; _text.Changed += Changed; };
@@ -126,11 +133,13 @@ public sealed class FieldEditor : UserPanel
         (_error.Text, _error.IsVisible) = (wrong, wrong is not null);
         if (_frame is { IsKeyboardFocusWithin: false } frame) { frame.BorderBrush = wrong is null ? Ui.LineStrong : Ui.Bad; }
         var blank = _help.Blank is not null && !_text.Said;
-        _null.IsVisible = !_text.Null || blank;
+        // In a form a value is left out again, and one that it began with is there to be changed.
+        _out.IsVisible = _help.Form && _text.Said && _text.Base.Raw is null;
+        _null.IsVisible = _help.Form ? _help.Starts && !(_text.Null && _text.Said) : !_text.Null || blank;
         var parts = new List<string>();
         if (_text.Field.Kind == "richText") { parts.Add(_text.AsJson ? "JSON" : "Markdown"); }
         else if (_text.AsJson) { parts.Add("JSON"); }
-        if (blank) { parts.Add(_help.Blank!); } else if (_text.Null) { parts.Add("The value is null"); } else if (!_text.Listed && _text.Text is { Length: 0 }) { parts.Add(_text.References ? "An empty list" : "An empty text"); }
+        if (blank) { if (_help.Blank!.Length > 0) { parts.Add(_help.Blank); } } else if (_text.Null) { parts.Add("The value is null"); } else if (!_text.Listed && _text.Text is { Length: 0 }) { parts.Add(_text.References ? "An empty list" : "An empty text"); }
         if (_help.Reach is { } reach) { parts.Add(reach); }
         if (_help.Saves is { } saves)
         {
@@ -141,7 +150,8 @@ public sealed class FieldEditor : UserPanel
         _tell();
     }
 
-    private void SetNull() { _text.SetNull(); if (_text.Listed || _text.References) { Make(); } _first?.Focus(NavigationMethod.Tab); }
+    private void SetNull() { _text.SetNull(); Again(); }
+    private void Again() { if (_text.Listed || _text.References) { Make(); } _first?.Focus(NavigationMethod.Tab); }
 
     private void OnKey(object? sender, KeyEventArgs e)
     {

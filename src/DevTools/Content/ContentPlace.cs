@@ -22,12 +22,16 @@ public sealed class ContentPlace : IPlace, IEntries
     private readonly TextBlock _count = Ui.Text("", 13, Ui.Ink, FontWeight.SemiBold), _more = Ui.Text("", 13, Ui.Ink2), _columnsLabel = Ui.Text("Columns", 12.5, Ui.Ink2), _localeLabel = Ui.Text("", 12.5, Ui.Ink2);
     private readonly Border _progress = new() { Height = 2, Background = Ui.Accent, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
     private readonly Border _over = new() { IsVisible = false };
-    private readonly Tap _columnsTap, _localeTap, _setTap, _clearTap;
+    private readonly Tap _columnsTap, _localeTap, _setTap, _clearTap, _newTap;
     private readonly DrawerDock _work;
     private readonly DockState _dock;
     private readonly Control _summary;
     private readonly BulkPane _bulk;
-    private readonly ReviewedCall _call;
+    // The first for a field in many entries, and the second for something new.
+    private readonly ReviewedCall _call, _making;
+    // The form for something new, and the review or the outcome over it or over the list.
+    private NewPage? _new;
+    private Control? _cover;
     // What covers the whole place: a review, or what came of one.
     private readonly Border _page = new() { IsVisible = false };
     private readonly List<Command> _commands;
@@ -93,8 +97,9 @@ public sealed class ContentPlace : IPlace, IEntries
     /// <summary>Setting one field in the picked entries, while it is open.</summary>
     public BulkPane? Bulk => _dock.Bulk ? _bulk : null;
     /// <summary>The call that the person looks at the review of, or what came of it.</summary>
-    public ReviewedCall Reviewing => _call;
-    private bool Covered => _page.IsVisible;
+    public ReviewedCall Reviewing => _new is null ? _call : _making;
+    /// <summary>The form for a new entry or language, while it is open.</summary>
+    public NewPage? New => _new;
     /// <summary>What covers the grid: a failure, or that nothing matches.</summary>
     public Notice? Notice => _over.IsVisible ? _over.Child as Notice : null;
 
@@ -105,19 +110,21 @@ public sealed class ContentPlace : IPlace, IEntries
         _editing.Changed += edit => _drawer!.Edited(edit);
         _call = new(frame, Cover, () => _bulk!.Tell());
         _bulk = new(frame, editing, Grid, Help, _call, () => CloseBulk(), Written, () => _pickAgain is null ? Task.CompletedTask : _picksBack.Task);
+        _making = new(frame, Cover, () => _new?.Tell());
         _editing.Learned += Learn;
         // The refresh reads it, and the drawer with it.
         _editing.Unread += edit => { _known.Remove(edit.Id); Refresh(); };
         _editing.Wrote += () => { _outdated.UnionWith(_read); if (_type is not null) { _outdated.Remove((_type.Key, _locale, _through?.Id)); } };
         _runner = new(OnAnswer);
         _line = new((text, caret) => _workspace is null ? [] : Suggest.For(_workspace.Types, FirstWord(text).Equals(_type?.Key, StringComparison.OrdinalIgnoreCase) ? Table : null, text, caret));
-        _types = new(t => { _line.Set(Swap(t.Key)); Remember(); Grid.Focus(); });
+        _types = new(t => { CloseNew(false); _line.Set(Swap(t.Key)); Remember(); Grid.Focus(); });
         _drawer = new(this,
         [
             new("Show in grid", (s, _) => Go($"{s.Type} id:{s.Id}")),
             new("Copy id", (s, _) => Copy(s.Id.ToString(), "the id")),
             // An entry with its locale, as the CLI and the API take it.
             new("Copy ref", (s, d) => Copy(Reference(s, d), "the reference")),
+            new("Add a language", (_, d) => AddLanguage(d!, null), (_, d) => d is not null && _editing.Off is null && Lacks(d).Count > 0),
             new("Open its page", (_, d) => _frame.Browse(new Uri(d!.Url!)), (_, d) => Uri.TryCreate(d?.Url, UriKind.Absolute, out var page) && page.Scheme is "http" or "https"),
         ], Turn, CloseDrawer, actions => Actions.Button(_frame, actions));
 
@@ -153,8 +160,10 @@ public sealed class ContentPlace : IPlace, IEntries
         ToolTip.SetTip(_setTap, "Set a field in the selected entries (F2)");
         _clearTap = new Tap(Ui.Text("Clear", 12.5, Ui.Ink2), () => { Grid.Unpick(); Grid.Focus(); }, "Clear the selection", new(7, 2));
         ToolTip.SetTip(_clearTap, "Clear the selection (Escape)");
+        _newTap = new Tap(Ui.Across(5, Ui.Icon("M8,3.5 L8,12.5 M3.5,8 L12.5,8", Ui.Accent, 13), Ui.Text("New", 12.5, Ui.Accent, FontWeight.SemiBold)), NewEntry, "New entry of this type", new(7, 2));
+        ToolTip.SetTip(_newTap, Ui.Keys("New entry of this type (Ctrl+N)"));
         var picked = Ui.Across(4, _setTap, _clearTap);
-        var bar = Ui.Cells("Auto,Auto,*,Auto", "Auto", _count.At(), picked.Margin(10).At(1), _more.At(2), Ui.Across(2, _localeTap, _columnsTap, Ui.IconButton(Ui.Refresh, "Refresh", Refresh, "F5"), Ui.IconButton(Ui.Below, "Show or hide the entry", () => { if (DrawerOpen) { CloseDrawer(); } else { OpenDrawer(); } }, "Space")).At(3));
+        var bar = Ui.Cells("Auto,Auto,*,Auto", "Auto", _count.At(), picked.Margin(10).At(1), _more.At(2), Ui.Across(2, _newTap, _localeTap, _columnsTap, Ui.IconButton(Ui.Refresh, "Refresh", Refresh, "F5"), Ui.IconButton(Ui.Below, "Show or hide the entry", () => { if (DrawerOpen) { CloseDrawer(); } else { OpenDrawer(); } }, "Space")).At(3));
         AutomationProperties.SetLiveSetting(_more, AutomationLiveSetting.Polite);
         _summary = new Panel { Children = { Ui.Box(bar, Ui.Raised, new(16, 1, 8, 1), new(0, 0, 0, 1)), _progress } };
         _over.Background = Ui.Surface;
@@ -173,6 +182,7 @@ public sealed class ContentPlace : IPlace, IEntries
         bool HasTable() => Table is not null;
         bool HasEntry() => DrawerOpen && _drawer.Current is not null;
         _coveredCommands = [new("Review", "Agree to a review, on this machine only", "Enter", null), new("Review", "Back to what was written", "Escape", null)];
+        _newCommands = [new("New", "Next field", "Enter, Tab", null), new("New", "Review", "Ctrl+Enter, Ctrl+S", null), new("New", "Back to the list, and keep what is written", "Escape", null)];
         _commands =
         [
             new("Query", "Go to the query line", "Ctrl+L, Ctrl+K", _line.Take, Open),
@@ -198,6 +208,8 @@ public sealed class ContentPlace : IPlace, IEntries
             new("Grid", "Move the column right", "Ctrl+Shift+Right", () => { if (Grid.SelectedColumn is { } c) { Grid.MoveColumn(c.Key, 1); } }, HasTable),
             new("Grid", "Fit the column to its values", "Ctrl+Shift+F", () => { if (Grid.SelectedColumn is { } c) { Grid.Fit(c.Key); } }, HasTable),
             new("Grid", "Hide empty columns", null, () => ColumnsCard.HideEmpty(Grid), HasTable),
+            new("Entry", "New entry of this type", "Ctrl+N", NewEntry, () => _type is not null && Open()),
+            new("Entry", "Add a language", null, () => AddLanguage(_drawer.Pane!.Detail!, null), () => HasEntry() && _editing.Off is null && _drawer.Pane?.Detail is { } d && Lacks(d).Count > 0),
             new("Entry", "Open the entry", "Space, Enter", null),
             new("Entry", "Go into the open entry", "Enter", null),
             new("Entry", "Edit the field", "F2", EditField, () => _editing.Off is null && (HasEntry() && _drawer.IsKeyboardFocusWithin || HasTable() && Grid.IsFocused && Grid.SelectedEntry >= 0)),
@@ -222,8 +234,8 @@ public sealed class ContentPlace : IPlace, IEntries
         ];
     }
 
-    private readonly List<Command> _coveredCommands;
-    public IEnumerable<Command> Commands => Covered ? _coveredCommands : _commands;
+    private readonly List<Command> _coveredCommands, _newCommands;
+    public IEnumerable<Command> Commands => _cover is not null ? _coveredCommands : _new is not null ? _newCommands : _commands;
 
     /// <summary>A command for each type, which other places have too.</summary>
     public IEnumerable<Command> TypeCommands(IWorkspace workspace) => workspace.Types.Select(t => new Command("Types", $"Go to {t.Key}", null, () => { _frame.Go(this); Go(t.Key); Grid.Focus(); }));
@@ -235,6 +247,9 @@ public sealed class ContentPlace : IPlace, IEntries
     public void Enter(IWorkspace? workspace)
     {
         _call.Enter(workspace);
+        _making.Enter(workspace);
+        CloseNew(false);
+        (_arriving, _again) = (null, false);
         LeaveTable();
         Leave();
         _known.Clear();
@@ -256,7 +271,8 @@ public sealed class ContentPlace : IPlace, IEntries
 
     public void Focus()
     {
-        if (Covered && _call.Focus()) { return; }
+        if (_cover is not null && Reviewing.Focus()) { return; }
+        if (_new is { } form) { form.Enter(); return; }
         (Table is null && !_reading ? (Action)_line.Take : () => Grid.Focus())();
     }
 
@@ -350,7 +366,7 @@ public sealed class ContentPlace : IPlace, IEntries
             Ask(false);
             _frame.Update();
             if (_dock.Bulk) { _bulk.Use(table); }
-            if (old) { Refresh(); }
+            if (old || _again) { _again = false; Refresh(); }
         }
         catch (Exception e)
         {
@@ -432,7 +448,7 @@ public sealed class ContentPlace : IPlace, IEntries
         _preferred = [];
         Grid.Clear();
         _over.IsVisible = false;
-        if (_type is not null && !again) { _left = null; NoPicks(); _call.Leave(); Leave(); CloseBulk(false); _drawer.Clear(); }
+        if (_type is not null && !again) { (_left, _arriving, _again) = (null, null, false); NoPicks(); _call.Leave(); _making.Leave(); if (_making.Stage != Stage.Sending) { CloseNew(false); } Leave(); CloseBulk(false); _drawer.Clear(); }
     }
 
     private void OnTable(ITable table)
@@ -487,6 +503,7 @@ public sealed class ContentPlace : IPlace, IEntries
             if (whole || Grid.PickedCount == picked.Count) { NoPicks(); }
         }
         if (_dock.Bulk && _left is null && _pickAgain is null) { _bulk.Picked(); }
+        if (_arriving is { } made && _left is null) { Arrive(made, q.Table, whole && !_refreshing); }
         _showing = false;
         if (first) { Columns(); }
         var loading = q.Table.Loading;
@@ -529,7 +546,8 @@ public sealed class ContentPlace : IPlace, IEntries
 
     public async void Refresh()
     {
-        if (_workspace is null || _type is null || _reading || _refreshing) { return; }
+        if (_workspace is null || _type is null) { return; }
+        if (_reading || _refreshing) { return; }
         if (Table is not { } table) { await ReadAsync(_type, TimeSpan.Zero); return; }
         var (ct, workspace) = (_open.Token, _workspace);
         _refreshing = true;
@@ -540,6 +558,7 @@ public sealed class ContentPlace : IPlace, IEntries
             await Task.Run(() => workspace.RefreshAsync(table, ct), ct);
             if (ct.IsCancellationRequested) { return; }
             _refreshing = false;
+            if (_again) { _again = false; Refresh(); return; }
             if (_dock.Bulk) { _bulk.Tell(); }
             _known.Clear();
             _oldest.Clear();
@@ -580,6 +599,7 @@ public sealed class ContentPlace : IPlace, IEntries
         var room = !_picks || (_work?.Bounds.Width ?? 0) is 0 or >= 860;
         (_columnsTap.IsVisible, _localeTap.IsVisible) = (Table is not null && room, _workspace?.Locales.Count > 1 && _type is not null && room);
         if (_picks) { _setTap.Opacity = NoSet is null ? 1 : .5; }
+        (_newTap.IsVisible, _newTap.Opacity) = (_type is not null && room, NoNew is null ? 1 : .5);
         _localeLabel.Text = $"Locale: {_locale ?? "each entry's default"}";
     }
 
@@ -728,8 +748,10 @@ public sealed class ContentPlace : IPlace, IEntries
     private void OnEscape(object? sender, KeyEventArgs e)
     {
         if (e.Handled || e.Key != Key.Escape || e.KeyModifiers != KeyModifiers.None) { return; }
-        if (Covered) { e.Handled = true; if (_call.Stage != Stage.Sending) { _call.Back(); } }
-        else if (_call.Stage == Stage.Checking) { e.Handled = true; _call.Stop(); }
+        var call = Reviewing;
+        if (_cover is not null) { e.Handled = true; if (call.Stage != Stage.Sending) { call.Back(); } }
+        else if (call.Stage == Stage.Checking) { e.Handled = true; call.Stop(); }
+        else if (_new is not null) { e.Handled = true; CloseNew(); }
         else if (Grid.IsFocused && _dock.Bulk) { CloseBulk(); e.Handled = true; }
         else if (Grid.IsFocused && Grid.Picks) { Grid.Unpick(); e.Handled = true; }
         else if (_drawer.IsKeyboardFocusWithin) { Grid.Focus(); e.Handled = true; }
@@ -768,18 +790,115 @@ public sealed class ContentPlace : IPlace, IEntries
     }
 
     /// <summary>A reviewed call wrote drafts, so the list is read again: through the changeset they are in, or as it is.</summary>
-    private void Written(ChangesetChoice? changeset) { if (!_editing.Took(changeset)) { Refresh(); } }
+    private void Written(ChangesetChoice? changeset)
+    {
+        if (_editing.Took(changeset)) { return; }
+        // What is being read now may have begun before it.
+        if (_reading || _refreshing) { _again = true; } else { Refresh(); }
+    }
+    private bool _again;
 
     /// <summary>Puts a page over the place, or takes it away.</summary>
     private void Cover(Control? page)
     {
-        (_page.Child, _page.IsVisible) = (page, page is not null);
-        foreach (var part in (Control[])[_line, _summary, _work]) { part.IsVisible = page is null; }
+        _cover = page;
+        var top = page ?? _new;
+        (_page.Child, _page.IsVisible) = (top, top is not null);
+        foreach (var part in (Control[])[_line, _summary, _work]) { part.IsVisible = top is null; }
         _frame.Update();
         // The person may be somewhere else, or be asked something.
         if (!View.IsEffectivelyVisible || _frame.Overlays.Open) { return; }
         View.UpdateLayout();
-        if (page is not null) { _call.Focus(); } else if (_dock.Bulk) { _bulk.Enter(); } else { Grid.Focus(); }
+        if (page is not null) { Reviewing.Focus(); } else if (_new is { } form) { form.Enter(); } else if (_dock.Bulk) { _bulk.Enter(); } else { Grid.Focus(); }
+    }
+
+    // Something new.
+
+    private string? NoNew => _editing.Off ?? _type?.New.WhyNot;
+
+    private void NewEntry()
+    {
+        if (_workspace is not { } workspace || _type is not { } type) { return; }
+        if (NoNew is { } why) { _frame.Say(why); return; }
+        Open(type.Key, () => new(_frame, _editing, Help, _making, type, workspace.Sites, workspace.Locales, _locale ?? workspace.Locales.FirstOrDefault(), null, null, () => CloseNew(), Made));
+    }
+
+    /// <summary>The languages of the host that an entry hasn't got.</summary>
+    private IReadOnlyList<string> Lacks(EntryDetail entry) => _workspace is { } w && entry.Locales.Count > 0 && w.Types.FirstOrDefault(t => t.Key == entry.Type) is { } type && type.Fields.Any(f => f.Localized) ? [.. w.Locales.Except(entry.Locales)] : [];
+
+    public void AddLanguage(EntryDetail entry, string? language)
+    {
+        if (_workspace is not { } workspace || Lacks(entry) is not { Count: > 0 } lacks) { return; }
+        var (has, changeset) = (entry.Locale is { } shown && entry.Locales.Contains(shown), ChangesetOf(entry.Id));
+        Open($"{entry.Id} {language}", () => new(_frame, _editing, Help, _making, workspace.Types.First(t => t.Key == entry.Type), workspace.Sites, lacks, language ?? lacks[0], entry,
+            () => has ? Task.FromResult(entry) : Task.Run(() => workspace.GetAsync(entry.Id, entry.Locales[0], CancellationToken.None, changeset)), () => CloseNew(), Made));
+    }
+
+    /// <summary>Opens a form, with what was written in it before.</summary>
+    private void Open(string key, Func<NewPage> make)
+    {
+        if (_making.Stage == Stage.Sending) { return; }
+        _call.Drop();
+        // What was asked about or reviewed was another form.
+        if (_editing.New.GetValueOrDefault(key) is not { } page) { _editing.New[key] = page = make(); }
+        if (_making.Unanswered is null) { _making.Leave(); }
+        else if (_waiting is { } waiting && waiting != page) { _frame.Say($"\"{_making.Unanswered}\" has no answer yet. Ask for that first."); page = waiting; }
+        _new = page;
+        page.Tell();
+        Cover(null);
+    }
+
+    /// <param name="back">Whether the person goes back to the grid.</param>
+    private void CloseNew(bool back = true)
+    {
+        if (_new is not { } page) { return; }
+        _making.Drop();
+        _new = null;
+        _waiting = _making.Unanswered is null ? null : page;
+        // Nothing is kept of one that says nothing.
+        if (!page.Written && _making.Unanswered is null) { foreach (var key in _editing.New.Where(p => p.Value == page).Select(p => p.Key).ToList()) { _editing.New.Remove(key); } }
+        if (back) { Cover(null); return; }
+        (_cover, _page.Child, _page.IsVisible) = (null, null, false);
+        foreach (var part in (Control[])[_line, _summary, _work]) { part.IsVisible = true; }
+        _frame.Update();
+    }
+
+    // The form whose call had no answer.
+    private NewPage? _waiting;
+    // What was made, which the list hasn't shown yet.
+    private Made? _arriving;
+
+    /// <summary>It is made. It shows in the drawer at once, and in the list as soon as that has it.</summary>
+    private void Made(Made made)
+    {
+        foreach (var key in _editing.New.Where(p => p.Value == _new).Select(p => p.Key).ToList()) { _editing.New.Remove(key); }
+        CloseNew(false);
+        _known.Remove(made.Entry.Id);
+        Written(made.Changeset);
+        Visit(new(made.Entry, made.Language), "");
+        _drawer.Heading = made.Fresh ? "New entry" : $"Entry, in {made.Language}";
+        _arriving = made;
+        _frame.Say(made.Fresh ? $"Created in {_editing.Where}" : $"{made.Language} is added in {_editing.Where}");
+    }
+
+    /// <summary>Goes to what was made once the list has it.</summary>
+    /// <param name="last">Whether nothing more is on its way.</param>
+    private void Arrive(Made made, ITable table, bool last)
+    {
+        // The person went on to something else.
+        if (_visit?.Entry.Id != made.Entry.Id) { _arriving = null; return; }
+        if (table.RowOf(made.Entry.Id) is { } row && Grid.Return(row, -1, 0, 0, Grid.SelectedLane, true))
+        {
+            _arriving = null;
+            // The drawer follows the list again, when that shows the same language.
+            if (made.Language is null || _locale == made.Language || (_locale is null && _drawer.Pane?.Detail?.Locales is [var only] && only == made.Language))
+            {
+                Leave();
+                ShowSelected();
+                if (!_line.IsKeyboardFocusWithin && !_frame.Overlays.Open) { Dispatcher.UIThread.Post(() => _drawer.Pane?.Enter(), DispatcherPriority.Background); }
+            }
+        }
+        else if (last) { _arriving = null; if (made.Fresh) { _drawer.Heading = "New entry, which the query leaves out"; } }
     }
 
     // Editing.
@@ -787,7 +906,6 @@ public sealed class ContentPlace : IPlace, IEntries
     public Editing Editing => _editing;
     public EditorHelp Help { get; }
     string? IEntries.Asked(Guid id) => LocaleOf(id);
-    void IEntries.Run(OperationCall call) => _frame.Run(call);
     void IEntries.Reread() { _known.Clear(); _oldest.Clear(); _drawer.Reread(); }
 
     /// <summary>The field that a column shows. A column has another key when the table's own has that name.</summary>

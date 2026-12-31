@@ -49,10 +49,10 @@ public sealed class Editing
     /// <summary>Another environment is open, or none. The texts wait for the same host to be opened again.</summary>
     public void Enter(IWorkspace? workspace)
     {
-        (_workspace, _target, _learning, _typed) = (workspace, null, null, null);
+        (_workspace, _target, _learning, _typed, _making) = (workspace, null, null, null, null);
         if (workspace is not null)
         {
-            if (_host != workspace.Environment.Url) { _all.Clear(); }
+            if (_host != workspace.Environment.Url) { _all.Clear(); New.Clear(); }
             _host = workspace.Environment.Url;
         }
         foreach (var (key, edit) in _all.ToList())
@@ -106,11 +106,62 @@ public sealed class Editing
     /// <param name="again">Asks although they have agreed to one, for a host that wants them to.</param>
     public async Task<Agreement?> ForReviewAsync(bool again = false)
     {
-        if (_workspace is null) { return null; }
-        if (Here) { return new(await TargetAsync(), null); }
+        if (_workspace is not { } workspace) { return null; }
+        if (Here)
+        {
+            // The list is shown as that changeset has it first, or what stands there already would look like somebody's change.
+            var found = await FoundAsync(workspace);
+            if (workspace != _workspace) { return null; }
+            Move(found);
+            return new(await TargetAsync(), null);
+        }
         if (!again && _target is { } held) { return new(held, null); }
         (_target, _learning, _typed) = (null, null, null);
         return await AgreeAsync(null) ? new(_target!, _typed) : null;
+    }
+
+    // The changeset that is being made, whose answer was lost.
+    private Review? _making;
+
+    /// <summary>
+    /// The changeset that something new is checked in, with the environment's name when the person typed it for this. On this machine nothing is asked: it is the one
+    /// that a save would go to, and it is made when there is none, since a check needs one. An empty one that is left is found again. Null when the person doesn't agree.
+    /// </summary>
+    /// <param name="again">Asks although they have agreed to one.</param>
+    public async Task<(ChangesetChoice Changeset, string? Typed)?> ForNewAsync(bool again = false)
+    {
+        if (_workspace is not { } workspace) { return null; }
+        if (!Here) { return await ForReviewAsync(again) is { Target.Changeset: { } agreed, Typed: var typed } ? (agreed, typed) : null; }
+        var making = _making;
+        var found = await FoundAsync(workspace);
+        if (found is not null || workspace != _workspace) { return found is null ? null : (found, null); }
+        // The same review again when its answer was lost, so that there aren't two.
+        _making = making ??= await Task.Run(() => workspace.CheckAsync(new("changesets.create", $$"""{"title":{{JsonEdit.Text(EditTarget.NewTitle).GetRawText()}}}"""), CancellationToken.None));
+        var outcome = await Task.Run(() => workspace.RunAsync(making, null, CancellationToken.None));
+        if (outcome is not Outcome.Unknown) { _making = null; }
+        switch (outcome)
+        {
+            case Outcome.Done done:
+                using (var json = System.Text.Json.JsonDocument.Parse(done.Answer.Json)) { return (await workspace.ChangesetAsync(json.RootElement.GetProperty("id").GetGuid(), CancellationToken.None), null); }
+            case Outcome.Refused refused: throw refused.Problem;
+            case Outcome.Stale stale: throw new DevToolsException(Failure.Refused, stale.Message);
+            default: throw new DevToolsException(Failure.Unreachable, "It isn't known whether the changeset was made.", "Review it again. That asks for the same one, so there won't be two.");
+        }
+    }
+
+    /// <summary>The changeset that a save on this machine would go to, or null when it would make one.</summary>
+    private Task<ChangesetChoice?> FoundAsync(IWorkspace workspace)
+    {
+        Guid?[] known = [_changesets.Current?.Id, _target?.Changeset?.Id, Guid.TryParse(_frame.Settings.Host(workspace.Environment.Url).Changeset, out var last) ? last : null];
+        return Task.Run(async () =>
+        {
+            foreach (var id in known.OfType<Guid>().Distinct())
+            {
+                try { if (await workspace.ChangesetAsync(id, CancellationToken.None) is { State: "open" } open) { return open; } }
+                catch (DevToolsException e) when (e.ChangesetGone) { }
+            }
+            return (await workspace.ChangesetsAsync(CancellationToken.None)).Items.FirstOrDefault(c => c is { Mine: true, State: "open", Title: EditTarget.NewTitle });
+        });
     }
 
     /// <summary>The entries of these that have something in the field that isn't saved, or a save without an answer. Another way to write them would meet that.</summary>
@@ -121,18 +172,21 @@ public sealed class Editing
     /// <returns>Whether that is another one than before.</returns>
     public bool Took(ChangesetChoice? changeset)
     {
-        var moves = changeset is not null && changeset.Id != _changesets.Current?.Id;
-        if (moves)
-        {
-            _moving = true;
-            _changesets.Use(changeset!);
-            _moving = false;
-            // On this machine the next save finds it as the one that is shown.
-            if (_target?.Changeset?.Id != changeset!.Id) { (_target, _learning, _typed) = (null, null, null); }
-        }
-        else { _changesets.Check(TimeSpan.Zero); }
+        var moves = Move(changeset);
+        if (!moves) { _changesets.Check(TimeSpan.Zero); }
         Wrote?.Invoke();
         return moves;
+    }
+
+    private bool Move(ChangesetChoice? changeset)
+    {
+        if (changeset is null || changeset.Id == _changesets.Current?.Id) { return false; }
+        _moving = true;
+        _changesets.Use(changeset);
+        _moving = false;
+        // On this machine the next save finds it as the one that is shown.
+        if (_target?.Changeset?.Id != changeset.Id) { (_target, _learning, _typed) = (null, null, null); }
+        return true;
     }
 
     /// <summary>What is written in a field of this reading, which is made when there is nothing yet.</summary>
@@ -404,13 +458,18 @@ public sealed class Editing
         }
     }
 
+    /// <summary>The entry as the changeset has it, when it has none and only the shared draft does. The host gives such an entry no language there.</summary>
+    public async Task<EntryDetail?> MissingAsync(Guid entry, string? locale, ChangesetChoice changeset) =>
+        _workspace is { } workspace && await Task.Run(() => workspace.GetAsync(entry, locale, CancellationToken.None, changeset.Id)) is { FromSharedDraft: true } found ? found : null;
+
     /// <summary>Adds an entry to the changeset where only the shared draft has it. It is reviewed as any call, and agreed to with the click that asked for it.</summary>
     /// <returns>Why it wasn't added, or null.</returns>
-    public async Task<string?> AddAsync(EntryDetail entry)
+    /// <param name="to">Another changeset than the one that is shown.</param>
+    public async Task<string?> AddAsync(EntryDetail entry, ChangesetChoice? to = null)
     {
         if (_workspace is not { } workspace) { return "No environment is open."; }
         if (!Here && _target is null && !await AgreeAsync(null)) { return "It wasn't added."; }
-        if (_changesets.Current is not { } changeset) { return "Choose a changeset first."; }
+        if ((to ?? _changesets.Current) is not { } changeset) { return "Choose a changeset first."; }
         try
         {
             // The host refuses a language that the entry lacks.
@@ -437,7 +496,20 @@ public sealed class Editing
     // Leaving.
 
     /// <summary>Whether another host may be opened. The same one may be opened again without a question, since the texts wait for it.</summary>
-    public Task<bool> MayOpenAsync(EnvironmentRef to) => _host is null || _host == to.Url ? Task.FromResult(true) : LeaveAsync($"open {to.Name}");
+    public Task<bool> MayOpenAsync(EnvironmentRef to) => _host is null || _host == to.Url ? Task.FromResult(true) : LeaveAllAsync($"open {to.Name}");
+
+    /// <summary>What is written for entries and languages that aren't made yet, by what it is for.</summary>
+    public Dictionary<string, NewPage> New { get; } = [];
+    public IReadOnlyList<string> Written => [.. New.Values.Where(p => p.Written).Select(p => p.Title)];
+
+    /// <summary>As <see cref="LeaveAsync"/>, and also for what is written for something new, which doesn't depend on the changeset.</summary>
+    public async Task<bool> LeaveAllAsync(string what)
+    {
+        if (!await LeaveAsync(what)) { return false; }
+        if (Written is { Count: > 0 } written && !await LeaveCard.LoseAsync(_frame.Overlays, written, what)) { return false; }
+        New.Clear();
+        return true;
+    }
 
     /// <summary>Asks what to do with what isn't saved, when there is something.</summary>
     /// <param name="what">What the person is about to do, as in "Before you ...".</param>

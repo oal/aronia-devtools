@@ -65,11 +65,14 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 
 - Markdown leaves out underline, heading ids and table alignment (`src/Aronia.Core/Content/MarkdownWriter.cs:34-37`). The CLI has the same check (`src/Aronia.Cli/Plans/PlanValueMapper.cs:1264`).
 - Emptying a text gives `""`. **Set to null** is a separate choice.
-- A field that isn't localized says "all 3 languages". The host creates a missing language on a write (`E/EntryOperations.cs:103`), so the window refuses that and offers **Add language**.
+- A field that isn't localized says "all 3 languages". The host creates a missing language on a write (`E/EntryOperations.cs:103`), so the window refuses that and offers **Add a language**.
 
 ### 5. New entries, languages and files
 
-- **New entry** and **Add language** open the present forms, reviewed as today. `fields` gets the type's own editors.
+- **New entry** and **Add a language** are a form with the type's own editors, reviewed as today. The host lets an entry be made with required fields missing, so those are warnings at their field.
+- **On this machine** the changeset is made when Review is pressed, since the host's check needs one. An empty one that is left behind is found again the next time.
+- A field that is left out gets the type's starting content, and an emptied one doesn't. So the form sends only what was filled in.
+- A new language takes only the fields that languages have of their own. The host gives none to an entry that only the shared draft has, so Review adds the entry to the changeset first. Elsewhere the person is asked for that.
 - **Upload** takes one file. The review shows name, size, host, and whether the host has the file (`uploads.get` by SHA-256). The file is hashed again while it is sent, and a difference stops it. Then the form for the asset entry opens, filled in. The host removes unused files after a day (`docs/spec/10-platform.md:479`). `uploads.file` becomes "Save as".
 
 ### 6. One field in many entries
@@ -80,6 +83,7 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
 - **The check** reads the entries again and builds one `plans.apply` with `publish: false`, the changeset and a `set` step per entry. Entries that have the value already are left out. Then comes the dry run.
 - Up to 500 steps are one transaction (`src/Aronia.Core/Plans/PlanRuns.cs`). A host with a lower limit refuses the dry run, and the window never splits the plan.
 - **On this machine without a changeset** the plan makes "DevTools edits" itself, in the same transaction. So nothing is written before the review, and the review says that the call makes it.
+- **On this machine the list is read through the changeset** before the check, or what stands there already would look like somebody's change.
 - **The review** counts entries by old value and lists each with both values. It names entries changed since the list was read, open leases, and the host's warnings and refusals by title.
 - **Changes after the review:** a `set` step has no base revision. So all chosen entries are read again before every sending, also after a wait, a broken connection or Ask again. If the field changed in one,
   nothing is sent, and a call that may have arrived is only asked about. A short gap remains, which change A closes.
@@ -127,11 +131,11 @@ Raw values are kept only for the entry in the drawer, so the table's memory does
 | 2 | **Saving**, conflicts, lost answers. *Built* | new `Editing`, `Saving`, `DemoSaves`, `Writer` | Attacks 1 to 8 | 1 | Opus |
 | 3 | **Field values:** schema, raw JSON, Markdown. *Built* | `Workspace`, new `FieldValues`, `copy-cli.sh` | Each kind there and back | 1 | Savant |
 | 4 | **Editing in the drawer.** *Built* | `EntryPane`, `Drawer`, new `Editing/` | UI checks, pictures, `--bench` | 2, 3 | Opus |
-| 5 | **New entry and language** | `Form`, `FormView` | Errors at `/fields/x` | 3 | Savant |
+| 5 | **New entry and language.** *Built* | `NewPage`, `NewEntries`, `DemoNew` | Errors at `/fields/x` | 3 | Opus |
 | 6 | **Files** | `Writer`, `HostSession`, `OperationCatalog` | A changed file, 100 MB unbuffered | 2, 5 | Opus |
 | 7 | **One field in many entries.** *Built* | `GridView`, `BulkPane`, `ReviewedCall`, `Fields`, `FieldPage`, `DemoFields` | 0, 500 and 501 entries | 2, 3 | Opus |
 
-Order: 1, then 2 and 3, then 4, 5 and 7, then 6. Each package updates the demo and `docs/plan.md`. Someone else reviews 2, 6 and 7.
+Only 6 is left. Each package updates the demo and `docs/plan.md`. Someone else reviews 2, 6 and 7.
 
 What was learnt on the way:
 
@@ -145,8 +149,8 @@ What was learnt on the way:
 - A click on a field counts from press to release, because a `Tap` acts on the press.
 - A key takes about 0.2 s in a text of 100,000 characters. Avalonia's text box lays out the whole text for each key.
 - In the demo the first save of the articles in rows 4, 14 and so on is a conflict, and in rows 7, 17 and so on its answer is lost. In rows 4, 14 and so on somebody else also has the entry open.
-Entries for trying a bulk edit in the demo: the articles in rows 9, 109 and so on are refused, those in rows 14, 114 and so on change before the first run, and the answer about those in
-rows 27, 127 and so on is lost once. `DemoSaves.Surprises` turns that off. `RefuseEntry`, `Colleague` and `LoseNext` do it on purpose.
+- Entries for trying a bulk edit in the demo: the articles in rows 9, 109 and so on are refused, those in rows 14, 114 and so on change before the first run, and the answer about those in
+  rows 27, 127 and so on is lost once. `DemoSaves.Surprises` turns that off. `RefuseEntry`, `Colleague` and `LoseNext` do it on purpose.
 
 ## What the review must try
 

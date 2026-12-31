@@ -24,7 +24,7 @@ public sealed class BulkPane : UserPanel
     private readonly TextBlock _title = Ui.Text("", 14, weight: FontWeight.SemiBold), _fieldName = Ui.Text("", 13);
     private readonly Tap _choose;
     private readonly Decorator _value = new();
-    private readonly Border _foot;
+    private readonly WorkFoot _foot;
     private readonly TextBlock _emptied = Ui.Text("", 12.5, Ui.Warn, wrap: true);
     private ITable? _table;
     private int _languages;
@@ -35,7 +35,6 @@ public sealed class BulkPane : UserPanel
     private bool _starting;
     // Goes up when the person stops what isn't a check yet.
     private int _round;
-    private string? _drawn;
 
     public FieldInfo? Field => _field;
     public FieldEditor? Editor => _editor;
@@ -54,12 +53,11 @@ public sealed class BulkPane : UserPanel
         _help = help with { Saves = "shows the review", Leaves = "Escape goes to the list", Blank = "Nothing is written yet" };
         _choose = new Tap(Ui.Cells("*,Auto", "Auto", _fieldName.At(), Ui.Icon("M4,6 L8,10 L12,6", Ui.Ink3, 12).At(1)), Choose, "Field: choose one", new(9, 4)) { Rest = Ui.Surface, Edge = Ui.LineStrong };
         _emptied.IsVisible = false;
+        _foot = new() { Else = () => _choose.Focus(NavigationMethod.Directional) };
         var form = Ui.Down(3, Ui.Text("Field", 12.5, Ui.Ink2), _choose, Ui.Text("New value", 12.5, Ui.Ink2).Margin(0, 9, 0, 0), _value, _emptied);
         form.HorizontalAlignment = HorizontalAlignment.Left;
         var body = new Panel { Children = { form } };
         body.SizeChanged += (_, e) => form.Width = Math.Min(620, e.NewSize.Width);
-        _foot = Ui.Box(null, Ui.Raised, new(16, 7), new(0, 1, 0, 0));
-        AutomationProperties.SetLiveSetting(_foot, AutomationLiveSetting.Polite);
         var head = Ui.Cells("*,Auto", "Auto", _title.At(), Ui.IconButton(Ui.Cross, "Close without changing anything", close, "Escape").At(1));
         Content = Ui.Box(Ui.Cells("*", "Auto,*,Auto", Ui.Box(head, Ui.Raised, new(16, 2, 8, 2), new(0, 0, 0, 1)).At(), Ui.Scroll(body, new(16, 12)).At(0, 1), _foot.At(0, 2)), Ui.Surface);
         // Ctrl+S and Ctrl+Enter go on from anywhere in it.
@@ -167,22 +165,7 @@ public sealed class BulkPane : UserPanel
             if (_field is not null && ways.Count == 0 && ManyEntries.WhyNot(count) is null) { buttons.Add(("Review the change", Check, true)); }
             if (text.Length == 0) { text = "Nothing is changed before you have seen the review."; }
         }
-        // The same words don't make it again, or a button would lose the focus.
-        var drawn = $"{text}|{tone}|{string.Join('|', buttons.Select(b => b.Label))}";
-        if (drawn == _drawn) { return; }
-        _drawn = drawn;
-        var inside = _foot.IsKeyboardFocusWithin;
-        var line = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
-        foreach (var (label, run, primary) in buttons) { line.Children.Add(Ui.Button(label, run, primary)); }
-        var words = Ui.Across(7);
-        if (Ui.Sign(tone, 15) is { } sign) { words.Children.Add(sign); }
-        var said = Ui.Text(text, 13, tone switch { Tone.Bad => Ui.Bad, Tone.Plain => Ui.Ink2, _ => Ui.Ink }, tone == Tone.Plain ? FontWeight.Normal : FontWeight.Medium, wrap: true);
-        Control telling = words.Children.Count == 0 ? said : Ui.Cells("Auto,*", "Auto", Top(words).Margin(0, 1, 8).At(), said.At(1));
-        telling.VerticalAlignment = VerticalAlignment.Center;
-        _foot.Child = buttons.Count == 0 ? telling : Ui.Down(7, telling, line);
-        if (inside || (checking && (IsKeyboardFocusWithin || !_value.IsEnabled))) { (line.Children.FirstOrDefault() ?? _choose).Focus(NavigationMethod.Directional); }
-
-        static T Top<T>(T c) where T : Control { c.VerticalAlignment = VerticalAlignment.Top; return c; }
+        if (_foot.Say(text, tone, buttons) && checking && (IsKeyboardFocusWithin || !_value.IsEnabled)) { _foot.Enter(); }
     }
 
     // The check.

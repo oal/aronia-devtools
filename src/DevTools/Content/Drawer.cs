@@ -23,7 +23,8 @@ public sealed class Drawer : UserPanel
     private readonly Func<IReadOnlyList<DetailAction>, Tap?> _offer;
     private readonly List<Step> _steps = [];
     private readonly Dictionary<int, EntryPane> _panes = [];
-    private readonly StackPanel _crumbs = Ui.Across(1), _acts = Ui.Across(2);
+    private readonly StackPanel _crumbs = Ui.Across(1);
+    private readonly WrapPanel _acts = new() { ItemSpacing = 2 };
     private readonly Grid _head;
     private readonly PaneRow _row = new();
     private readonly Tap _back, _forward;

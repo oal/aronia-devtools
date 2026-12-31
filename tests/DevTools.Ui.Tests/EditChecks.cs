@@ -459,7 +459,8 @@ public class EditChecks
         Assert.NotNull(bed.Find("1 entry not saved"));
         bed.Window.Open(new("staging", DemoEnvironments.Staging, null, true));
         await bed.Until(() => bed.Find("Save in") is not null, "the question");
-        await bed.Click(bed.Find("Discard")!);
+        // The drawer under the question has a Discard of its own once the entry is read.
+        await bed.Click(bed.Window.Overlays.GetVisualDescendants().OfType<Tap>().First(t => bed.Texts(t) == "Discard"));
         await bed.Until(() => bed.Window.Workspace?.Environment.Name == "staging", "the other host");
         Assert.Null(bed.Find("1 entry not saved"));
     });

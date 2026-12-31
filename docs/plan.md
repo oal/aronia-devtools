@@ -88,7 +88,7 @@ originals have changed, nothing runs.
 - `entries.find` still answers for a published changeset, so its end is learnt from its state.
 
 **Drafts (step 5)** are saved through `Writer` in an open changeset, never in the shared draft, and name the revision that was read. On this machine nothing is asked:
-the first save finds or makes the changeset and adds the entry to it. No other call skips the review.
+the first save, or the review of something new, finds or makes the changeset, and a save adds the entry to it. No other call skips the review.
 Elsewhere the person agrees once for each changeset, as in the table below, and again after an hour without a save.
 
 - Only Enter, Ctrl+S and the button save. Leaving a field, an entry or a list keeps the text in memory, and the status line counts what isn't saved.

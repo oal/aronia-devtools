@@ -71,11 +71,43 @@ public sealed class DemoView
     public IReadOnlyDictionary<Guid, ChangesetPart> Parts { get; private set; }
     private readonly Dictionary<Guid, ChangesetPart> _made = [];
     private readonly ConcurrentDictionary<(Guid Entry, string Key), (string Json, long Revision)> _saved = [];
+    // The entries that were made here, by type, the languages that entries got here, and what those languages have of their own.
+    private readonly ConcurrentDictionary<string, int[]> _rows = [];
+    private readonly ConcurrentDictionary<Guid, string[]> _languages = [];
+    private readonly ConcurrentDictionary<(Guid Entry, string Language, string Key), (string Json, long Revision)> _own = [];
     private long _revision = 1;
 
     /// <summary>Counts the saves in this changeset, of all its entries.</summary>
     public long Revision => Interlocked.Read(ref _revision);
-    public long RevisionOf(Guid entry, string key) => _saved.TryGetValue((entry, key), out var saved) ? saved.Revision : 0;
+    public long RevisionOf(Guid entry, string key, string? language = null) =>
+        Own(entry, key, language) ? _own.TryGetValue((entry, language!, key), out var own) ? own.Revision : 0 : _saved.TryGetValue((entry, key), out var saved) ? saved.Revision : 0;
+
+    /// <summary>The rows of the type's entries that were made here.</summary>
+    public int[] Made(string type) => _rows.GetValueOrDefault(type) ?? [];
+
+    /// <summary>Makes an entry, or gives it a language. Only what is written stands in it.</summary>
+    public void Make(DemoType type, int row, string language, JsonObject fields)
+    {
+        var id = type.Id(row);
+        lock (_made) { Parts = new Dictionary<Guid, ChangesetPart>(Parts) { [id] = ChangesetPart.Creates }; }
+        _languages[id] = [language];
+        foreach (var (key, value) in fields) { Save(id, key, value?.ToJsonString() ?? "null"); }
+        _rows.AddOrUpdate(type.Key, [row], (_, rows) => [.. rows, row]);
+    }
+
+    public void AddLanguage(Guid entry, IReadOnlyList<string> has, string language, JsonObject fields)
+    {
+        Add(entry);
+        _languages[entry] = [.. Languages(entry, has), language];
+        _new[(entry, language)] = true;
+        foreach (var (key, value) in fields) { Save(entry, key, value?.ToJsonString() ?? "null", language); }
+    }
+    private readonly ConcurrentDictionary<(Guid, string), bool> _new = [];
+    public IReadOnlyList<string> Languages(Guid entry, IReadOnlyList<string> has) => _languages.GetValueOrDefault(entry) ?? has;
+
+    /// <summary>Whether the language was added here and the field is one that it has of its own. The made-up host has the same text in the languages it began with.</summary>
+    private bool Own(Guid entry, string key, string? language) =>
+        language is not null && !_new.IsEmpty && _new.ContainsKey((entry, language)) && _content.Find(entry).Type.Info.Fields.Any(f => f.Key == key && f.Localized);
 
     /// <summary>Adds an entry with nothing changed.</summary>
     public void Add(Guid entry)
@@ -83,18 +115,20 @@ public sealed class DemoView
         lock (_made) { if (!Parts.ContainsKey(entry)) { Parts = new Dictionary<Guid, ChangesetPart>(Parts) { [entry] = ChangesetPart.Changes }; } }
     }
 
-    public void Save(Guid entry, string key, string json)
+    public void Save(Guid entry, string key, string json, string? language = null)
     {
         Add(entry);
         // A host takes Markdown, and keeps the document that it makes of it.
         if (JsonNode.Parse(json) is JsonObject { Count: 1 } text && text["markdown"] is JsonValue markdown) { json = DemoValue.Document(markdown.GetValue<string>()); }
-        _saved[(entry, key)] = (json, Interlocked.Increment(ref _revision));
+        var saved = (json, Interlocked.Increment(ref _revision));
+        if (Own(entry, key, language)) { _own[(entry, language!, key)] = saved; } else { _saved[(entry, key)] = saved; }
     }
 
     /// <summary>The value that was saved here since. False for one that is as it was.</summary>
-    public bool Has(Guid entry, string key, out string json)
+    public bool Has(Guid entry, string key, out string json, string? language = null)
     {
         json = "";
+        if (Own(entry, key, language)) { json = _own.TryGetValue((entry, language!, key), out var own) ? own.Json : "null"; return true; }
         if (_saved.IsEmpty || !_saved.TryGetValue((entry, key), out var saved)) { return false; }
         json = saved.Json;
         return true;
@@ -133,26 +167,29 @@ public sealed class DemoView
 
     /// <summary>Whether it had a draft from the start. Those have another title.</summary>
     private bool Drafted(DemoType type, int row) => _made.TryGetValue(type.Id(row), out var part) && part == ChangesetPart.Changes;
-    private bool Changes(DemoType type, int row) => Parts.TryGetValue(type.Id(row), out var part) && part == ChangesetPart.Changes;
-    public string Title(DemoType type, int row) => _saved.TryGetValue((type.Id(row), type.Fields[0].Key), out var saved) ? DemoValue.Text(saved.Json) ?? "(untitled)"
+    private bool Changes(DemoType type, int row) => Parts.TryGetValue(type.Id(row), out var part) && part is ChangesetPart.Changes or ChangesetPart.Creates;
+    public string Title(DemoType type, int row, string? language = null) => Has(type.Id(row), type.Fields[0].Key, out var saved, language) ? DemoValue.Text(saved) ?? "(untitled)"
         : type.Title(row) + (Drafted(type, row) ? _ending : "");
     public string Status(DemoType type, int row) => type.Status(row) is var s && s == "published" && Changes(type, row) ? "changed" : s;
     public bool FromSharedDraft(DemoType type, int row) => type.Status(row) == "draft" && row % 3 != 0 && !Parts.ContainsKey(type.Id(row));
 
-    public EntryDetail Of(DemoType type, int row, EntryDetail d)
+    /// <param name="asked">The language that was asked for, or null for the entry's first.</param>
+    public EntryDetail Of(DemoType type, int row, EntryDetail d, string? asked = null)
     {
+        var (first, languages) = (d.Locales, Languages(d.Id, d.Locales));
         // What the made-up host offers elsewhere writes to the shared draft.
-        d = d with { FromSharedDraft = FromSharedDraft(type, row), Actions = [] };
+        d = d with { FromSharedDraft = FromSharedDraft(type, row), Actions = [], Locales = languages, Locale = asked ?? languages[0] };
         if (!Changes(type, row)) { return d; }
-        var title = Title(type, row);
+        var added = languages.Contains(d.Locale) && !first.Contains(d.Locale);
+        var title = Title(type, row, d.Locale);
         var json = (JsonObject)JsonNode.Parse(d.Json)!;
         var values = (JsonObject)json["fields"]!;
         if (Drafted(type, row)) { values[d.Fields[0].Key] = title; }
         var fields = d.Fields.ToList();
-        fields[0] = fields[0] with { Text = title, Raw = values[d.Fields[0].Key]!.ToJsonString() };
+        fields[0] = fields[0] with { Text = title, Raw = values[d.Fields[0].Key]?.ToJsonString() ?? "null" };
         for (var i = 0; i < fields.Count; i++)
         {
-            if (!Has(d.Id, fields[i].Key, out var saved)) { continue; }
+            if (!Has(d.Id, fields[i].Key, out var saved, d.Locale)) { continue; }
             values[fields[i].Key] = JsonNode.Parse(saved);
             var field = type.Find(fields[i].Key)!;
             fields[i] = fields[i] with { Text = Text(field, saved), Refs = field is References ? Refs(saved) : [], Raw = saved, Markdown = field.Kind == ColumnKind.Rich ? FieldValues.MarkdownFor(saved) : null };
@@ -160,7 +197,7 @@ public sealed class DemoView
         return d with
         {
             Title = title, Status = Status(type, row), Json = Indented(json), Fields = fields,
-            Changes = [.. fields.Zip(d.Fields).Where(p => p.First.Text != p.Second.Text).Select(p => new FieldChange(p.First.Key, p.Second.Text, p.First.Text))],
+            Changes = [.. fields.Zip(d.Fields).Where(p => p.First.Text != p.Second.Text).Select(p => new FieldChange(p.First.Key, added && type.Info.Fields.Any(f => f.Key == p.First.Key && f.Localized) ? null : p.Second.Text, p.First.Text))],
         };
     }
 

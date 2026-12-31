@@ -166,6 +166,7 @@ public sealed class DemoOperations
                 "The dry run's answer didn't say that it was one, so the call may have been carried out.",
                 "Look at what it changes before you try again.") { MayHaveRun = true };
         }
+        if (_changesets is not null) { DemoNew.Check(operation.Name, doc.RootElement, _content, _changesets); }
         var number = Interlocked.Increment(ref _reviewCounter);
         var previewJson = BuildJson(operation, doc.RootElement, number, dryRun: true, secret: true);
         using var previewDoc = JsonDocument.Parse(previewJson);
@@ -259,6 +260,15 @@ public sealed class DemoOperations
         if (operation.Name == "changesets.addEntry" && _changesets is not null && Guid.TryParse(Str(doc.RootElement, "changeset"), out var to) && Guid.TryParse(Str(doc.RootElement, "entry"), out var added))
         {
             try { _changesets.View(to).Add(added); } catch (DevToolsException e) { return new Outcome.Refused(e); }
+        }
+        if (_changesets is not null && operation.Name is "entries.create" or "entries.addLocale")
+        {
+            try
+            {
+                DemoNew.Check(operation.Name, doc.RootElement, _content, _changesets!);
+                lock (_lock) { if (!_made.ContainsKey(review.Number) && DemoNew.Make(operation.Name, doc.RootElement, _content, _changesets!) is { } made) { _made[review.Number] = made; } }
+            }
+            catch (DevToolsException e) { return new Outcome.Refused(e); }
         }
         var json = BuildJson(operation, doc.RootElement, review.Number, dryRun: false, secret: !repeated);
         if (operation.Name == "changesets.create" && Str(doc.RootElement, "title") is { } title)
@@ -861,6 +871,7 @@ public sealed class DemoOperations
         "statistics.pages" => StatisticsJson(input),
         "entries.update" => EntryWriteJson(operation, input, number, dryRun, "update"),
         "entries.create" => EntryWriteJson(operation, input, number, dryRun, "create"),
+        "entries.addLocale" => EntryWriteJson(operation, input, number, dryRun, "language"),
         "entries.publish" => EntryWriteJson(operation, input, number, dryRun, "publish"),
         "entries.delete" => EntryWriteJson(operation, input, number, dryRun, "delete"),
         "entries.move" => EntryWriteJson(operation, input, number, dryRun, "move"),
@@ -1097,6 +1108,7 @@ public sealed class DemoOperations
     private string EntryWriteJson(Operation operation, JsonElement input, int number, bool dryRun, string kind)
     {
         var entry = Resolve(input, kind);
+        if (kind == "create" && _made.TryGetValue(number, out var made)) { entry.Id = made; }
         var destination = DestinationOf(operation, input);
         var changes = kind == "conflicts" ? Resolutions(input) : ChangesOf(input);
         var at = _now();
@@ -1150,7 +1162,16 @@ public sealed class DemoOperations
             w.WriteStartArray("otherLocales"); w.WriteEndArray();
             WriteChanges(w, changes);
             w.WriteStartArray("sideEffects"); w.WriteEndArray();
-            w.WriteStartArray("warnings"); w.WriteEndArray();
+            w.WriteStartArray("warnings");
+            foreach (var (path, message) in kind is "create" or "language" ? DemoNew.Warnings(input, entry.Type, kind == "language") : [])
+            {
+                w.WriteStartObject();
+                w.WriteString("code", "requiredMissing");
+                w.WriteString("path", path);
+                w.WriteString("message", message);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
             w.WriteStartObject("links");
             WriteNullable(w, "preview", $"https://www.example.com/admin/preview/{entry.Id}");
             w.WriteString("admin", $"https://admin.example.com/admin/entries/{entry.Id}");
@@ -1751,6 +1772,21 @@ public sealed class DemoOperations
             {
                 Layer = Layer.Named,
                 Examples = [Example("An article in the main site", """{ "type": "article", "site": "main", "locale": "en", "fields": { "heading": "Hello" }, "target": "shared" }"""), Example("An author, into a changeset", """{ "type": "author", "changeset": "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e01", "fields": { "name": "Kari Nordmann" } }""")],
+            },
+            new("entries.addLocale",
+                "Add a language to an entry: an empty draft, or a copy of a language it has.",
+                Effect.Write,
+                [
+                    new("entry", InputKind.Entry, true) { Description = "The entry." },
+                    new("locale", InputKind.Locale, true) { Description = "The language to add." },
+                    new("from", InputKind.Locale, false) { Nullable = true, Description = "The language to copy the values from." },
+                    new("fields", InputKind.Json, false) { Description = "First values of the localized fields, keyed by field key." },
+                    new("changeset", InputKind.Changeset, false) { Description = "The changeset to write to." },
+                    new("target", InputKind.Text, false) { Description = "Set to \"shared\" for the shared draft." },
+                ])
+            {
+                Layer = Layer.Named,
+                Examples = [Example("An empty language", """{ "entry": "0195f3a2-5b1c-7d2e-8f3a-4b5c6d7e8f90", "locale": "nb", "target": "shared" }""")],
             },
             new("entries.publish",
                 "Publish an entry's shared drafts (the invariant part and the chosen variants) atomically, after validating the result: required fields, constraints, required references, publishing order and routes. Publishing applies exactly the fields the drafts changed.",

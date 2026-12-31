@@ -36,6 +36,9 @@ public sealed class FieldText
     /// <summary>Goes back to where it began, as if nothing had been written.</summary>
     public void Forget() { if (Listed) { _items = IsNull(Base.Raw) ? null : [.. FieldValues.ItemTexts(Field, Base.Raw)]; } else { _text = Shown(Base); } Touch(); Said = false; Changed?.Invoke(); }
 
+    /// <summary>Whether a text that is emptied says nothing, as in a form for something new.</summary>
+    public bool EmptyIsNothing { get; init; }
+
     /// <param name="value">What the field has. Null when there is no value to start from, as in a form.</param>
     public FieldText(FieldInfo field, DetailField? value = null)
     {
@@ -57,6 +60,7 @@ public sealed class FieldText
         get => _text;
         set
         {
+            if (EmptyIsNothing && value is { Length: 0 }) { if (Said) { Forget(); } return; }
             // Nothing but null can be meant by an empty number, time or JSON. An empty text is a text, and an empty list a list.
             if (value is { Length: 0 } && Field.Kind is not ("text" or "slug" or "richText" or "refs")) { value = null; }
             if (_text == value) { return; }

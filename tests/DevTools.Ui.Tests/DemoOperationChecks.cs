@@ -49,7 +49,7 @@ public class DemoOperationChecks
         var (_, workspace) = await OpenAsync(DemoEnvironments.Local);
         using var ws = workspace;
         var operations = await ws.OperationsAsync(Ct);
-        Assert.InRange(operations.Count, 12, 22);
+        Assert.InRange(operations.Count, 12, 24);
         Assert.Equal(operations.Count, operations.Select(o => o.Name).Distinct(StringComparer.Ordinal).Count());
 
         var inputs = operations.SelectMany(o => AllInputs(o.Inputs)).ToList();

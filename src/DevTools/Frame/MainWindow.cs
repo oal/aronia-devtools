@@ -613,7 +613,7 @@ public sealed class MainWindow : Window, IProjectFrame
         base.OnClosing(e);
         // The system stops every program itself, and the project stops when this one ends.
         if (e.Cancel) { return; }
-        if (e.CloseReason != WindowCloseReason.OSShutdown && _editing.Unsaved.Count > 0) { e.Cancel = true; _ = LeaveTextAsync(); return; }
+        if (e.CloseReason != WindowCloseReason.OSShutdown && (_editing.Unsaved.Count > 0 || _editing.Written.Count > 0)) { e.Cancel = true; _ = LeaveTextAsync(); return; }
         if (_leaving == Leaving.Now || !(_project.Busy || _project.Plans.Running) || e.CloseReason == WindowCloseReason.OSShutdown) { return; }
         e.Cancel = true;
         if (_leaving == Leaving.No && _project.Plans.Running) { _leaving = Leaving.Waiting; _ = WaitAsync(); }
@@ -629,7 +629,7 @@ public sealed class MainWindow : Window, IProjectFrame
     {
         if (_asksText) { return; }
         _asksText = true;
-        var may = await _editing.LeaveAsync("close the window");
+        var may = await _editing.LeaveAllAsync("close the window");
         _asksText = false;
         if (may) { Close(); }
     }

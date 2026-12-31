@@ -10,6 +10,21 @@ public static class LeaveCard
     public enum Answer { Stay, Save, Discard }
     private const int Most = 6;
 
+    /// <summary>Asks whether to lose what is written for entries that aren't made yet.</summary>
+    public static Task<bool> LoseAsync(Overlays overlays, IReadOnlyList<string> written, string what)
+    {
+        var done = new TaskCompletionSource<bool>();
+        void Give(bool lose) { done.TrySetResult(lose); overlays.Close(!lose); }
+        var stay = Ui.Button("Stay", () => Give(false), true);
+        const string heading = "What you have written isn't in the host yet";
+        var stack = Ui.Down(12, Ui.Down(3, Ui.Text(heading, 17, weight: FontWeight.SemiBold, wrap: true), Ui.Text($"It is lost when you {what}.", 13.5, Ui.Ink2, wrap: true)),
+            Ui.Text(string.Join("\n", written), 13.5, weight: FontWeight.Medium, wrap: true), new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { stay, Ui.Button("Discard", () => Give(true)) } });
+        var card = Overlays.Card(Ui.Box(stack, padding: new(20, 18)), 520).Named(heading);
+        card.DetachedFromVisualTree += (_, _) => done.TrySetResult(false);
+        overlays.Show(card, stay);
+        return done.Task;
+    }
+
     /// <param name="what">What the person is about to do, as in "Before you ...".</param>
     /// <param name="saves">Whether there is a host to save on.</param>
     public static Task<Answer> ShowAsync(Overlays overlays, IReadOnlyList<EntryEdit> unsaved, string what, string where, bool saves)
