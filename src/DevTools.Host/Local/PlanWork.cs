@@ -17,6 +17,9 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
     private const string NotReset = "The content was deleted. The seed wasn't applied.";
     private const string FilesChanged = "The plan's files have changed";
 
+    /// <summary>How the name of an agent ends in <see cref="IWorkspace.Actor"/>.</summary>
+    private const string Agent = ", an agent";
+
     /// <summary>A token that no host gives. The host looks the key up first, so an old call is asked about and never carried out for the first time.</summary>
     private const string NoToken = "arc_too-old";
 
@@ -356,10 +359,21 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         {
             throw Refuse($"It can't be told whether the project's CLI and this window are signed in to {address} as the same person, so nothing is sent.");
         }
+        // An agent has the id of its person, and other rights.
+        if (!actor.TryGetProperty("agent", out var said) || said.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            throw Refuse($"It can't be told whether the project's CLI is signed in to {address} as a person or as an agent, so nothing is sent.");
+        }
+        var (agent, windowAgent) = (said.ValueKind == JsonValueKind.True, workspace.Actor.EndsWith(Agent, StringComparison.Ordinal));
+        if (id == window && agent != windowAgent)
+        {
+            throw new DevToolsException(Failure.Refused, $"The project's CLI is signed in to {address} as {Kind(agent)}, and this window as {Kind(windowAgent)}. A plan is only applied there when both are the same.");
+        }
         return id == window ? name : throw new DevToolsException(Failure.Refused,
             $"The project's CLI is signed in to {address} as {OneLine(name)}, and this window as {OneLine(workspace.Actor)}. A plan is only applied there when both are the same person.",
             SignIn(project, workspace));
 
+        static string Kind(bool agent) => agent ? "an agent" : "a person";
         static JsonElement Part(JsonElement from, string name) => from.ValueKind == JsonValueKind.Object && from.TryGetProperty(name, out var part) ? part : default;
     }
 
@@ -784,7 +798,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
 
     private static string? OtherPerson(IWorkspace workspace, JsonElement meta)
     {
-        var window = workspace.Actor.EndsWith(", an agent", StringComparison.Ordinal) ? workspace.Actor[..^", an agent".Length] : workspace.Actor;
+        var window = workspace.Actor.EndsWith(Agent, StringComparison.Ordinal) ? workspace.Actor[..^Agent.Length] : workspace.Actor;
         return JsonValues.String(meta, "actor") is { Length: > 0 } cli && cli != window
             ? $"The project's CLI is signed in as {ProjectReader.Safe(cli)}, and this window as {ProjectReader.Safe(window)}."
             : null;

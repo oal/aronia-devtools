@@ -48,4 +48,17 @@ public sealed partial class PlanWorkTests
         Assert.Contains("would publish", problem.Message, StringComparison.Ordinal);
         await NothingLeftAsync();
     }
+
+    [Theory]
+    [InlineData("Kari (aronia-cli)", "true", "as an agent, and this window as a person")]
+    [InlineData("Kari (aronia-agent), an agent", "false", "as a person, and this window as an agent")]
+    [InlineData("Kari (aronia-cli)", "null", "can't be told")]
+    public async Task An_agent_and_its_person_are_not_the_same(string window, string agent, string says)
+    {
+        GoLive();
+        _host.Actor = window;
+        Who(agent: agent);
+        Assert.Contains(says, (await RefusedAsync(() => CheckAsync(ProjectWork.ApplyPlan))).Message, StringComparison.Ordinal);
+        Assert.Equal("who", Order());
+    }
 }
