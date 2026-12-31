@@ -2,6 +2,7 @@ using Aronia.DevTools.Core;
 using Aronia.DevTools.Demo;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.VisualTree;
 using Xunit;
@@ -271,7 +272,7 @@ public class EditChecks
 
     [Theory]
     [InlineData("address", "new-town", "\"new-town\"", false), InlineData("opensAt", "10:15:00", "\"10:15:00\"", false), InlineData("launchedAt", "2027-01-02T03:04:05Z", "\"2027-01-02T03:04:05Z\"", false)]
-    [InlineData("price", "19.90", "\"19.90\"", false), InlineData("place", "{\"lat\":60,\"lon\":5}", "{\"lat\":60,\"lon\":5}", true)]
+    [InlineData("price", "19.90", "\"19.90\"", false), InlineData("place", "{\"lat\":60,\"lng\":5}", "{\"lat\":60,\"lng\":5}", true)]
     [InlineData("welcome", "{\"type\":\"doc\",\"content\":[]}", "{\"type\":\"doc\",\"content\":[]}", true)]
     public Task Each_kind_of_text_is_saved_as_what_it_is(string key, string typed, string json, bool ctrl) => TestApp.Run(async bed =>
     {
@@ -345,11 +346,13 @@ public class EditChecks
         Assert.False(Pane(bed).Editor!.Text.AsJson);
         await Over(bed, "Some **bold** words\n\n<div>raw</div>");
         Assert.Contains("HTML", Assert.Single(Pane(bed).Editor!.Notes));
+        Assert.Contains("HTML", Bar(bed));
         // Enter is a new line here.
         await bed.Press(PhysicalKey.Enter);
         Assert.NotNull(Pane(bed).Editor);
         await Over(bed, "Some **bold** words");
         Assert.Empty(Pane(bed).Editor!.Notes);
+        Assert.DoesNotContain("HTML", Bar(bed));
         await bed.Press(PhysicalKey.S, Bed.Ctrl);
         await Saved(bed);
         Assert.Contains("\"type\":\"doc\"", Value(bed, "body"));
@@ -618,4 +621,34 @@ public class EditChecks
         Assert.DoesNotContain("private sentence", kept);
         Assert.DoesNotContain("424242", kept);
     }
+
+    /// <summary>A text box lays its whole text out for each key. What the editor does beside that must not be felt.</summary>
+    [Fact]
+    public Task Typing_in_a_long_text_takes_little_more_than_the_text_box_itself() => TestApp.Run(async bed =>
+    {
+        const int length = 60_000;
+        var text = string.Concat(Enumerable.Repeat("The harbour library is **open** until two, and later on Fridays.\n\n", length / 66));
+        await Open(bed, "article status:published has:body");
+        await Edit(bed, "body");
+        var editor = await Key((TextBox)Pane(bed).Editor!.First!);
+        var plain = new TextBox { AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap, Width = 330, MaxHeight = 360 };
+        bed.Window.Overlays.Show(plain);
+        Assert.InRange(editor, 0, 2 * await Key(plain) + 40);
+
+        async Task<double> Key(TextBox box)
+        {
+            (box.Text, box.CaretIndex) = (text, length / 2);
+            box.Focus();
+            await bed.Settle();
+            var times = new List<double>();
+            for (var i = 0; i < 7; i++)
+            {
+                var from = System.Diagnostics.Stopwatch.GetTimestamp();
+                bed.Window.KeyTextInput("a");
+                times.Add(System.Diagnostics.Stopwatch.GetElapsedTime(from).TotalMilliseconds);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            }
+            return times.Order().ElementAt(3);
+        }
+    });
 }

@@ -487,8 +487,10 @@ public sealed class Workspace : IWorkspace
                 continue;
             }
             // An agent that works for the person holds a lease of its own, and a save of theirs meets it.
-            var you = JsonValues.String(actor, "client") is null or "" or "aronia-admin" && _actorId is not null && JsonValues.String(actor, "id") == _actorId;
-            var name = JsonValues.String(lease, "name") ?? JsonValues.String(actor, "id") ?? "Someone";
+            var mine = _actorId is not null && JsonValues.String(actor, "id") == _actorId;
+            var client = JsonValues.String(actor, "client");
+            var you = mine && (client is null or "" or "aronia-admin");
+            var name = mine && !you ? $"Another program of yours ({client})" : JsonValues.String(lease, "name") ?? JsonValues.String(actor, "id") ?? "Someone";
             open.Add(new OpenBy(name, you, JsonValues.Ticks(lease, "since") is not 0 and var since ? new DateTimeOffset(since, TimeSpan.Zero) : default));
         }
         return open;

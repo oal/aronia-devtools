@@ -126,7 +126,7 @@ public class SavedRowTests
         var host = new Little { Leases = $"[{Lease("Ada", "u1", "aronia-admin", "en", null)},{Lease("Ada", "u1", "claude", "en", null)},{Lease("Kari", "u2", "aronia-admin", "en", null)},{Lease("Ola", "u3", "aronia-admin", "nb", null)},{Lease("Per", "u4", "aronia-admin", "en", Two.ToString())}]" };
         using var workspace = await Sample.OpenWorkspaceAsync(host.Handler);
         var entry = await workspace.GetAsync(One, "en", CancellationToken.None);
-        Assert.Equal(["Ada True", "Ada False", "Kari False"], entry.Open.Select(o => $"{o.Name} {o.You}"));
+        Assert.Equal(["Ada True", "Another program of yours (claude) False", "Kari False"], entry.Open.Select(o => $"{o.Name} {o.You}"));
         Assert.Equal(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), entry.Open[0].Since);
     }
 }

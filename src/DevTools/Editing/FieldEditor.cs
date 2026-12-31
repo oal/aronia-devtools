@@ -20,6 +20,9 @@ public sealed record EditorHelp(Overlays Overlays, Func<IReadOnlyList<string>, T
 
     /// <summary>Which languages the value goes to, when it is more than the one that is shown.</summary>
     public string? Reach { get; init; }
+
+    /// <summary>Whether the notes on a Markdown text show under it. The drawer has them beside its save button, where they are always in sight.</summary>
+    public bool Notes { get; init; } = true;
 }
 
 /// <summary>
@@ -28,7 +31,6 @@ public sealed record EditorHelp(Overlays Overlays, Func<IReadOnlyList<string>, T
 /// </summary>
 public sealed class FieldEditor : UserPanel
 {
-    private const int Soon = 20_000;
     private readonly FieldText _text;
     private readonly EditorHelp _help;
     private readonly StackPanel _notes = Ui.Down(2);
@@ -54,6 +56,7 @@ public sealed class FieldEditor : UserPanel
     public string Error => _error.IsVisible ? _error.Text ?? "" : "";
     public string Hint => _hint.Text ?? "";
     public IReadOnlyList<string> Notes { get; private set; } = [];
+    public event Action? Noted;
 
     public FieldEditor(FieldText text, EditorHelp help)
     {
@@ -61,7 +64,7 @@ public sealed class FieldEditor : UserPanel
         _null = new Tap(Ui.Text("Set to null", 12.5, Ui.Accent), SetNull, $"Set {text.Field.Key} to null", new(5, 1));
         AutomationProperties.SetLiveSetting(_error, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(_notes, AutomationLiveSetting.Polite);
-        _slow = new(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => { _slow!.Stop(); Notes_(); });
+        _slow = new(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => { _slow!.Stop(); Notes_(); Tell(); });
         _slow.Stop();
         Make();
         _null.VerticalAlignment = VerticalAlignment.Top;
@@ -93,13 +96,16 @@ public sealed class FieldEditor : UserPanel
     {
         _refused = null;
         // A long text is looked through when the typing rests, so that a key doesn't wait for it.
-        if (_text.Text is { Length: > Soon }) { _slow.Stop(); _slow.Start(); } else { Notes_(); }
+        if (_text.Text is { Length: > FieldText.Long }) { _slow.Stop(); _slow.Start(); } else { Notes_(); }
         Tell();
     }
 
     private void Notes_()
     {
+        var before = Notes;
         Notes = _text.Notes;
+        if (!before.SequenceEqual(Notes)) { Noted?.Invoke(); }
+        if (!_help.Notes) { return; }
         _notes.Children.Clear();
         foreach (var note in Notes) { _notes.Children.Add(Ui.Cells("Auto,*", "Auto", Ui.Icon(Ui.Warning, Ui.Warn, 13).Margin(0, 0, 6).At(), Ui.Text(note, 12.5, Ui.Warn, wrap: true).At(1))); }
         _notes.IsVisible = Notes.Count > 0;
@@ -110,7 +116,7 @@ public sealed class FieldEditor : UserPanel
     private void Tell()
     {
         // A null that nobody touched isn't wrong, and neither is an unreadable text that the host has already.
-        var wrong = _refused ?? (_text.IsChanged && !_text.TryRead(out _, out var error) ? error : null);
+        var wrong = _refused ?? (!_slow.IsEnabled && _text.IsChanged && !_text.TryRead(out _, out var error) ? error : null);
         (_error.Text, _error.IsVisible) = (wrong, wrong is not null);
         if (_frame is { IsKeyboardFocusWithin: false } frame) { frame.BorderBrush = wrong is null ? Ui.LineStrong : Ui.Bad; }
         _null.IsVisible = !_text.Null;

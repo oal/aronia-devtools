@@ -276,7 +276,7 @@ public sealed class DemoContent
         Any("launchedAt", "instant", ColumnKind.Date, "\"2026-03-01T08:00:00Z\"");
         Any("price", "decimal", ColumnKind.Number, "\"12.50\"");
         Any("keywords", "list", ColumnKind.Text, """["harbour","library","maps"]""", localized: true, item: "text");
-        Any("place", "geo", ColumnKind.Json, """{"lat":59.91,"lon":10.75}""");
+        Any("place", "geo", ColumnKind.Json, """{"lat":59.91,"lng":10.75}""");
         Any("welcome", "richText", ColumnKind.Rich, """{"type":"doc","content":[{"type":"paragraph","attrs":{"align":"center"},"content":[{"type":"text","text":"Welcome to the harbour."}]}]}""", localized: true);
         Any("legal", "text", ColumnKind.Text, "\"" + string.Concat(Enumerable.Repeat("These are the terms. ", 12_000)) + "\"");
         Any("entries", "number", ColumnKind.Number, "128", readOnly: FieldValues.ReadOnlyReason("number", computed: true));

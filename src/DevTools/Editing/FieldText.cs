@@ -29,6 +29,7 @@ public sealed class FieldText
 
     /// <summary>Something else is written.</summary>
     public event Action? Changed;
+    private void Touch() { _changed = null; Changed?.Invoke(); }
 
     /// <param name="value">What the field has. Null when there is no value to start from, as in a form.</param>
     public FieldText(FieldInfo field, DetailField? value = null)
@@ -55,26 +56,30 @@ public sealed class FieldText
             if (value is { Length: 0 } && Field.Kind is not ("text" or "slug" or "richText" or "refs")) { value = null; }
             if (_text == value) { return; }
             _text = value;
-            Changed?.Invoke();
+            Touch();
         }
     }
 
     /// <summary>The items of a list of values. Null when the list is null.</summary>
     public IReadOnlyList<string?>? Items => _items;
-    public void SetItem(int at, string? text) { _items![at] = text; Changed?.Invoke(); }
-    public void AddItem() { (_items ??= []).Add(Field.ItemKind is "boolean" ? "false" : Field.ItemKind is "enum" && Field.Choices.Count > 0 ? Field.Choices[0].Text : ""); Changed?.Invoke(); }
-    public void RemoveItem(int at) { _items!.RemoveAt(at); Changed?.Invoke(); }
-    public void MoveItem(int at, int by) { (_items![at], _items[at + by]) = (_items[at + by], _items[at]); Changed?.Invoke(); }
+    public void SetItem(int at, string? text) { _items![at] = text; Touch(); }
+    public void AddItem() { (_items ??= []).Add(Field.ItemKind is "boolean" ? "false" : Field.ItemKind is "enum" && Field.Choices.Count > 0 ? Field.Choices[0].Text : ""); Touch(); }
+    public void RemoveItem(int at) { _items!.RemoveAt(at); Touch(); }
+    public void MoveItem(int at, int by) { (_items![at], _items[at + by]) = (_items[at + by], _items[at]); Touch(); }
 
     /// <summary>The ids that a reference has now.</summary>
     public IReadOnlyList<string> Ids => _text is null ? [] : [.. _text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
     public void SetIds(IEnumerable<string> ids) => Text = string.Join(", ", ids);
 
     public bool Null => Listed ? _items is null : _text is null;
-    public void SetNull() { if (Listed) { _items = null; Changed?.Invoke(); } else { Text = null; } }
+    public void SetNull() { if (Listed) { _items = null; Touch(); } else { Text = null; } }
 
     /// <summary>Whether it says something else than the value it started from.</summary>
-    public bool IsChanged => Differs(Base);
+    public bool IsChanged => _changed ??= _text is { Length: > Long } text ? text != (_started ??= Shown(Base)) : Differs(Base);
+    // It is asked for several times for each key. A long text is only compared, since reading it as Markdown takes longer than a key may.
+    public const int Long = 4_000;
+    private bool? _changed;
+    private string? _started;
 
     /// <summary>Whether what is written is something else than this value.</summary>
     public bool Differs(DetailField value) => !Listed ? FieldValues.Changed(Field, value.Raw, _text, AsJson)
@@ -84,7 +89,7 @@ public sealed class FieldText
     public bool Moved(DetailField now) => new FieldText(Field, Base).Differs(now);
 
     /// <summary>Goes on from the value that is there now, and keeps what is written.</summary>
-    public void Rebase(DetailField now) { Base = now; foreach (var r in now.Refs) { Known.TryAdd(r.Id.ToString(), r); } }
+    public void Rebase(DetailField now) { (Base, _changed, _started) = (now, null, null); foreach (var r in now.Refs) { Known.TryAdd(r.Id.ToString(), r); } }
 
     /// <summary>What to send. False with a sentence when it can't be read as the field's kind.</summary>
     public bool TryRead(out string json, out string error)

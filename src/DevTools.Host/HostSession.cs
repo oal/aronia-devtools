@@ -579,7 +579,7 @@ public sealed class HostSession : IDisposable
 
     internal DevToolsException Unreachable(HostAnswer lost) =>
         new(Failure.Unreachable,
-            $"Can't reach {_baseUrl.GetLeftPart(UriPartial.Authority)}: {(lost.Lost == Lost.TimedOut ? "the request timed out" : lost.Failure?.Message ?? "the connection broke")}.",
+            $"Can't reach {_baseUrl.GetLeftPart(UriPartial.Authority)}: {(lost.Lost == Lost.TimedOut ? "the request timed out" : lost.Failure?.Message.TrimEnd('.') ?? "the connection broke")}.",
             "Check that the host is running and that the environment's URL points at it.", lost.Failure);
 
     /// <summary>

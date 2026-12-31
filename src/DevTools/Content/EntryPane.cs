@@ -178,11 +178,26 @@ public sealed class EntryPane : UserPanel
             _tabs.Children.Add(head);
         }
         ToolTip.SetTip(_title, "");
-        _headRow = Ui.Cells("Auto,*,Auto", "Auto", _icon.At(), _title.Margin(8).At(1), _state.Margin(12).At(2));
+        _headRow = Ui.Cells("Auto,*,Auto", "Auto,Auto", _icon.At(), _title.Margin(8).At(1), _state.Margin(12).At(2));
         _bar.IsVisible = false;
         Avalonia.Automation.AutomationProperties.SetLiveSetting(_bar, Avalonia.Automation.AutomationLiveSetting.Polite);
         Content = Ui.Box(Ui.Cells("*", "Auto,Auto,*,Auto", _headRow.At(), _tabs.Margin(10, 5, 10, 5).At(0, 1), Ui.Box(_body, border: new(0, 1, 0, 0)).At(0, 2), _bar.At(0, 3)), Ui.Surface);
         KeyDown += OnKeys;
+        SizeChanged += (_, e) => { if (e.NewSize.Width < Narrow != _narrow) { Turn(!_narrow); } };
+    }
+
+    private const double Narrow = 420;
+    private bool _narrow;
+
+    /// <summary>In a narrow pane the entry's state goes under its title, and what a person works in under its field's name.</summary>
+    private void Turn(bool narrow)
+    {
+        _narrow = narrow;
+        Grid.SetRow(_state, narrow ? 1 : 0);
+        Grid.SetColumn(_state, narrow ? 1 : 2);
+        Grid.SetColumnSpan(_state, narrow ? 2 : 1);
+        _state.Margin = narrow ? new(8, 1, 0, 0) : new(12, 0, 0, 0);
+        if (_detail is not null) { Fields(null); }
     }
 
     // What is shown.
@@ -421,7 +436,10 @@ public sealed class EntryPane : UserPanel
             foreach (var by in open.DistinctBy(o => (o.Name, o.You)))
             {
                 var since = by.Since == default ? "" : $" since {by.Since.ToLocalTime().ToString(by.Since.ToLocalTime().Date == DateTime.Today ? "HH:mm" : "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}";
-                _made.Add(Ui.Across(6, Ui.Icon(Ui.Info, by.You ? Ui.Ink3 : Ui.Warn, 14), Ui.Text(by.You ? $"You have it open in the admin{since}." : $"{by.Name} has it open in the admin{since}.", 12.5, by.You ? Ui.Ink2 : Ui.Warn)).Margin(0, 4, 0, 4));
+                var sign = Ui.Icon(Ui.Info, by.You ? Ui.Ink3 : Ui.Warn, 14).Margin(0, 2, 6);
+                sign.VerticalAlignment = VerticalAlignment.Top;
+                var words = Ui.Text(by.You ? $"You have it open in the admin{since}." : $"{by.Name} has it open{since}.", 12.5, by.You ? Ui.Ink2 : Ui.Warn, wrap: true);
+                _made.Add(Ui.Cells("Auto,*", "Auto", sign.At(), words.At(1)).Margin(0, 4, 0, 4));
             }
         }
     }
@@ -452,7 +470,13 @@ public sealed class EntryPane : UserPanel
             {
                 changes.Remove(f.Key, out var change);
                 var info = type?.Fields.FirstOrDefault(i => i.Key == f.Key);
-                if (f.Key == _open && _editing is not null) { _made.Add(_editing); continue; }
+                if (f.Key == _open && _editing is not null)
+                {
+                    // The names may have become longer since the editor was made.
+                    if (_editing.Child is Grid { ColumnDefinitions: [var names, _] }) { names.Width = new(label); }
+                    _made.Add(_editing);
+                    continue;
+                }
                 var value = Edit is { } edit && edit.Texts.TryGetValue(f.Key, out var text) && (text.IsChanged || edit.Conflicts.ContainsKey(f.Key)) ? Written(edit, f.Key, text)
                     : change is null ? Value(f.Kind, f.Text, f.Refs) : Changed(f, change);
                 if (_whys.TryGetValue(f.Key, out var why)) { value = Ui.Down(2, value, Ui.Text(why, 12.5, Ui.Ink2, wrap: true)); }
@@ -522,7 +546,8 @@ public sealed class EntryPane : UserPanel
         var name = Ui.Text(key, 12, Ui.Ink3, mono: true).Margin(0, 3, 8);
         name.VerticalAlignment = VerticalAlignment.Top;
         if (key.Length * 7.3 + 8 > label) { ToolTip.SetTip(name, key); }
-        var row = new FieldRow(key, Ui.Cells($"{label.ToString(CultureInfo.InvariantCulture)},*", "Auto", name.At(), value.Margin(value.Margin.Left, value.Margin.Top, edit is null ? value.Margin.Right : 18, value.Margin.Bottom).At(1)), edit, editing, readOnly);
+        if (edit is not null) { value.Margin = new(value.Margin.Left, value.Margin.Top, 18, value.Margin.Bottom); }
+        var row = new FieldRow(key, _narrow && (editing || edit == FieldRow.Waits) ? Ui.Down(2, name, value) : Ui.Cells($"{label.ToString(CultureInfo.InvariantCulture)},*", "Auto", name.At(), value.At(1)), edit, editing, readOnly);
         _made.Add(row);
         return row;
     }
@@ -568,8 +593,9 @@ public sealed class EntryPane : UserPanel
         var text = editing.Open(detail, _entries.Asked(detail.Id), field);
         if (Edit!.Conflicts.ContainsKey(key)) { Fields(null); return; }
         var reach = !field.Localized && detail.Locales.Count > 1 ? $"For all {detail.Locales.Count} languages" : null;
-        _editor = new(text, _entries.Help with { Reach = reach });
+        _editor = new(text, _entries.Help with { Reach = reach, Notes = false });
         _editor.Save += SaveNow;
+        _editor.Noted += Bar_;
         _editor.Closed += () => Shut(true);
         _open = key;
         _made = [];
@@ -631,7 +657,7 @@ public sealed class EntryPane : UserPanel
         {
             var label = Ui.Text(name, 12, Ui.Ink2, FontWeight.Medium, wrap: true).Margin(0, 2, 8);
             label.VerticalAlignment = VerticalAlignment.Top;
-            return Ui.Cells("86,*", "Auto", label.At(), Words(t).At(1));
+            return _narrow ? Ui.Down(0, label, Words(t)) : Ui.Cells("86,*", "Auto", label.At(), Words(t).At(1));
         }
         var editing = _entries.Editing;
         return new Border
@@ -681,8 +707,8 @@ public sealed class EntryPane : UserPanel
                 }
             }
             if (edit.Conflicts.Count == 0) { buttons.Add(Ui.Button(changed.Count > 1 ? "Discard all" : "Discard", () => editing.Discard(edit))); }
-            // The open editor says it itself.
-            foreach (var t in changed.Where(t => t.Field.Key != _open)) { notes.AddRange(t.Notes.Select(n => $"{t.Field.Key}: {n}")); }
+            // The open editor looks a long text through only when the typing rests.
+            foreach (var t in changed) { notes.AddRange((t.Field.Key == _open ? _editor!.Notes : t.Notes).Select(n => $"{t.Field.Key}: {n}")); }
         }
         else if (edit is { Said: { } became })
         {
@@ -697,7 +723,7 @@ public sealed class EntryPane : UserPanel
         (_bared, _bar.IsVisible) = (shows, text is not null);
         if (text is null) { _bar.Child = null; if (inside) { Enter(); } return; }
         var words = Ui.Down(2, Ui.Text(text, 13, tone == Tone.Bad ? Ui.Bad : Ui.Ink, FontWeight.Medium, wrap: true));
-        foreach (var note in notes.Take(6)) { words.Children.Add(Ui.Text(note, 12.5, Ui.Ink2, wrap: true)); }
+        foreach (var note in notes.Take(4)) { words.Children.Add(Ui.Text(note, 12.5, Ui.Ink2, wrap: true)); }
         var sign = Ui.Sign(tone, 15) ?? new Panel();
         sign.VerticalAlignment = VerticalAlignment.Top;
         var side = new WrapPanel { ItemSpacing = 6, LineSpacing = 4 };
