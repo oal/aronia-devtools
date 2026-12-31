@@ -43,6 +43,12 @@ public sealed class DevToolsException(Failure failure, string message, string? h
     /// <summary>Whether signing in again with admin rights is what it takes.</summary>
     public bool NeedsAdmin { get; init; }
 
+    /// <summary>
+    /// Whether the host refused a plan because publishing it needs a person's approval. <see cref="IProjects.CheckAsync"/> can then be asked again without
+    /// publishing.
+    /// </summary>
+    public bool NeedsApproval { get; init; }
+
     /// <summary>Whether what wasn't found is the changeset that content was read through, and not the entry.</summary>
     public bool ChangesetGone { get; init; }
 
@@ -63,8 +69,20 @@ public interface IWorkspace : IDisposable
 
     /// <summary><c>development</c>, <c>test</c>, <c>staging</c> or <c>production</c>, as the host says.</summary>
     string EnvironmentKind { get; }
+
+    /// <summary>Whether the database was restored from another environment and not adopted here, from the host's meta.</summary>
+    bool Restored => false;
+
+    /// <summary>The environment the database came from when it is restored; null otherwise, or when the host doesn't say.</summary>
+    string? RestoredFrom => null;
+
+    /// <summary>The kind of the environment the database came from when it is restored; null otherwise.</summary>
+    string? RestoredFromKind => null;
     string HostVersion { get; }
     string Actor { get; }
+
+    /// <summary>The person's id at the host, since two can have the same name. Null when it isn't known.</summary>
+    string? ActorId => null;
     IReadOnlyList<string> Locales { get; }
     IReadOnlyList<TypeInfo> Types { get; }
     IReadOnlyList<Site> Sites { get; }
@@ -79,6 +97,14 @@ public interface IWorkspace : IDisposable
 
     /// <summary>Reads what changed since the table was read.</summary>
     Task RefreshAsync(ITable table, CancellationToken ct);
+
+    /// <summary>
+    /// One page of a site's page tree: the pages under <paramref name="parent"/>, or the site's top-level pages when
+    /// it is null, 200 pages at a time. <paramref name="after"/> is the previous answer's <see cref="PageBranch.Next"/>.
+    /// When <paramref name="changeset"/> is given, the branch is read through it. Unpublished pages are included.
+    /// </summary>
+    Task<PageBranch> PagesAsync(string site, Guid? parent, string? after, CancellationToken ct, Guid? changeset = null) =>
+        throw new DevToolsException(Failure.NotFound, "This host can't show its page tree.");
 
     Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null);
     Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null);
@@ -120,6 +146,9 @@ public interface IWorkspace : IDisposable
     /// <see cref="Section.Note"/> says so: <see cref="MoreAsync"/> is for listings only.
     /// </summary>
     Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct);
+
+    /// <summary>The file with this SHA-256 (in small letters) as the host has it, or null when it hasn't. Only asks.</summary>
+    Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "This host can't be asked for its files.");
 
     /// <summary>
     /// Asks for a dry run of an operation that writes, and gives what it showed for a person to agree to. Throws <see cref="DevToolsException"/>, with

@@ -84,6 +84,9 @@ internal sealed class CliRunner
     /// <summary>For checking a plan and for the export, and not for the real call.</summary>
     public TimeSpan PlanLimit { get; init; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>For checking a plan whose files are sent first.</summary>
+    public TimeSpan SendLimit { get; init; } = TimeSpan.FromMinutes(30);
+
     /// <summary>The person said that this project's code may run. Without it every command refuses.</summary>
     public void Trust(Project project)
     {
@@ -101,14 +104,19 @@ internal sealed class CliRunner
     /// <summary><c>aronia doctor</c> for one of the project's environments.</summary>
     public Task<CliAnswer> DoctorAsync(Project project, Uri environment, CancellationToken ct) => AskAsync(project, environment, ["doctor"], DoctorLimit, ct);
 
+    /// <summary><c>aronia whoami</c>: the person that the CLI is signed in as at an environment, and what that host says it is.</summary>
+    public Task<CliAnswer> WhoAsync(Project project, Uri environment, CancellationToken ct) => AskAsync(project, environment, ["whoami"], DoctorLimit, ct);
+
     /// <summary><c>aronia apply --check</c>: whether a plan holds together. The host only reads.</summary>
     /// <param name="plan">The plan's absolute path in a <see cref="PlanCopy"/>, here and below.</param>
-    public Task<CliAnswer> CheckPlanAsync(Project project, Uri environment, string plan, CancellationToken ct) =>
-        AskAsync(project, environment, ["apply", Absolute(plan), "--check"], PlanLimit, ct);
+    /// <param name="publish">False leaves out the publishing that the plan asks for. A review's check and its real call must have the same.</param>
+    public Task<CliAnswer> CheckPlanAsync(Project project, Uri environment, string plan, CancellationToken ct, bool publish = true) =>
+        AskAsync(project, environment, ["apply", Absolute(plan), "--check", .. Publishing(publish)], PlanLimit, ct);
 
     /// <summary><c>aronia apply --dry-run</c>. It uploads the files that the host doesn't have.</summary>
-    public Task<CliAnswer> TryPlanAsync(Project project, Uri environment, string plan, CancellationToken ct) =>
-        AskAsync(project, environment, ["apply", Absolute(plan), "--dry-run"], PlanLimit, ct);
+    /// <param name="sends">Whether there are files to upload, which takes longer.</param>
+    public Task<CliAnswer> TryPlanAsync(Project project, Uri environment, string plan, CancellationToken ct, bool publish = true, bool sends = false) =>
+        AskAsync(project, environment, ["apply", Absolute(plan), "--dry-run", .. Publishing(publish)], sends ? SendLimit : PlanLimit, ct);
 
     /// <summary><c>aronia export --into</c>: writes the environment's content into the plan and the files beside it. It changes nothing on the host.</summary>
     public Task<CliAnswer> ExportIntoAsync(Project project, Uri environment, string plan, CancellationToken ct) =>
@@ -118,8 +126,8 @@ internal sealed class CliRunner
     /// <c>aronia apply</c> for real, only for a review that a person agreed to. It has no limit and isn't cancelled: who stops waiting leaves it running.
     /// Throws <see cref="DevToolsException"/> only when it didn't start.
     /// </summary>
-    public Task<CliAnswer> ApplyPlanAsync(Project project, Uri environment, string plan, string key, string? confirmToken) =>
-        AskAsync(project, environment, ["apply", Absolute(plan), "--no-wait", "--idempotency-key", key, .. confirmToken is null ? Array.Empty<string>() : ["--confirm", confirmToken]],
+    public Task<CliAnswer> ApplyPlanAsync(Project project, Uri environment, string plan, string key, string? confirmToken, bool publish = true) =>
+        AskAsync(project, environment, ["apply", Absolute(plan), "--no-wait", "--idempotency-key", key, .. Publishing(publish), .. confirmToken is null ? Array.Empty<string>() : ["--confirm", confirmToken]],
             Timeout.InfiniteTimeSpan, CancellationToken.None);
 
     /// <summary>As the CLI's own <c>UpdateCommand</c>, for the way this project gets it.</summary>
@@ -133,6 +141,8 @@ internal sealed class CliRunner
             _ => "dotnet tool update --local aronia.cli" + prerelease,
         };
     }
+
+    private static string[] Publishing(bool publish) => publish ? [] : ["--no-publish"];
 
     /// <summary>A path that begins with a dash would be an option.</summary>
     private static string Absolute(string plan) => Path.IsPathFullyQualified(plan) ? plan : throw new ArgumentException("The plan's path isn't absolute.", nameof(plan));

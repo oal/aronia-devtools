@@ -61,6 +61,45 @@ public sealed class PlanCopyTests : IDisposable
         Assert.Empty(Directory.GetFileSystemEntries(_root));
     }
 
+    /// <summary>However the plan writes a name, the file is told of or isn't in the copy.</summary>
+    [Theory]
+    [InlineData("plan.yaml", "a: { $asset: '@files/a.png' }", "files/a.png")]
+    [InlineData("plan.yaml", "a: { $asset: '@./files/../files/a.png' }", "files/a.png")]
+    [InlineData("plan.yaml", "a: { \"\\x24blob\": \"@files/\\x61.png\", name: x }", "files/a.png")]
+    [InlineData("plan.yaml", "a:\n  $asset: >-\n    @files/a.png", "files/a.png")]
+    [InlineData("plan.yaml", "- $markdown: '@one.md'\n- $asset: '@one.md'", "one.md")]
+    [InlineData("plan.yaml", "a: { $markdown: '@one.md', name: x }", "one.md")]
+    [InlineData("plan.yaml", "a: { $later: ['@files/a.png'] }", "files/a.png")]
+    [InlineData("plan.yaml", "a: { $markdown: '@one.md' }", "")]
+    [InlineData("plan.yaml", "a: '@../plan.yaml'\nb: '@/etc/hosts'\nc: '@files'\nd: '@'\ne: '@Files/A.png'", "")]
+    [InlineData("plan.yaml", "# { $asset: '@files/a.png' }\na: files/a.png", "")]
+    [InlineData("plan.JSON", "{ \"\\u0024asset\": \"@files\\/a.png\", /* c */ }", "files/a.png")]
+    public async Task WhatThePlanNamesIsToldAndTheRestIsNotInTheCopy(string plan, string text, string sent)
+    {
+        Put(plan, text);
+        Put("files/a.png", "A");
+        Put("one.md", "One");
+        Put("secret.txt", "Secret");
+        var copy = await PlanCopy.MakeAsync(Path.Combine(_home, plan), new PlanCopy.Rules { Root = _root }, default);
+        Assert.Equal(sent, string.Join(' ', (await copy.KeepNamedAsync(default)).Select(o => o.Name)));
+        var left = Directory.GetFiles(copy.Folder, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(copy.Folder, f).Replace('\\', '/')).Order(StringComparer.Ordinal);
+        Assert.Equal(new[] { plan, sent, text.Contains("$markdown", StringComparison.Ordinal) ? "one.md" : "" }.Where(n => n.Length > 0).Distinct().Order(StringComparer.Ordinal), left);
+        Assert.Null(copy.Changed(default));
+    }
+
+    [Theory]
+    [InlineData("plan.yaml", "a: &x { $asset: '@files/a.png' }\nb: *x")]
+    [InlineData("plan.json", "{ \"a\": 1, \"a\": \"@files/a.png\" }")]
+    [InlineData("plan.json", "{ \"a\": \"@files/\\ud800.png\" }")]
+    [InlineData("plan.json", "{")]
+    public async Task APlanThatCannotBeReadIsRefused(string plan, string text)
+    {
+        Put(plan, text);
+        Put("files/a.png", "A");
+        var copy = await PlanCopy.MakeAsync(Path.Combine(_home, plan), new PlanCopy.Rules { Root = _root }, default);
+        Assert.Equal(Failure.Refused, (await Assert.ThrowsAsync<DevToolsException>(() => copy.KeepNamedAsync(default))).Failure);
+    }
+
     [Fact]
     public async Task LinksInsideAreFollowed()
     {

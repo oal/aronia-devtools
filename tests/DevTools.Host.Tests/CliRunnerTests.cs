@@ -317,6 +317,10 @@ public class CliRunnerTests
         (await fake.Runner.ApplyPlanAsync(fake.Project, Local, plan, "a-key", null)).Dispose();
         (await fake.Runner.ApplyPlanAsync(fake.Project, Local, plan, "a-key", "a-token")).Dispose();
         (await fake.Runner.ExportIntoAsync(fake.Project, Local, plan, default)).Dispose();
+        (await fake.Runner.WhoAsync(fake.Project, new("https://example.com/"), default)).Dispose();
+        (await fake.Runner.CheckPlanAsync(fake.Project, Local, plan, default, publish: false)).Dispose();
+        (await fake.Runner.TryPlanAsync(fake.Project, Local, plan, default, publish: false, sends: true)).Dispose();
+        (await fake.Runner.ApplyPlanAsync(fake.Project, Local, plan, "a-key", "a-token", publish: false)).Dispose();
         string[][] expected =
         [
             ["check", "apply", plan, "--check", .. address],
@@ -324,6 +328,10 @@ public class CliRunnerTests
             ["apply", "apply", plan, "--no-wait", "--idempotency-key", "a-key", .. address],
             ["apply", "apply", plan, "--no-wait", "--idempotency-key", "a-key", "--confirm", "a-token", .. address],
             ["export", "export", "--into", plan, .. address],
+            ["who", "whoami", "--json", "--env", "https://example.com/"],
+            ["check", "apply", plan, "--check", "--no-publish", .. address],
+            ["try", "apply", plan, "--dry-run", "--no-publish", .. address],
+            ["apply", "apply", plan, "--no-wait", "--idempotency-key", "a-key", "--no-publish", "--confirm", "a-token", .. address],
         ];
         Assert.Equal(expected, File.ReadLines(Path.Combine(fake.Folder, "calls")).Select(l => JsonDocument.Parse(l).RootElement.EnumerateArray().Select(a => a.GetString()!).ToArray()));
     }
@@ -356,6 +364,13 @@ public class CliRunnerTests
         var problem = await Assert.ThrowsAsync<DevToolsException>(() => fake.Runner.TryPlanAsync(fake.Project, Local, plan, default));
         Assert.Contains("aronia apply took too long", problem.Message, StringComparison.Ordinal);
         Assert.False(apply.IsCompleted);
+        // One that sends files has longer, half an hour unless a test says otherwise.
+        Assert.Equal(TimeSpan.FromMinutes(30), fake.Runner.SendLimit);
+        var sending = fake.Runner.TryPlanAsync(fake.Project, Local, plan, default, sends: true);
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Assert.False(sending.IsCompleted);
+        fake.Go("try");
+        (await sending).Dispose();
         fake.Go("apply");
         (await apply).Dispose();
         await fake.AllEndedAsync();

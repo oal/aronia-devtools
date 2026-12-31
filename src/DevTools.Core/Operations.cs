@@ -153,6 +153,12 @@ public abstract class Review
     /// </summary>
     public ProjectWork? Work { get; init; }
 
+    /// <summary>
+    /// The plan's files that the host doesn't have. When there are any, this review is only of sending them: <see cref="IProjects.SendFilesAsync"/> takes it and
+    /// gives the review of the plan, and <see cref="IProjects.RunAsync"/> refuses it.
+    /// </summary>
+    public IReadOnlyList<PlanFile> Sends { get; init; } = [];
+
     /// <summary>The project's file or folder that is written, when it isn't the host. Shown under "Where it writes".</summary>
     public string? WritesTo { get; init; }
 

@@ -325,7 +325,8 @@ public class DemoProjectChecks
         {
             Assert.Null(projects.WhyNot(project, workspace, work));
             Assert.NotNull(projects.WhyNot(project, null, work));
-            Assert.NotNull(projects.WhyNot(project, staging, work));
+            Assert.Equal(work != ProjectWork.ApplyPlan, projects.WhyNot(project, staging, work) is not null);
+            Assert.NotNull(projects.WhyNot(project with { Environments = project.Environments.Take(1).ToList() }, staging, work));
             Assert.Equal(work != ProjectWork.ApplyPlan, projects.WhyNot(project with { Seed = null }, workspace, work) is not null);
         }
     }
@@ -342,17 +343,63 @@ public class DemoProjectChecks
         Assert.Equal(Consent.Click, review.Consent);
     }
 
+    /// <summary>The three rows of the table, with the files asked about where it isn't this machine.</summary>
+    [Theory]
+    [InlineData("local", Consent.Enter)]
+    [InlineData("staging", Consent.Click)]
+    [InlineData("production", Consent.Name)]
+    public async Task APlansFilesAreAskedAboutElsewhereAndGiveNoConsentToThePlan(string name, Consent consent)
+    {
+        var (projects, project, _) = await OpenedAsync(DemoProjects.FilesStopFolder);
+        var environment = project.Environments.Single(e => e.Name == name);
+        var workspace = await new DemoEnvironments(new NoPace(), 100).OpenAsync(environment, CancellationToken.None);
+        var review = await projects.CheckAsync(project, workspace, ProjectWork.ApplyPlan, project.Seed, CancellationToken.None);
+        Assert.Equal((consent, name == "local" ? 0 : 3), (review.Consent, review.Sends.Count));
+        if (name != "local")
+        {
+            Assert.IsType<Outcome.Refused>(await projects.RunAsync(review, name, CancellationToken.None));
+            if (consent == Consent.Name) { await Assert.ThrowsAsync<DevToolsException>(() => projects.SendFilesAsync(review, "staging", CancellationToken.None)); }
+            // The first one breaks off.
+            Assert.Equal(Failure.Unreachable, (await Assert.ThrowsAsync<DevToolsException>(() => projects.SendFilesAsync(review, name, CancellationToken.None))).Failure);
+            var files = review;
+            review = await projects.SendFilesAsync(files, name, CancellationToken.None);
+            projects.Leave(files);
+            Assert.Equal((consent, 0, 1), (review.Consent, review.Sends.Count, projects.Open));
+        }
+        if (consent == Consent.Name) { Assert.IsType<Outcome.Refused>(await projects.RunAsync(review, null, CancellationToken.None)); }
+        Assert.IsType<Outcome.Done>(await projects.RunAsync(review, name, CancellationToken.None));
+        projects.Leave(review);
+        Assert.Equal(0, projects.Open);
+    }
+
+    [Fact]
+    public async Task APlanElsewhereCanBeRefusedForThePersonOrTheApproval()
+    {
+        var staging = await new DemoEnvironments(new NoPace(), 100).OpenAsync(new("staging", DemoEnvironments.Staging, null, true), CancellationToken.None);
+        var (projects, project, _) = await OpenedAsync(DemoProjects.OtherPersonFolder);
+        var other = await Assert.ThrowsAsync<DevToolsException>(() => projects.CheckAsync(project, staging, ProjectWork.ApplyPlan, project.Seed, CancellationToken.None));
+        Assert.Contains("as Jon Sample", other.Message, StringComparison.Ordinal);
+        Assert.Contains("login --env staging", other.Hint, StringComparison.Ordinal);
+
+        (projects, project, var local) = await OpenedAsync(DemoProjects.NeedsApprovalFolder);
+        Assert.True((await Assert.ThrowsAsync<DevToolsException>(() => projects.CheckAsync(project, staging, ProjectWork.ApplyPlan, project.Seed, CancellationToken.None))).NeedsApproval);
+        var review = await projects.CheckAsync(project, staging, ProjectWork.ApplyPlan, project.Seed, CancellationToken.None, publish: false);
+        Assert.Contains("Nothing is published, whatever the plan says. Its changeset stays open.", review.NotShown);
+        Assert.Contains("\"published\": false", Assert.IsType<Outcome.Done>(await projects.RunAsync(review, null, CancellationToken.None)).Answer.Json, StringComparison.Ordinal);
+        await projects.CheckAsync(project, local, ProjectWork.ApplyPlan, project.Seed, CancellationToken.None);
+    }
+
     [Fact]
     public async Task AReviewThatWasLeftRunsNoMore()
     {
         var (projects, project, workspace) = await OpenedAsync(DemoProjects.ResetLostFolder);
         var review = await projects.CheckAsync(project, workspace, ProjectWork.Reset, null, CancellationToken.None);
         Assert.Equal(1, projects.Open);
-        Assert.IsType<Outcome.Unknown>(await projects.RunAsync(review, CancellationToken.None));
+        Assert.IsType<Outcome.Unknown>(await projects.RunAsync(review, null, CancellationToken.None));
         projects.Leave(review);
         projects.Leave(review);
         Assert.Equal(0, projects.Open);
-        Assert.IsType<Outcome.Refused>(await projects.RunAsync(review, CancellationToken.None));
+        Assert.IsType<Outcome.Refused>(await projects.RunAsync(review, null, CancellationToken.None));
     }
 
     [Fact]

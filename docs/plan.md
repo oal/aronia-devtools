@@ -119,7 +119,9 @@ After a broken connection the same call is sent once more. If that fails too, th
 | Production, or a kind the tool doesn't know | The review, and the environment's name typed. |
 
 - The host says its kind, and "on this machine" is a loopback address. `Consents` in Core holds this table, and `Writer` checks the typed name.
-- Plans, resets and writing the seed are offered only in the first row, for the project's `local`. Setting one field in many entries is offered in all three.
+- Resets and writing the seed are offered only in the first row, for the project's `local`. Plans, and setting one field in many entries, are offered in all three.
+- Outside the first row a plan is applied only in one of the project's environments, and only when the project's CLI is signed in there as the same person as the
+  window, and as an agent only when the window is. The window asks the host which of the plan's files it lacks. Sending those has a question of its own, and agreeing to it isn't agreeing to the plan.
 - An agent's token follows the same rules, and the window says that it is one. The host decides what is allowed.
 
 **Running the CLI.** The project's own tool comes first (`dotnet aronia`, then its npm package), then `aronia` on the path. The window shows which one. If it is
@@ -130,6 +132,11 @@ missing or too old, only these actions are off, with the command that installs i
 - `dev` stops when its input closes, also when the window crashes. It is never killed, since that leaves the host and the container running. An older CLI gets
   SIGTERM on Linux and macOS, and isn't started on Windows.
 - The log is kept in memory only.
+
+## Before a macOS version
+
+- A plan that names a file in another case than the file's own finds it there. Such a file could be sent without being listed (`PlanCopy.KeepNamedAsync`). Only read in the
+  code, not tried.
 
 ## Not decided
 

@@ -3,11 +3,13 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Aronia.DevTools.Core;
+using Aronia.DevTools.Host;
 
 namespace Aronia.DevTools.Demo;
 
 /// <summary>What the made-up hosts have besides content. Together they show every part of the contract: pages, long lists and texts, links, values nobody knows, and sections that fail.</summary>
-public sealed class DemoListings(DemoContent content, string kind)
+public sealed class DemoListings(DemoContent content, string kind, string hostName = "local", bool restored = false,
+    string? restoredFrom = null, string? restoredFromKind = null)
 {
     private static readonly DateTime Now = new(2026, 12, 29, 14, 20, 0, DateTimeKind.Utc);
     private static readonly string[] People = ["Ines Moe", "Tomas Berg", "Priya Nair", "Jonas Lie", "Claude"];
@@ -24,6 +26,7 @@ public sealed class DemoListings(DemoContent content, string kind)
         new("handlers", "Handlers", "Code of the site that runs when something happens."),
         new("webhooks", "Webhooks", "Addresses that are told when something happens."),
         new("redirects", "Redirects", "Addresses that lead to another page."),
+        new("sync", "Sync", "The environments this one pulls from or that have pushed here, and the database's restored state."),
     ];
 
     private static Value Text(string? text, Tone tone = Tone.Plain) => new(text, Tone: tone);
@@ -67,6 +70,7 @@ public sealed class DemoListings(DemoContent content, string kind)
                 none ? 0 : 4, 100, after, i => new("webhook-" + i, [Text(Hook(i)), Text(HookUrl(i)), i == 1 ? Text("failing", Tone.Bad) : i == 3 ? Text("off", Tone.Quiet) : Text("on", Tone.Good), i == 3 ? None : Number(i == 1 ? 503 : 200, i == 1 ? Tone.Bad : Tone.Plain), i == 3 ? None : At(Now.AddMinutes(-4 - i * 31), true)])),
             "redirects" => Page([new("from", ColumnKind.Text), new("to", ColumnKind.Ref), new("code", ColumnKind.Enum), new("hits", ColumnKind.Number)],
                 content["redirect"].Count, 100, after, i => new(null, [Text(content["redirect"].Title(i)), i % 17 == 4 ? Text("https://www.example.org/old-archive/" + i) : Entry("article", i * 31), Text(i % 5 == 0 ? "302" : "301"), i % 23 == 0 ? Unknown : Number(i * 7919 % 4000)]), RedirectsAbout()),
+            "sync" => ReadSync(),
             _ => throw Missing("listing " + listing),
         };
     }
@@ -81,8 +85,13 @@ public sealed class DemoListings(DemoContent content, string kind)
             "jobs" => Job(Jobs - (int.TryParse(id.Replace("job-", ""), out var n) && n is > 0 and <= Jobs ? n : throw Missing("job " + id))),
             "handlers" => HandlerDetail(Enumerable.Range(0, Handlers).Where(i => Handler(i) == id).DefaultIfEmpty(-1).First() is >= 0 and var h ? h : throw Missing("handler " + id)),
             "webhooks" => Webhook(Index(id, "webhook-", 4)),
+            "sync" => SyncRecord(id),
             _ => throw Missing($"record {id} in {listing}"),
         };
+        if (listing == "sync")
+        {
+            return detail;
+        }
         var actions = DemoActions.ForRecord(listing, id);
         return actions.Count == 0 ? detail : detail with { Actions = actions };
     }
@@ -299,6 +308,250 @@ public sealed class DemoListings(DemoContent content, string kind)
     }
 
     private RecordDetail RedirectsAbout() => Whole("redirects", "Redirects", null, [new("In all", Number(content["redirect"].Count)), new("To other sites", Number(547)), new("Hits are counted since", At(Now.AddDays(-90)))], []);
+
+    private static readonly string ExampleChangeset = "0195f3b0-1a2b-7c3d-8e4f-5a6b7c000000";
+    private const string StagingId = "0195f3a0-1a2b-7c3d-8e4f-5a6b7c8d9e01";
+    private const string ProductionId = "0195f3a0-1a2b-7c3d-8e4f-5a6b7c8d9e02";
+
+    private RecordList ReadSync()
+    {
+        using var sources = JsonDocument.Parse(SyncSourcesJson(kind, hostName, restored));
+        using var status = JsonDocument.Parse(SystemStatusJson(hostName, kind, restored, restoredFrom, restoredFromKind));
+        IReadOnlyList<DetailAction> actions = restored
+            ? [new OperationAction("Adopt database", new OperationCall("environment.adopt", "{}"))]
+            : [new OperationAction("Fetch files", new OperationCall("sync.fetchFiles", "{}"))];
+        return SyncListing.Read(sources.RootElement, status.RootElement, actions: actions);
+    }
+
+    private RecordDetail SyncRecord(string id)
+    {
+        using var document = JsonDocument.Parse(SyncSourcesJson(kind, hostName, restored));
+        var root = document.RootElement;
+        JsonElement found = default;
+        var exists = false;
+        if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object && Str(item, "name") == id)
+                {
+                    found = item;
+                    exists = true;
+                    break;
+                }
+            }
+        }
+        string? direction, envName, envId, envKind, cursor, pending;
+        bool? caughtUp;
+        long lastSynced, lastPublished;
+        string json;
+        if (exists)
+        {
+            direction = Str(found, "direction");
+            cursor = Str(found, "cursor");
+            pending = Str(found, "pendingChangeset");
+            caughtUp = found.TryGetProperty("caughtUp", out var caught) && caught.ValueKind is JsonValueKind.True or JsonValueKind.False ? caught.GetBoolean() : null;
+            lastSynced = Ticks(found, "lastSyncedAt");
+            lastPublished = Ticks(found, "lastPublishedAt");
+            var environment = found.TryGetProperty("environment", out var env) && env.ValueKind == JsonValueKind.Object ? env : default;
+            envName = environment.ValueKind == JsonValueKind.Object ? Str(environment, "name") : null;
+            envId = environment.ValueKind == JsonValueKind.Object ? Str(environment, "id") : null;
+            envKind = environment.ValueKind == JsonValueKind.Object ? Str(environment, "kind") : null;
+            json = Indented(found);
+        }
+        else
+        {
+            var configured = root.TryGetProperty("configured", out var list) && list.ValueKind == JsonValueKind.Array
+                && list.EnumerateArray().Any(i => i.ValueKind == JsonValueKind.String && i.GetString() == id);
+            if (!configured)
+            {
+                throw Missing("sync source " + id);
+            }
+            (direction, envName, envId, envKind, cursor, pending, caughtUp, lastSynced, lastPublished) =
+                ("pull", id, null, null, null, null, false, 0, 0);
+            json = "{\"name\":" + DemoOperations.JsonText(id)
+                + ",\"direction\":\"pull\",\"environment\":null,\"cursor\":null,\"pendingChangeset\":null,\"caughtUp\":false"
+                + ",\"lastSyncedAt\":null,\"lastPublishedAt\":null}";
+        }
+        var (state, tone) = SyncListing.StateOf(pending, caughtUp, lastSynced);
+        var facts = new List<Fact>
+        {
+            new("Name", Text(id)),
+            new("Environment", Text(envName ?? id)),
+            new("Environment id", Text(envId)),
+            new("Direction", Text(SyncListing.DirectionText(direction))),
+            new("State", Text(state, tone)),
+            new("Cursor", Text(cursor)),
+            new("Last synced", lastSynced == 0 ? None : At(new DateTime(lastSynced, DateTimeKind.Utc), true)),
+            new("Last published", lastPublished == 0 ? None : At(new DateTime(lastPublished, DateTimeKind.Utc), true)),
+            new("Pending changeset", pending is { Length: > 0 } ? Text(pending, Tone.Attention) : Text("None")),
+            new("Caught up", Text(caughtUp == true ? "yes" : caughtUp == false ? "no" : null)),
+        };
+        var actions = direction == "pull"
+            ? (IReadOnlyList<DetailAction>)
+            [
+                new OperationAction("Pull from here", new OperationCall("sync.pull", $"{{\"source\":{DemoOperations.JsonText(id)}}}")),
+                new OperationAction("Fetch files from here", new OperationCall("sync.fetchFiles", $"{{\"source\":{DemoOperations.JsonText(id)}}}")),
+            ]
+            : [];
+        return new RecordDetail(id, envName ?? id, Text(state, tone), facts, [], json) { Actions = actions };
+    }
+
+    private static string? Str(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static long Ticks(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            && DateTimeOffset.TryParse(value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var at)
+            ? at.UtcTicks
+            : 0;
+
+    private static string Indented(JsonElement value)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            value.WriteTo(writer);
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>The made-up answer of sync.sources, in the host's own shape.</summary>
+    public static string SyncSourcesJson(string kind, string hostName = "local", bool restored = false) => Write(w =>
+    {
+        w.WriteStartObject();
+        w.WriteStartArray("items");
+        var items = hostName switch
+        {
+            "production" => new[]
+            {
+                new SyncRow("staging", "push", StagingId, "staging", "staging", "1200.44", ExampleChangeset, true,
+                    "2026-12-29T13:55:00Z", "2026-12-29T13:55:00Z"),
+            },
+            "staging" => new[]
+            {
+                new SyncRow("production", "pull", ProductionId, "production", "production", "812.4410", null, true,
+                    "2026-12-29T12:40:00Z", "2026-12-29T12:40:00Z"),
+            },
+            "partner" => new[]
+            {
+                new SyncRow("staging", "pull", StagingId, "staging", "staging", "640.12", null, true,
+                    "2026-12-29T09:20:00Z", "2026-12-29T09:20:00Z"),
+            },
+            _ => new[]
+            {
+                new SyncRow("staging", "pull", StagingId, "staging", "staging", "812.4410", null, true,
+                    "2026-12-29T13:40:00Z", "2026-12-29T13:40:00Z"),
+                new SyncRow("production", "push", ProductionId, "production", "production", "905.12", null, true,
+                    "2026-12-29T12:10:00Z", "2026-12-29T12:10:00Z"),
+            },
+        };
+        foreach (var row in items)
+        {
+            w.WriteStartObject();
+            w.WriteString("name", row.Name);
+            w.WriteString("direction", row.Direction);
+            w.WriteStartObject("environment");
+            w.WriteString("id", row.EnvironmentId);
+            w.WriteString("name", row.EnvironmentName);
+            w.WriteString("kind", row.EnvironmentKind);
+            w.WriteEndObject();
+            w.WriteString("cursor", row.Cursor);
+            if (row.PendingChangeset is null) { w.WriteNull("pendingChangeset"); } else { w.WriteString("pendingChangeset", row.PendingChangeset); }
+            w.WriteBoolean("caughtUp", row.CaughtUp);
+            w.WriteString("lastSyncedAt", row.LastSyncedAt);
+            if (row.LastPublishedAt is null) { w.WriteNull("lastPublishedAt"); } else { w.WriteString("lastPublishedAt", row.LastPublishedAt); }
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        w.WriteStartArray("configured");
+        var configured = hostName switch { "local" => new[] { "staging" }, "staging" => new[] { "archive", "production" }, "partner" => new[] { "staging" }, _ => Array.Empty<string>() };
+        foreach (var name in configured) { w.WriteStringValue(name); }
+        w.WriteEndArray();
+        w.WriteEndObject();
+    });
+
+    private sealed record SyncRow(string Name, string Direction, string EnvironmentId, string EnvironmentName, string EnvironmentKind,
+        string? Cursor, string? PendingChangeset, bool CaughtUp, string LastSyncedAt, string? LastPublishedAt);
+
+    /// <summary>The made-up answer of system.status, in the host's own shape.</summary>
+    public static string SystemStatusJson(string hostName, string kind, bool restored, string? restoredFrom, string? restoredFromKind) => Write(w =>
+    {
+        var outboundOn = !restored || kind == "production";
+        w.WriteStartObject();
+        w.WriteString("environment", kind);
+        w.WriteStartArray("roles");
+        w.WriteStringValue("web");
+        w.WriteStringValue("worker");
+        w.WriteEndArray();
+        w.WriteStartObject("scheduler");
+        w.WriteBoolean("on", true);
+        w.WriteBoolean("jobs", true);
+        w.WriteEndObject();
+        w.WriteStartObject("schema");
+        w.WriteString("hash", "sha256:demo-schema");
+        w.WriteBoolean("applied", true);
+        w.WriteBoolean("pending", false);
+        w.WriteEndObject();
+        w.WriteStartArray("consumers");
+        foreach (var (name, pending, oldest) in new[]
+        {
+            ("webhook-dispatcher", 0L, (string?)null),
+            ("search-indexer", 24L, "2026-12-29T13:50:00Z"),
+            ("vector-indexer", 10_000L, "2026-12-28T22:00:00Z"),
+        })
+        {
+            w.WriteStartObject();
+            w.WriteString("name", name);
+            w.WriteNumber("pending", pending);
+            if (oldest is null) { w.WriteNull("oldestPendingAt"); } else { w.WriteString("oldestPendingAt", oldest); }
+            w.WriteString("updatedAt", "2026-12-29T14:18:00Z");
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        w.WriteString("restored", !restored ? "no" : outboundOn ? "restoredOutboundOn" : "restored");
+        w.WriteStartObject("identity");
+        w.WriteString("id", hostName switch { "staging" => StagingId, "production" => ProductionId, _ => "0195f3a0-1a2b-7c3d-8e4f-5a6b7c8d9e00" });
+        w.WriteString("name", restored && restoredFrom is not null ? restoredFrom : hostName);
+        w.WriteString("kind", restored && restoredFromKind is not null ? restoredFromKind : kind);
+        w.WriteString("createdAt", "2026-12-01T09:00:00Z");
+        w.WriteNull("adoptedAt");
+        w.WriteString("configuredName", hostName);
+        w.WriteString("configuredKind", kind);
+        w.WriteBoolean("restored", restored);
+        w.WriteBoolean("outboundOn", outboundOn);
+        w.WriteNull("adoptedFrom");
+        w.WriteNull("quieted");
+        w.WriteEndObject();
+        w.WriteStartObject("addresses");
+        w.WriteStartArray("shared");
+        w.WriteEndArray();
+        w.WriteStartArray("reserved");
+        w.WriteEndArray();
+        w.WriteEndObject();
+        w.WriteNull("connections");
+        w.WriteStartObject("storage");
+        w.WriteString("provider", "sqlite");
+        w.WriteStartArray("findings");
+        w.WriteEndArray();
+        w.WriteEndObject();
+        w.WriteStartArray("redirects");
+        w.WriteEndArray();
+        w.WriteBoolean("redirectsTruncated", false);
+        w.WriteEndObject();
+    });
+
+    private static string Write(Action<Utf8JsonWriter> write)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            write(writer);
+        }
+        return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+    }
 
     /// <summary>A detail with the JSON a host would have given for it.</summary>
     private static RecordDetail Whole(string id, string title, Value? state, IReadOnlyList<Fact> facts, IReadOnlyList<Section> sections)

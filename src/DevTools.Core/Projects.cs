@@ -32,7 +32,7 @@ public sealed record Project(string Folder, string Name, IReadOnlyList<Environme
 /// <summary>What can be done with the content of a project's own environment, from its files or into them.</summary>
 public enum ProjectWork
 {
-    /// <summary>Apply a plan. The seed is a plan as any other.</summary>
+    /// <summary>Apply a plan. The seed is a plan as any other. It can be done in each of the project's environments, and the two others only on this machine.</summary>
     ApplyPlan,
 
     /// <summary>Delete all content and apply the seed.</summary>
@@ -41,6 +41,9 @@ public enum ProjectWork
     /// <summary>Write the environment's content into the seed's files. It changes nothing on the host.</summary>
     WriteSeed,
 }
+
+/// <summary>A file that a plan names. <see cref="Name"/> is its path from the plan's folder.</summary>
+public sealed record PlanFile(string Name, long Size);
 
 /// <summary>Where a real run has come to.</summary>
 /// <param name="Doing">What it does now, as a sentence.</param>
@@ -68,17 +71,30 @@ public interface IProjects
     string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work);
 
     /// <summary>
-    /// Tries the work without keeping any of it, except that trying a plan uploads its files. A plan with errors throws <see cref="DevToolsException"/>
-    /// with its <see cref="DevToolsException.Errors"/>, whose pointers are into the plan. Every review it gives must go to <see cref="Leave"/> in the end.
+    /// Tries the work without keeping any of it, except that trying a plan uploads its files. In a development or test environment on this machine they go
+    /// at once. Anywhere else nothing is sent without a question: when the host lacks files, the review has <see cref="Review.Sends"/> and is only of them.
+    /// There the project's CLI must also be signed in as the same person as the workspace, and is refused otherwise.
+    /// A plan with errors throws <see cref="DevToolsException"/> with its <see cref="DevToolsException.Errors"/>, whose pointers are into the plan.
+    /// Every review it gives must go to <see cref="Leave"/> in the end.
     /// </summary>
     /// <param name="plan">Only for <see cref="ProjectWork.ApplyPlan"/>: the project's seed, or another plan in the project's folder.</param>
-    Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct);
+    /// <param name="publish">False applies a plan without publishing it, whatever the plan says. For after <see cref="DevToolsException.NeedsApproval"/>.</param>
+    Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct, bool publish = true);
+
+    /// <summary>
+    /// Sends the files of a review with <see cref="Review.Sends"/>, tries the plan, and gives the plan's own review, which is agreed to by itself. It can
+    /// take half an hour. When it throws, or is cancelled, some of the files may have been sent. The same review can then be tried again, until it is too
+    /// old. Both reviews go to <see cref="Leave"/>.
+    /// </summary>
+    /// <param name="typedName">What the person typed for these files, when the review asks for <see cref="Consent.Name"/>.</param>
+    Task<Review> SendFilesAsync(Review review, string? typedName, CancellationToken ct);
 
     /// <summary>
     /// Does what a review of <see cref="CheckAsync"/> showed. Cancelling stops the waiting, and between two steps it stops the work. The outcome then says
     /// how far it came, so this doesn't throw for it. After <see cref="Outcome.Unknown"/> the same review can be run again, until it is left.
     /// </summary>
-    Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null);
+    /// <param name="typedName">What the person typed, when the review asks for <see cref="Consent.Name"/>. It must be the environment's name, also when it is run again.</param>
+    Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<WorkStep>? progress = null);
 
     /// <summary>The review was left, or is done with. Its copy of the plan is deleted. A second call does nothing.</summary>
     void Leave(Review review);

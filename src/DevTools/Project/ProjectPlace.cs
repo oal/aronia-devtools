@@ -235,7 +235,7 @@ public sealed class ProjectPlace : IPlace
         {
             var project = await Task.Run(() => _projects.OpenAsync(folder, mine.Token), CancellationToken.None).WaitAsync(mine.Token);
             if (mine != _reading) { return null; }
-            if (_plans.Running && project.Folder != _project!.Folder) { TellToWait(project); }
+            if ((_plans.Running || _plans.Sending) && project.Folder != _project!.Folder) { TellToWait(project); }
             else if (Busy && project.Folder != _project!.Folder) { AskToStop(project); } else { Set(project); }
             return null;
         }
@@ -266,7 +266,7 @@ public sealed class ProjectPlace : IPlace
             _frame.Overlays.Close(false);
             _log.Page.Focus();
             await StopAsync();
-            if (_project != now || Busy || Closing || _plans.Running) { return; }
+            if (_project != now || Busy || Closing || _plans.Running || _plans.Sending) { return; }
             // What it left behind must be seen.
             if (State.Phase == DevPhase.Failed) { _frame.Say($"{now.Name} didn't stop cleanly, so {next.Name} wasn't opened"); return; }
             Set(next);
@@ -344,7 +344,7 @@ public sealed class ProjectPlace : IPlace
     private async void Stop()
     {
         // The host does the work that is on its way.
-        if (_plans.Running) { _frame.Say(Held); return; }
+        if (_plans.Holds) { _frame.Say(Held); return; }
         await StopAsync();
     }
     private string Held => $"The project can't be stopped now. {_plans.Doing}.";
@@ -417,7 +417,7 @@ public sealed class ProjectPlace : IPlace
         ToolTip.SetTip(_tool, project.Tool?.Source switch { ToolSource.DotnetTool => "The project's own .NET tool", ToolSource.NpmPackage => "The project's own npm package", ToolSource.Path => "The aronia on this computer's path", _ => null });
 
         var look = LookOf(project);
-        if (_plans.Running && Busy) { look = look with { Detail = Held, Buttons = [.. look.Buttons.Where(b => b.Label != "Stop")] }; }
+        if (_plans.Holds && Busy) { look = look with { Detail = Held, Buttons = [.. look.Buttons.Where(b => b.Label != "Stop")] }; }
         _sign.Child = look.Sign;
         (_sign.IsVisible, _state.Text, _time.Text) = (look.Sign is not null, look.Heading, look.Time ?? "");
         (_detail.Text, _detail.IsVisible) = (look.Detail, !string.IsNullOrEmpty(look.Detail));

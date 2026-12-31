@@ -31,7 +31,8 @@ public sealed class Workspace : IWorkspace
     private int _disposed;
 
     private Workspace(EnvironmentRef environment, HostSession session, MetaInfo meta, List<SchemaTypeInfo> schema,
-        Dictionary<string, string[]> enums, IReadOnlyList<string> locales, Dictionary<string, string> siteNames, Func<string?>? cliTarget)
+        Dictionary<string, string[]> enums, IReadOnlyList<string> locales, Dictionary<string, string> siteNames, Func<string?>? cliTarget,
+        string? restoredFrom, string? restoredFromKind)
     {
         (_actorId, ActorName, _cliTarget) = (meta.ActorId, meta.ActorName, cliTarget);
         Environment = environment;
@@ -39,6 +40,9 @@ public sealed class Workspace : IWorkspace
         EnvironmentKind = meta.Environment;
         HostVersion = meta.Version;
         Actor = meta.Actor;
+        Restored = meta.Restored;
+        RestoredFrom = restoredFrom;
+        RestoredFromKind = restoredFromKind;
         _enums = enums;
         foreach (var type in schema)
         {
@@ -47,9 +51,9 @@ public sealed class Workspace : IWorkspace
         Locales = locales;
         _siteNames = siteNames;
         Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null, FieldListing.Info(t.Fields, enums)) { New = t.New, AssetKind = t.AssetKind })];
+        _catalog = new OperationCatalog(session);
         _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
         Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
-        _catalog = new OperationCatalog(session);
         _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync, (call, ct) => Contents.ReadAsync(this, call, ct))
         {
             Workspace = this,
@@ -91,6 +95,9 @@ public sealed class Workspace : IWorkspace
 
     public EnvironmentRef Environment { get; }
     public string EnvironmentKind { get; }
+    public bool Restored { get; }
+    public string? RestoredFrom { get; }
+    public string? RestoredFromKind { get; }
     public string HostVersion { get; }
     public string Actor { get; }
     public IReadOnlyList<string> Locales { get; }
@@ -106,9 +113,37 @@ public sealed class Workspace : IWorkspace
         var schemaTask = ReadAsync(session, "api/authoring/v1/schema", ParseSchema, ct);
         var sitesTask = ReadAsync(session, "api/authoring/v1/sites", ParseSites, ct);
         await Task.WhenAll(metaTask, schemaTask, sitesTask).ConfigureAwait(false);
+        var meta = await metaTask.ConfigureAwait(false);
         var (enums, types) = await schemaTask.ConfigureAwait(false);
         var (locales, siteNames) = await sitesTask.ConfigureAwait(false);
-        return new Workspace(environment, session, await metaTask.ConfigureAwait(false), types, enums, locales, siteNames, cliTarget);
+        // Only a restored database costs one more request: the name of the environment it came from.
+        string? restoredFrom = null, restoredFromKind = null;
+        if (meta.Restored)
+        {
+            try
+            {
+                using var status = await session.GetJsonAsync("api/authoring/v1/status", ct).ConfigureAwait(false);
+                if (status.RootElement.ValueKind == JsonValueKind.Object
+                    && status.RootElement.TryGetProperty("identity", out var identity) && identity.ValueKind == JsonValueKind.Object)
+                {
+                    restoredFrom = JsonValues.String(identity, "name");
+                    restoredFromKind = JsonValues.String(identity, "kind");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (DevToolsException e) when (e.Failure == Failure.NotSignedIn)
+            {
+                throw;
+            }
+            catch (DevToolsException)
+            {
+                // The host still opens; the restored strip names the state without a name.
+            }
+        }
+        return new Workspace(environment, session, meta, types, enums, locales, siteNames, cliTarget, restoredFrom, restoredFromKind);
     }
 
     private static async Task<T> ReadAsync<T>(HostSession session, string path, Func<JsonElement, T> parse, CancellationToken ct, bool meta = false)
@@ -151,7 +186,8 @@ public sealed class Workspace : IWorkspace
         {
             label += ", an agent";
         }
-        return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"), JsonValues.String(actor, "id"), name);
+        return new MetaInfo(version, environment, label, StringList(root, "permissions"), StringList(root, "scopes"), JsonValues.String(actor, "id"), name,
+            RecordReader.Bool(root, "restored") ?? false);
     }
 
     private static IReadOnlyList<string>? StringList(JsonElement root, string name)
@@ -359,7 +395,14 @@ public sealed class Workspace : IWorkspace
         await ours.RefreshAsync(ct).ConfigureAwait(false);
     }
 
-    internal string? ActorId => _actorId;
+    public string? ActorId => _actorId;
+
+    public Task<PageBranch> PagesAsync(string site, Guid? parent, string? after, CancellationToken ct, Guid? changeset = null)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ct.ThrowIfCancellationRequested();
+        return PageTree.ListAsync(this, site, parent, after, changeset, ct);
+    }
 
     /// <summary>Whether it made the table, also one that it no longer keeps.</summary>
     internal bool Made(EntryTable table) => table.IsOf(this);
@@ -730,6 +773,8 @@ public sealed class Workspace : IWorkspace
     /// <summary>The field that titles the entries of a type here. Null when this environment doesn't have the type.</summary>
     internal string? TitleFieldOf(string type) => _schemaTypes.TryGetValue(type, out var known) ? known.TitleField : null;
 
+    public Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct) => _writer.FindFileAsync(sha256, ct);
+
     public Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => _files.LookAsync(call, ct);
 
     public Task<FileAnswer> SaveFileAsync(OperationCall call, string path, bool replace, CancellationToken ct, IProgress<string>? progress = null) =>
@@ -757,7 +802,7 @@ public sealed class Workspace : IWorkspace
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
-        var hasActions = listing is "changesets" or "jobs" or "webhooks" or "handlers";
+        var hasActions = listing is "changesets" or "jobs" or "webhooks" or "handlers" or "sync";
         var catalogTask = hasActions ? _catalog.ListAsync(ct) : null;
         var detail = await Places.RecordAsync(this, listing, id, ct).ConfigureAwait(false);
         if (catalogTask is null)
