@@ -14,4 +14,7 @@ public static class RestoredMode
         FetchFiles.Name => "Fetching files is off until the database is adopted.",
         _ => null,
     };
+
+    /// <summary>Why a restored database can't take part in a push, or null when it can. Also a production host's: it has the id of the database it came from.</summary>
+    public static string? NoPush(bool restored) => restored ? "Pushing is off until the database is adopted." : null;
 }

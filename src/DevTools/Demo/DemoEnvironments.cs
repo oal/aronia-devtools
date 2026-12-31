@@ -67,8 +67,10 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, 
     public async Task<ISource> SourceAsync(EnvironmentRef environment, CancellationToken ct)
     {
         await AnswersAsync(environment, ct);
-        return DemoPush.Source(environment, Content, _pace);
+        return DemoPush.Source(environment, Content, _pace, RestoredOf(environment));
     }
+
+    private DemoRestored RestoredOf(EnvironmentRef environment) => environment.Url == RestoredAt ? _restored ??= new(true) : new(false);
 
     /// <summary>Throws when a host doesn't let the person in.</summary>
     private async Task AnswersAsync(EnvironmentRef environment, CancellationToken ct)
@@ -86,7 +88,7 @@ public sealed class DemoEnvironments(Pace? pace = null, int articles = 100_000, 
     {
         await AnswersAsync(environment, ct);
         return new DemoWorkspace(environment, environment.Url == Local ? "development" : environment.Url == Production ? "production" : "staging", Content, _pace, uncounted,
-            restored: environment.Url == RestoredAt ? _restored ??= new(true) : new(false));
+            restored: RestoredOf(environment));
     }
 }
 
@@ -219,7 +221,7 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
     public Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => Uploads.LookAsync(call, ct);
     public Task<FileAnswer> SaveFileAsync(OperationCall call, string path, bool replace, CancellationToken ct, IProgress<string>? progress = null) => Uploads.SaveAsync(path, replace, ct, progress);
     private DemoPush? _push;
-    private DemoPush Pushes => LazyInitializer.EnsureInitialized(ref _push, () => new DemoPush(this, Ask, now));
+    private DemoPush Pushes => LazyInitializer.EnsureInitialized(ref _push, () => new DemoPush(this, Ask, now, _restored));
     public Task<Review> CheckPushAsync(ISource source, PushChoice choice, CancellationToken ct, IProgress<string>? progress = null) => Pushes.CheckAsync(source, choice, ct, progress);
     public Task<Review> CheckAsync(OperationCall call, CancellationToken ct) => Operations.CheckAsync(call, ct);
     public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) =>

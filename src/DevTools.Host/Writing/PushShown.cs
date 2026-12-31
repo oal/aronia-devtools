@@ -12,16 +12,16 @@ internal sealed class PushShown
     private readonly SourceFeed _feed;
     private readonly Identity _source;
     private readonly PushChoice _choice;
-    private readonly bool _readAll, _ending, _publishes, _waits, _pending, _nothingNew;
+    private readonly bool _readAll, _ending, _waits, _pending, _nothingNew;
     private readonly List<PushLeft> _left;
     private readonly List<PushFile> _missing;
     private readonly Dictionary<Guid, (string? Outcome, string? Title)> _tried;
     private readonly Uri? _approval;
 
-    public PushShown(SourceFeed feed, Identity source, string targetKind, PushChoice choice, IReadOnlyList<PushPage> pages, bool readAll, bool ending, JsonElement answer, Guid? pending,
+    public PushShown(SourceFeed feed, Identity source, string targetKind, JsonElement access, PushChoice choice, IReadOnlyList<PushPage> pages, bool readAll, bool ending, JsonElement answer, Guid? pending,
         bool waits, bool hasCursor, Uri baseUrl)
     {
-        (_feed, _source, _choice, _readAll, _ending, _publishes, _pending) = (feed, source, choice, readAll, ending, targetKind == "development", pending is not null);
+        (_feed, _source, _choice, _readAll, _ending, _pending) = (feed, source, choice, readAll, ending, pending is not null);
         Pages = ending ? [] : pages;
         var step = Stepping.Text(answer, "step");
         _waits = step == "awaitingApproval" && (waits || !ending);
@@ -43,6 +43,8 @@ internal sealed class PushShown
         _approval = _waits ? Stepping.PageAt(baseUrl, Stepping.Text(answer, "approvalPath")) : null;
         _nothingNew = ending && !_waits && pending is null;
         var from = feed.Environment.Name;
+        // An end that was tried says itself what comes of it.
+        var (publishes, how) = ending && step is "published" or "awaitingApproval" ? (step == "published", "") : End(targetKind, access);
         NothingToDo = _waits ? "An earlier push waits for approval here, so nothing more can be sent before someone has approved or abandoned it."
             : _nothingNew ? hasCursor && !choice.Reset ? $"{from} has published nothing since the last push." : $"{from} has no published content to send."
             : ending || _pending || !readAll || pages.Count > 1 || _missing.Count > 0 || Sent().Exists(i => _tried.GetValueOrDefault(i.Id).Outcome != "unchanged") ? null
@@ -54,11 +56,45 @@ internal sealed class PushShown
             NotSent = _left.Count,
             MissingFiles = _missing.Count,
             MissingBytes = _missing.Sum(f => f.Size),
-            Publishes = _publishes,
+            Publishes = publishes,
+            Ending = NothingToDo is not null ? ""
+                : ending ? publishes ? "This publishes the changeset that an earlier push left here." : "This asks for approval of the changeset that an earlier push left here."
+                : (publishes ? "When all of it is sent, it is published at once" : "When all of it is sent, it waits until someone approves it")
+                    + (_pending && !choice.Reset ? ", together with what an earlier push left in the same changeset" : "") + how,
             Waits = _waits,
             CanTakeTheirs = !choice.Theirs && !ending && _left.Exists(l => l.Reason == "changedHere"),
             CanSendAll = _nothingNew && hasCursor && !choice.Reset,
         };
+    }
+
+    /// <summary>
+    /// Whether the end publishes, and how the sentence that says so ends. A development host publishes a push when the person may publish and none of its rules asks for
+    /// approval, and every other host waits for one. So the rights are read with each check.
+    /// </summary>
+    private (bool Publishes, string How) End(string kind, JsonElement access)
+    {
+        if (kind != "development")
+        {
+            return (false, ".");
+        }
+        var rights = Stepping.Items(access, "permissions").Select(p => p.ValueKind == JsonValueKind.String ? p.GetString() : null).ToHashSet();
+        if (rights.Count == 0)
+        {
+            return (true, " if you may publish here. Otherwise it waits until someone approves it.");
+        }
+        if (!rights.Contains("content.publish"))
+        {
+            return (false, ", because you may not publish here.");
+        }
+        if (Stepping.Text(access, "publishApproval") is not null)
+        {
+            return (false, ", because what you publish here needs approval.");
+        }
+        // The rules of a type and of a site. The entries that aren't read yet may be of any type.
+        var types = Pages.SelectMany(p => p.Items).Select(i => i.Type).ToHashSet();
+        var asks = Stepping.Items(access, "sites").SelectMany(s => Stepping.Items(s, "types")).Concat(Stepping.Items(access, "unsited"))
+            .Any(t => Stepping.Text(t, "publishApproval") is not null && (!_readAll || types.Contains(Stepping.Text(t, "type") ?? "")));
+        return (true, asks ? ". If one of the entries needs approval, all of it waits for that." : ".");
     }
 
     public PushReview Told { get; }
@@ -88,13 +124,16 @@ internal sealed class PushShown
         }
         if (Sent() is { Count: > 0 } sent)
         {
-            sections.Add(new RecordsSection(PushReview.Entries, "Entries to send", [new("title", ColumnKind.Text), new("type", ColumnKind.Text), new("at the source", ColumnKind.Text), new("here", ColumnKind.Text)],
+            // Only when an entry says that it isn't for everyone.
+            var limited = sent.Exists(i => i.VisibleTo is not null);
+            sections.Add(new RecordsSection(PushReview.Entries, "Entries to send",
+                [new("title", ColumnKind.Text), new("type", ColumnKind.Text), new("at the source", ColumnKind.Text), new("here", ColumnKind.Text), .. limited ? [new RecordColumn("visible to", ColumnKind.Text)] : (RecordColumn[])[]],
                 [.. sent.Select(i =>
                 {
                     var (outcome, title) = _tried.GetValueOrDefault(i.Id);
                     var name = i.Title ?? title ?? i.Id.ToString();
                     return new Record(null, [new(name, Target: outcome is "updated" || (outcome == "unchanged" && i.State != "deleted") ? new EntryTarget(new EntryRef(i.Id, i.Type, name)) : null), new(i.Type),
-                        new(i.State, Tone: i.State == "published" ? Tone.Plain : Tone.Attention), new(outcome)]);
+                        new(i.State, Tone: i.State == "published" ? Tone.Plain : Tone.Attention), new(outcome), .. limited ? [new Value(i.VisibleTo)] : (Value[])[]]);
                 })]));
         }
         if (_missing.Count > 0)
@@ -127,7 +166,7 @@ internal sealed class PushShown
         }
         if (_ending)
         {
-            return [(_publishes ? "This publishes the changeset that an earlier push left here." : "This asks for approval of the changeset that an earlier push left here.") + " What is in it isn't shown: look at the changeset first."];
+            return ["What is in that changeset isn't shown. Look at it first."];
         }
         var said = new List<string>();
         var later = Pages.Skip(1).SelectMany(p => p.Files.Values).DistinctBy(f => f.Sha256).ToList();
@@ -159,8 +198,6 @@ internal sealed class PushShown
         {
             said.Add("An earlier push left a changeset here, which stays as it is. This one makes another, and leaves out the entries that are in the old one. Abandon that first to have them sent.");
         }
-        said.Add((_publishes ? "When all of it is sent, it is published at once" : "When all of it is sent, it waits until someone approves it")
-            + (_pending && !_choice.Reset ? ", together with what an earlier push left in the same changeset." : "."));
         return said;
     }
 

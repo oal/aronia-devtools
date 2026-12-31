@@ -31,7 +31,7 @@ internal sealed class PushFrom
     public Func<string, int, HttpResponseMessage?> First { get; set; } = (_, _) => null;
     public IReadOnlyList<PushSent> Sent { get { lock (_lock) { return [.. _sent]; } } }
 
-    public string Add(string title, string? file = null, string type = "article", string state = "live", Guid? id = null, string? name = null)
+    public string Add(string title, string? file = null, string type = "article", string state = "live", Guid? id = null, string? name = null, string? visibility = null)
     {
         var entry = id ?? Guid.NewGuid();
         var blobs = "";
@@ -42,7 +42,7 @@ internal sealed class PushFrom
             Files[sha] = bytes;
             blobs = $$""","blobs":[{"sha256":"{{sha}}","size":{{bytes.Length}},"mediaType":"text/plain","width":null,"height":null,"duration":null,"name":{{JsonEdit.Text(name ?? "a file.txt").GetRawText()}}}]""";
         }
-        Items.Add($$"""{"entry":"{{entry}}","type":"{{type}}","site":"main","live":{{(state == "live" ? "true" : "false")}},"deleted":{{(state == "deleted" ? "true" : "false")}},"invariant":{"heading":{{JsonEdit.Text(title).GetRawText()}}}{{blobs}}}""");
+        Items.Add($$"""{"entry":"{{entry}}","type":"{{type}}","site":"main","live":{{(state == "live" ? "true" : "false")}},"deleted":{{(state == "deleted" ? "true" : "false")}},"invariant":{"heading":{{JsonEdit.Text(title).GetRawText()}}}{{(visibility is null ? "" : $",\"visibility\":{visibility}")}}{{blobs}}}""");
         return entry.ToString();
     }
 
@@ -79,6 +79,9 @@ internal sealed class PushTo
     public string Schema { get; set; } = "sha256:one";
     public string Restored { get; set; } = "no";
     public bool Accepts { get; set; } = true;
+    /// <summary>Whether the person may publish, and what the answer of <c>access</c> says of it.</summary>
+    public bool MayPublish { get; set; } = true;
+    public string Access { get; set; } = "\"permissions\":[\"content.read\",\"content.write\",\"content.publish\"],\"publishApproval\":null,\"sites\":[],\"unsited\":[]";
     public string Bearer { get; set; } = "target-token";
     public string? Cursor { get; set; }
     /// <summary>The state of the changeset of a push, or null when there is none.</summary>
@@ -165,7 +168,7 @@ internal sealed class PushTo
             "schema" => Reply.Json(Sample.Schema(Sample.TitledType("article", "entry", "heading", Sample.Field("heading", "text")))),
             "sites" => Reply.Json(Sample.Sites("en,nb")),
             "operations" => Reply.Json(Catalog(OperationFixture.OperationsPage().Replace("{\"items\":[", "{\"items\":[" + Operation + ",", StringComparison.Ordinal))),
-            "access" => Reply.Json(OperationFixture.Access.Replace("\"access.mine\"", "\"access.mine\",\"sync.push\"", StringComparison.Ordinal)),
+            "access" => Reply.Json(OperationFixture.Access.Replace("\"access.mine\"", "\"access.mine\",\"sync.push\"", StringComparison.Ordinal)[..^1] + "," + Access + "}"),
             "status" => Reply.Json(Status(Database, "main", Kind, Restored)),
             "sync/sources" => Reply.Json($$"""{"items":[{{(Cursor is null && Pending is null ? "" : $$"""{"name":"push:{{PushFrom.Id}}","direction":"push","environment":{"id":"{{PushFrom.Id}}","name":"local","kind":"staging"},"cursor":{{Sample.Json(Cursor)}},"pendingChangeset":{{(Pending is null ? "null" : $"\"{Change}\"")}},"caughtUp":false}""")}}],"configured":[]}"""),
             "changesets/" + Change when Pending is not null => Reply.Json($$"""{"id":"{{Change}}","title":{{JsonEdit.Text(PendingTitle).GetRawText()}},"state":"{{Pending}}","kind":"sync"}"""),
@@ -193,7 +196,7 @@ internal sealed class PushTo
                 case "open" when Written.Where(Invalid.Contains).ToList() is { Count: > 0 } bad:
                     if (!dry) { Written.RemoveAll(Invalid.Contains); }
                     return (Result("pushed", conflicts: string.Join(",", bad.Select(b => $$"""{"entry":"{{b}}","type":"article","reason":"invalid","detail":"The heading is missing."}""")), more: true, dry: dry), 200);
-                case "open" when Kind == "development":
+                case "open" when Kind == "development" && MayPublish:
                     if (!dry) { Published.AddRange(Written); Written.Clear(); Pending = null; }
                     return (Result("published", dry: dry), 200);
                 default:

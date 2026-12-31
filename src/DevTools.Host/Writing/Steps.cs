@@ -77,7 +77,7 @@ public abstract class Stepping
         Outcome.Stale => new Outcome.Stale(CheckAgain),
         Outcome.Refused { Problem: var p } => new Outcome.Refused(new DevToolsException(p.Failure, $"{StepsDone} {p.Message}", p.Hint, p.InnerException)
         {
-            Errors = p.Errors, NeedsAdmin = p.NeedsAdmin, MayHaveRun = p.MayHaveRun, AtSource = p.AtSource, SendAllAgain = p.SendAllAgain,
+            Errors = p.Errors, NeedsAdmin = p.NeedsAdmin, MayHaveRun = p.MayHaveRun, AtSource = p.AtSource, SignInAtSource = p.SignInAtSource, SendAllAgain = p.SendAllAgain,
         }),
         Outcome.Unknown u => u with { Message = $"{StepsDone} This is about the next one. {u.Message}" },
         _ => step,

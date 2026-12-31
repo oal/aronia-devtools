@@ -227,7 +227,7 @@ internal sealed class SourceFeed : ISource
         {
             // A lost sign-in here isn't one of the environment that is open.
             throw new DevToolsException(e.Failure == Failure.NotSignedIn ? Failure.Refused : e.Failure, $"Reading from {Environment.Name}: {e.Message}",
-                e.Failure == Failure.NotSignedIn ? $"Sign in to {Environment.Name} and check again." : e.Hint, e.InnerException) { AtSource = true };
+                e.Failure == Failure.NotSignedIn ? $"Sign in to {Environment.Name} and check again." : e.Hint, e.InnerException) { AtSource = true, SignInAtSource = e.Failure == Failure.NotSignedIn };
         }
         catch (ObjectDisposedException)
         {
@@ -328,7 +328,8 @@ internal sealed record Identity(Guid? Id, string Name, string Kind, bool Restore
 }
 
 /// <param name="State">What it is at the source: published, not published or deleted.</param>
-internal sealed record PushItem(Guid Id, string Type, string? Title, string State);
+/// <param name="VisibleTo">Who may see it, in the source's names for them. Null for everyone, as far as the entry itself says.</param>
+internal sealed record PushItem(Guid Id, string Type, string? Title, string State, string? VisibleTo);
 
 /// <summary>A file that a page names. The size is what the page says, and holds the fetching to it.</summary>
 internal sealed record PushFile(string Sha256, long Size, string Name);
@@ -341,7 +342,7 @@ internal sealed record PushPage(Guid Environment, string EnvironmentJson, string
     private static readonly HashSet<string> Names = new(StringComparer.OrdinalIgnoreCase)
     {
         "environment", "id", "name", "kind", "schema", "since", "items", "next", "more", "scrubbed", "entry", "type", "site", "live", "deleted", "parent", "invariant", "variants", "blobs",
-        "sha256", "size",
+        "sha256", "size", "visibility",
     };
 
     /// <summary>The whole body of the call that sends it.</summary>
@@ -404,9 +405,21 @@ internal sealed record PushPage(Guid Environment, string EnvironmentJson, string
                 files.TryAdd(sha, new PushFile(sha, size, Shown(JsonValues.String(blob, "name")?.Split('/', '\\')[^1]) ?? sha));
             }
             shown.Add(new PushItem(entry, Shown(type) ?? "", TitleOf(item, titleField(type)),
-                JsonValues.Bool(item, "deleted") ? "deleted" : JsonValues.Bool(item, "live") ? "published" : "not published"));
+                JsonValues.Bool(item, "deleted") ? "deleted" : JsonValues.Bool(item, "live") ? "published" : "not published", VisibleTo(item)));
         }
         return new PushPage(id, environment.GetRawText(), schema, since, next, JsonValues.Bool(page, "more"), JsonValues.Bool(page, "scrubbed"), shown, files) { Body = [] };
+    }
+
+    /// <summary>Who may see it: one of each group of names, of which the host wants every group. An answer in another shape can't be shown, and so isn't sent.</summary>
+    private static string? VisibleTo(JsonElement item)
+    {
+        if (!item.TryGetProperty("visibility", out var every) || every.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+        static List<JsonElement> List(JsonElement of) => of.ValueKind == JsonValueKind.Array && of.GetArrayLength() > 0 ? [.. of.EnumerateArray()] : throw Bad("It says who may see an entry in a way that isn't known.");
+        var groups = List(every).ConvertAll(any => List(any).ConvertAll(n => n.ValueKind == JsonValueKind.String && Shown(n.GetString()) is { } name ? name : throw Bad("It says who may see an entry in a way that isn't known.")));
+        return string.Join(" and ", groups.Select(g => g.Count > 1 && groups.Count > 1 ? $"({string.Join(" or ", g)})" : string.Join(" or ", g)));
     }
 
     /// <summary>The title as the values have it: the entry's own, or that of its first language.</summary>

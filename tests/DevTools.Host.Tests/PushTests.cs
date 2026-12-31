@@ -38,8 +38,8 @@ public class PushTests
         Assert.Equal([
             "Only the first 4 entries could be tried. Of the rest, those that were changed here are left out when it is their turn.",
             "The entries after the first page name 1 file, 10 bytes. Those that aren't here are sent too.",
-            "An entry that is left out now isn't sent by the next push either, unless it changes again in staging or everything is sent again.",
-            "When all of it is sent, it is published at once."], review.NotShown);
+            "An entry that is left out now isn't sent by the next push either, unless it changes again in staging or everything is sent again."], review.NotShown);
+        Assert.Equal("When all of it is sent, it is published at once.", review.Push!.Ending);
         var push = review.Push!;
         Assert.Equal((5, true, 1, 0, true, false, true, false), (push.Read, push.ReadAll, push.NotSent, push.MissingFiles, push.Publishes, push.Waits, push.CanTakeTheirs, push.CanSendAll));
         Assert.Equal(("staging", "staging"), (push.From.Name, push.FromKind));
@@ -133,7 +133,7 @@ public class PushTests
         var review = await rig.CheckAsync();
         Assert.Equal(consent, review.Consent);
         Assert.False(review.Push!.Publishes);
-        Assert.Contains("When all of it is sent, it waits until someone approves it.", review.NotShown);
+        Assert.Equal("When all of it is sent, it waits until someone approves it.", review.Push.Ending);
         if (typed is not null)
         {
             Assert.IsType<Outcome.Refused>(await rig.RunAsync(review));
@@ -171,7 +171,7 @@ public class PushTests
         var again = await rig.CheckAsync();
         Assert.Equal(new Destination(new Guid(PushTo.Change), "Sync from local"), again.Destination);
         Assert.Equal(1, again.Push!.Read);
-        Assert.Contains("When all of it is sent, it is published at once, together with what an earlier push left in the same changeset.", again.NotShown);
+        Assert.Equal("When all of it is sent, it is published at once, together with what an earlier push left in the same changeset.", again.Push.Ending);
         await rig.RunAsync(again);
         Assert.Equal(5, rig.To.Published.Count);
     }
@@ -185,7 +185,8 @@ public class PushTests
         rig.To.Written.Add("an entry");
         var review = await rig.CheckAsync();
         Assert.Null(review.NothingToDo);
-        Assert.Equal(["This publishes the changeset that an earlier push left here. What is in it isn't shown: look at the changeset first."], review.NotShown);
+        Assert.Equal(("This publishes the changeset that an earlier push left here.", true), (review.Push!.Ending, review.Push.Publishes));
+        Assert.Equal(["What is in that changeset isn't shown. Look at it first."], review.NotShown);
         await rig.RunAsync(review);
         Assert.Contains("\"finish\":true", Assert.Single(rig.To.Pushes).Body, StringComparison.Ordinal);
         Assert.Single(rig.To.Published);
@@ -276,5 +277,82 @@ public class PushTests
         EnvironmentRef[] all = [open, At("again", "http://127.0.0.1:5180"), At("six", "http://[::1]:5180/"), At("other port", "http://localhost:5181/"), At("live", "https://example.com/"), At("alone", "https://example.org/", null)];
         Assert.Equal(["other port", "live"], Push.Others(all, open).Select(e => e.Name));
         Assert.Equal(["local", "again", "six", "other port", "alone"], Push.Others(all, At("x", "https://EXAMPLE.com.:443", null)).Select(e => e.Name));
+    }
+
+    private const string All = "\"permissions\":[\"content.write\",\"content.publish\"]", Rule = "{\"type\":\"article\",\"publishApproval\":\"changes to 'article' need a person's approval here\"}";
+
+    [Theory(Timeout = 20000)]
+    [InlineData("\"permissions\":[\"content.write\"]", false, "it waits until someone approves it, because you may not publish here.")]
+    [InlineData(All + ",\"publishApproval\":\"this environment needs a person's approval for every publish\"", false, "it waits until someone approves it, because what you publish here needs approval.")]
+    [InlineData(All + ",\"publishApproval\":null,\"sites\":[{\"site\":\"main\",\"types\":[" + Rule + "]}]", true, "it is published at once. If one of the entries needs approval, all of it waits for that.")]
+    [InlineData(All + ",\"publishApproval\":null,\"unsited\":[" + Rule + "]", true, "it is published at once. If one of the entries needs approval, all of it waits for that.")]
+    [InlineData("\"other\":1", true, "it is published at once if you may publish here. Otherwise it waits until someone approves it.")]
+    public async Task WhoMayNotPublishIsToldThatItWaits(string access, bool publishes, string says)
+    {
+        using var rig = new PushRig();
+        rig.From.Add("One");
+        rig.To.Access = access;
+        var push = (await rig.CheckAsync()).Push!;
+        Assert.Equal((publishes, "When all of it is sent, " + says), (push.Publishes, push.Ending));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task WhatAnEarlierPushLeftWaitsWhenTheHostSaysSo()
+    {
+        using var rig = new PushRig();
+        rig.From.Add("One");
+        (rig.To.Cursor, rig.To.Pending, rig.To.MayPublish) = ("1.1", "open", false);
+        rig.To.Written.Add("an entry");
+        // The dry run of the end has tried it, so its answer counts and not the rights.
+        var review = await rig.CheckAsync();
+        Assert.Equal((false, "This asks for approval of the changeset that an earlier push left here."), (review.Push!.Publishes, review.Push.Ending));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task WhoMaySeeAnEntryIsShownWhenItIsNotEveryone()
+    {
+        using var rig = new PushRig();
+        rig.From.Add("One");
+        Assert.DoesNotContain(Rows((await rig.CheckAsync()).Preview, PushReview.Entries)!.Columns, c => c.Key == "visible to");
+        rig.From.Add("Two", visibility: "[[\"members\"],[\"board\",\"st\u202Eaff\"]]");
+        rig.From.Add("Three", state: "deleted");
+        rig.From.PageSize = 3;
+        var entries = Rows((await rig.CheckAsync()).Preview, PushReview.Entries)!;
+        var at = entries.Columns.ToList().FindIndex(c => c.Key == "visible to");
+        Assert.Equal([null, "members and (board or st aff)", null], entries.Records.Select(r => r.Cells[at].Text));
+    }
+
+    [Theory(Timeout = 20000)]
+    [InlineData("\"members\"")]
+    [InlineData("[\"members\"]")]
+    [InlineData("[[1]]")]
+    [InlineData("[[]]")]
+    [InlineData("null,\"Visibility\":[[\"members\"]]")]
+    public async Task AVisibilityThatCannotBeShownEndsTheCheck(string visibility)
+    {
+        using var rig = new PushRig();
+        rig.From.Add("One", visibility: visibility);
+        var e = await Assert.ThrowsAsync<DevToolsException>(() => rig.CheckAsync());
+        Assert.True(e.AtSource);
+        Assert.DoesNotContain(rig.To.Sent, s => s.Method == "POST");
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task ALostSignInAtTheSourceSaysThatSigningInThereHelps()
+    {
+        using var rig = new PushRig();
+        rig.From.Add("One");
+        rig.From.Add("Two");
+        rig.From.Add("Three", "a file");
+        var review = await rig.CheckAsync();
+        rig.From.Bearer = "another";
+        var e = Assert.IsType<Outcome.Refused>(await rig.RunAsync(review)).Problem;
+        Assert.Equal((Failure.Refused, true, true), (e.Failure, e.AtSource, e.SignInAtSource));
+        e = await Assert.ThrowsAsync<DevToolsException>(() => rig.CheckAsync());
+        Assert.True(e.SignInAtSource);
+        rig.From.Bearer = "source-token";
+        rig.From.First = (_, _) => Reply.Problem(403, "Not for you.");
+        e = await Assert.ThrowsAsync<DevToolsException>(() => rig.CheckAsync());
+        Assert.Equal((true, false), (e.AtSource, e.SignInAtSource));
     }
 }

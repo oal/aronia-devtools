@@ -239,6 +239,18 @@ public sealed record OperationAction(string Label, OperationCall Call) : DetailA
 /// <summary>Opens a page of the host in the browser, for what needs a passkey (an approval).</summary>
 public sealed record PageAction(string Label, Uri Page) : DetailAction(Label);
 
+/// <summary>Asks for the other environment of a push, and then checks it.</summary>
+/// <param name="Here">Whether the open environment is written to. Otherwise it is the one that is read, and the other one is opened first.</param>
+public sealed record PushAction(string Label, bool Here) : DetailAction(Label)
+{
+    /// <summary>The two that Sync has, for a host whose database is as it says.</summary>
+    /// <param name="takes">Whether this person may push to it.</param>
+    public static IEnumerable<PushAction> For(bool restored, bool takes) =>
+        [new PushAction(To, false) { Off = RestoredMode.NoPush(restored) }, .. takes ? [new PushAction(From, true) { Off = RestoredMode.NoPush(restored) }] : (PushAction[])[]];
+
+    public const string To = "Push to another environment", From = "Push here from another environment";
+}
+
 /// <summary>Entries found by words or an address. <see cref="Next"/> is null on the last page.</summary>
 public sealed record FoundEntries(IReadOnlyList<FoundEntry> Entries, string? Next);
 

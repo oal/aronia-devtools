@@ -370,7 +370,7 @@ public class SyncListingTests
         Assert.Equal("staging (staging)", PlaceSample.Fact(about, "This host").Value.Text);
         Assert.Equal("Jobs, webhooks, email, embeddings and pulls are off until the database is adopted.",
             PlaceSample.Fact(about, "Off until adopted").Value.Text);
-        Assert.Equal([("Adopt database", null), ("Pull", "Pulling is off until the database is adopted."), ("Fetch files", "Fetching files is off until the database is adopted.")],
+        Assert.Equal([("Adopt database", null), ("Pull", "Pulling is off until the database is adopted."), ("Fetch files", "Fetching files is off until the database is adopted."), ("Push to another environment", "Pushing is off until the database is adopted.")],
             about.Actions.Select(a => (a.Label, a.Off)));
         var record = await workspace.RecordAsync("sync", "archive", CancellationToken.None);
         Assert.Equal([("Pull from here", "Pulling is off until the database is adopted."), ("Fetch files from here", "Fetching files is off until the database is adopted.")],
@@ -393,7 +393,7 @@ public class SyncListingTests
         Assert.Equal("This database came from production", about.Title);
         Assert.Equal("restored, outbound on", about.State?.Text);
         Assert.Equal("Outbound work stays on, as a production host's policy keeps it on.", PlaceSample.Fact(about, "Off until adopted").Value.Text);
-        Assert.Equal([("Adopt database", null), ("Pull", null), ("Fetch files", null)], about.Actions.Select(a => (a.Label, a.Off)));
+        Assert.Equal([("Adopt database", null), ("Pull", null), ("Fetch files", null), ("Push to another environment", "Pushing is off until the database is adopted.")], about.Actions.Select(a => (a.Label, a.Off)));
         Assert.DoesNotContain("adopt", PlaceSample.Fact(about, "Files at a source").Value.Text, StringComparison.Ordinal);
     }
 

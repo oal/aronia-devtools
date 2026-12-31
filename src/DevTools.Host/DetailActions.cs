@@ -101,7 +101,7 @@ internal static class DetailActions
         };
     }
 
-    /// <summary>What can be done on the Sync list's About: adopt a restored database, pull, and fetch files. Pull names no source, which the person chooses.</summary>
+    /// <summary>What can be done on the Sync list's About: adopt a restored database, pull, fetch files and push. Pull names no source, which the person chooses.</summary>
     public static async Task<IReadOnlyList<DetailAction>> ForSyncAboutAsync(Task<IReadOnlyList<Operation>> catalogTask,
         JsonElement statusRoot, CancellationToken ct)
     {
@@ -118,6 +118,7 @@ internal static class DetailActions
         }
         Offer(catalog, actions, "Pull", SyncPull.Name, _ => { }, quiet);
         Offer(catalog, actions, "Fetch files", FetchFiles.Name, _ => { }, quiet);
+        actions.AddRange(PushAction.For(restored == true, catalog.Allows(SyncPush.Name) is not null));
         return actions;
     }
 

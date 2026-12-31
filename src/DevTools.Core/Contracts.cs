@@ -58,6 +58,9 @@ public sealed class DevToolsException(Failure failure, string message, string? h
     /// <summary>Whether this is about the environment that a push comes from. Its sign-in may be lost while that of the open one is good, so it is never <see cref="Failure.NotSignedIn"/>.</summary>
     public bool AtSource { get; init; }
 
+    /// <summary>Whether signing in to the environment that a push comes from is what it takes, with <see cref="AtSource"/>.</summary>
+    public bool SignInAtSource { get; init; }
+
     /// <summary>Whether a push only gets on by <see cref="PushChoice.Reset"/>: the source doesn't know the place that the last push came to.</summary>
     public bool SendAllAgain { get; init; }
 }

@@ -10,6 +10,7 @@ namespace Aronia.DevTools.Demo;
 // What a push gives in the demo, by where it goes and comes from:
 //
 //   local from staging       Two pages. One entry is left out because it was changed here, two files are missing, and all of it is published at once.
+//                            One entry is only for members.
 //                            The next check finds nothing new, and can send everything again.
 //   staging from local       One page, which waits for approval. The next check says that it waits.
 //   production from staging  The same, with the name typed. The answer to the end is lost, and "Ask again" gets it.
@@ -17,16 +18,17 @@ namespace Aronia.DevTools.Demo;
 //   any from production      Refused: another schema.
 //   any from partner         Refused: its database was restored and isn't adopted.
 //   partner from any         Refused: an older host, which takes no pushes.
+//   any with staging         Refused until its database is adopted, as the demo starts with a restored one there.
 //   any from archive         Doesn't answer. From guarded: the account may not.
 
 /// <summary>Both sides of a push, as two hosts in memory. The program's own code reads and writes them.</summary>
-public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, CancellationToken, Task> ask, Func<DateTimeOffset>? now) : IDisposable
+public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, CancellationToken, Task> ask, Func<DateTimeOffset>? now, DemoRestored restored) : IDisposable
 {
     private readonly Lock _lock = new();
     private Task<IWorkspace>? _inner;
 
-    public static ISource Source(EnvironmentRef environment, DemoContent content, Pace pace) =>
-        MadeUp.Source(environment, new From(environment, content, (about, ct) => pace.Wait("push", about, ct)));
+    public static ISource Source(EnvironmentRef environment, DemoContent content, Pace pace, DemoRestored restored) =>
+        MadeUp.Source(environment, new From(environment, content, (about, ct) => pace.Wait("push", about, ct), restored));
 
     /// <summary>One host for as long as the workspace is open, which remembers what was pushed.</summary>
     private Task<IWorkspace> InnerAsync()
@@ -34,7 +36,7 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
         lock (_lock)
         {
             return _inner is { IsFaulted: false } known ? known
-                : _inner = MadeUp.WorkspaceAsync(workspace.Environment, new To(workspace.Environment, workspace.EnvironmentKind, (about, ct) => ask("push", about, ct)), now, CancellationToken.None);
+                : _inner = MadeUp.WorkspaceAsync(workspace.Environment, new To(workspace.Environment, workspace.EnvironmentKind, (about, ct) => ask("push", about, ct), restored), now, CancellationToken.None);
         }
     }
 
@@ -72,9 +74,9 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
     private static HttpResponseMessage Problem(int status, string code, string reason, string detail, string? hint = null) =>
         Json($$"""{"type":"urn:aronia:problem:{{code}}","status":{{status}},"code":"{{code}}","reason":"{{reason}}","detail":{{Text(detail)}},"hint":{{Text(hint)}}}""", status);
 
-    private static HttpResponseMessage Status(EnvironmentRef environment, string kind)
+    private static HttpResponseMessage Status(EnvironmentRef environment, string kind, DemoRestored copy)
     {
-        var restored = environment.Url == DemoEnvironments.Partner;
+        var restored = copy.Is || environment.Url == DemoEnvironments.Partner;
         return Json($$"""{"environment":"{{kind}}","restored":"{{(restored ? "restored" : "no")}}","identity":{"id":"{{Database(environment)}}","name":{{Text(environment.Name)}},"kind":"{{kind}}","restored":{{(restored ? "true" : "false")}} } }""");
     }
 
@@ -87,10 +89,11 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
         private readonly Dictionary<string, byte[]> _files = [];
         private readonly string _kind;
         private const int Page = 6;
+        private readonly DemoRestored _restored;
 
-        public From(EnvironmentRef environment, DemoContent content, Func<string, CancellationToken, Task> wait)
+        public From(EnvironmentRef environment, DemoContent content, Func<string, CancellationToken, Task> wait, DemoRestored restored)
         {
-            (_environment, _wait, _kind) = (environment, wait, environment.Url == DemoEnvironments.Local ? "development" : environment.Url == DemoEnvironments.Production ? "production" : "staging");
+            (_restored, _environment, _wait, _kind) = (restored, environment, wait, environment.Url == DemoEnvironments.Local ? "development" : environment.Url == DemoEnvironments.Production ? "production" : "staging");
             var articles = content["article"];
             var count = Math.Min(articles.Count, _kind == "development" ? 4 : 9);
             for (var row = 0; row < count; row++)
@@ -103,7 +106,7 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
                     _files[sha] = bytes;
                     blobs = $$""","blobs":[{"sha256":"{{sha}}","size":{{bytes.Length}},"mediaType":"image/png","name":"picture-{{row}}.png"}]""";
                 }
-                _items.Add($$"""{"entry":"{{articles.Id(row)}}","type":"article","site":"main","live":{{(live && !deleted ? "true" : "false")}},"deleted":{{(deleted ? "true" : "false")}},"invariant":{"heading":{{Text(articles.Title(row))}}}{{blobs}}}""");
+                _items.Add($$"""{"entry":"{{articles.Id(row)}}","type":"article","site":"main","live":{{(live && !deleted ? "true" : "false")}},"deleted":{{(deleted ? "true" : "false")}},"invariant":{"heading":{{Text(articles.Title(row))}}}{{(row == 5 ? ",\"visibility\":[[\"members\"]]" : "")}}{{blobs}}}""");
             }
         }
 
@@ -111,7 +114,7 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
         {
             var path = request.RequestUri!.PathAndQuery[Api.Length..];
             await _wait(path, cancellationToken);
-            if (path == "status") { return Status(_environment, _kind); }
+            if (path == "status") { return Status(_environment, _kind, _restored); }
             if (path.StartsWith("uploads/", StringComparison.Ordinal))
             {
                 return _files.TryGetValue(path.Split('/')[1], out var bytes) ? new() { Content = new ByteArrayContent(bytes) } : Problem(404, "not_found", "blob", "There is no such file.");
@@ -124,7 +127,7 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
     }
 
     /// <summary>The environment that is written to. It takes a page only when it goes on from the one before, and publishes nothing before the end.</summary>
-    private sealed class To(EnvironmentRef environment, string kind, Func<string, CancellationToken, Task> wait) : HttpMessageHandler
+    private sealed class To(EnvironmentRef environment, string kind, Func<string, CancellationToken, Task> wait, DemoRestored restored) : HttpMessageHandler
     {
         private const string Change = "0195f3b0-1a2b-7c3d-8e4f-5a6b7c8d9e07";
         private readonly Lock _lock = new();
@@ -155,9 +158,9 @@ public sealed class DemoPush(DemoWorkspace workspace, Func<string, string, Cance
             "meta" => Json($$"""{"version":"0.1.0","environment":"{{kind}}","actor":{"kind":"user","id":"u1","name":"Ines Moe"},"scopes":[],"permissions":[]}"""),
             "schema" => Json("""{"hash":"x","applied":true,"manifest":{"formatVersion":1,"sites":[],"types":[{"key":"article","name":"Article","label":"Article","kind":"entry","titleField":"heading","fields":[]}],"enums":[],"objects":[]}}"""),
             "sites" => Json("""{"items":[]}"""),
-            "access" => Json("""{"actor":{"kind":"user","id":"u1","name":"Ines Moe"},"scopes":["content:read","content:write","content:publish"],"operations":["sync.push","uploads.create"]}"""),
+            "access" => Json("""{"actor":{"kind":"user","id":"u1","name":"Ines Moe"},"scopes":["content:read","content:write","content:publish"],"permissions":["content.read","content.write","content.publish"],"operations":["sync.push","uploads.create"]}"""),
             "operations" => Json($$"""{"items":[{{Operation("uploads.create", "uploads")}}{{(environment.Url == DemoEnvironments.Partner ? "" : "," + Operation("sync.push", "sync/push"))}}],"next":null}"""),
-            "status" => environment.Url == DemoEnvironments.Partner ? Problem(404, "not_found", "route", "Nothing here.") : Status(environment, kind),
+            "status" => environment.Url == DemoEnvironments.Partner ? Problem(404, "not_found", "route", "Nothing here.") : Status(environment, kind, restored),
             "sync/sources" => Json($$"""{"items":[{{string.Join(",", _sources.Select(s => $$"""{"name":"push:{{s.Key}}","direction":"push","environment":{"id":"{{s.Key}}","name":{{Text(s.Value.Name)}},"kind":""},"cursor":{{Text(s.Value.Cursor)}},"pendingChangeset":{{(s.Value.State is null ? "null" : $"\"{Change}\"")}},"caughtUp":false}"""))}}],"configured":[]}"""),
             "changesets/" + Change when _sources.Values.FirstOrDefault(s => s.State is not null) is { State: { } state } source => Json($$"""{"id":"{{Change}}","title":{{Text("Sync from " + source.Name)}},"state":"{{state}}"}"""),
             _ when path.StartsWith("uploads/", StringComparison.Ordinal) && _files.Contains(path[8..]) => Json(Blob(path[8..], 1)),

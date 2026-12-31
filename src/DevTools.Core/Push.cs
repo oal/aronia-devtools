@@ -37,8 +37,11 @@ public sealed record PushReview(EnvironmentRef From, string FromKind, PushChoice
     public int MissingFiles { get; init; }
     public long MissingBytes { get; init; }
 
-    /// <summary>Whether it is published at the end. Otherwise it waits until someone approves it.</summary>
+    /// <summary>Whether it is published at the end, as far as is known. Otherwise it waits until someone approves it. <see cref="Ending"/> says it in words, with what isn't certain.</summary>
     public bool Publishes { get; init; }
+
+    /// <summary>What comes at the end, as a sentence: published at once, or waiting for approval, and why. Empty when there is nothing to do.</summary>
+    public string Ending { get; init; } = "";
 
     /// <summary>Whether a changeset from an earlier push already waits for approval. <see cref="Review.NothingToDo"/> says so, and the preview has the page to approve it on.</summary>
     public bool Waits { get; init; }

@@ -320,6 +320,7 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
         [
             .. restored.Is ? [new OperationAction("Adopt database", new OperationCall(Adopt.Name, "{}"))] : (OperationAction[])[],
             Action("Pull", SyncPull.Name, "{}"), Action("Fetch files", FetchFiles.Name, "{}"),
+            .. PushAction.For(restored.Is, takes: true),
         ];
         return SyncListing.Read(sources.RootElement, status.RootElement, actions: actions);
     }

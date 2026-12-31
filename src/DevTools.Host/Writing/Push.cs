@@ -27,7 +27,7 @@ internal sealed partial class Writer
             throw Refuse($"{from} and {to} have the same address, so there is nothing to push.");
         }
         var found = await PusherAsync(ct).ConfigureAwait(false);
-        var (there, target, sources) = await KnowAsync(feed, ct).ConfigureAwait(false);
+        var (there, target, sources, access) = await KnowAsync(feed, ct).ConfigureAwait(false);
         RequireOwn(there, from);
         RequireOwn(target, to);
         if (there.Id == target.Id)
@@ -37,6 +37,7 @@ internal sealed partial class Writer
         }
 
         using var known = sources;
+        using var rights = access;
         var last = Stepping.Items(known.RootElement, "items").FirstOrDefault(s => JsonValues.String(s, "direction") == "push"
             && s.TryGetProperty("environment", out var e) && e.ValueKind == JsonValueKind.Object && JsonValues.GuidOf(e, "id") == there.Id);
         var cursor = last.ValueKind == JsonValueKind.Object ? JsonValues.String(last, "cursor") : null;
@@ -74,7 +75,7 @@ internal sealed partial class Writer
         }
         using var ended = json;
 
-        var shown = new PushShown(feed, there, environmentKind, choice, pages, reading.AtEnd, ending, json.RootElement, pending?.Id, pending?.Waits == true, cursor is not null, session.BaseUrl);
+        var shown = new PushShown(feed, there, environmentKind, rights.RootElement, choice, pages, reading.AtEnd, ending, json.RootElement, pending?.Id, pending?.Waits == true, cursor is not null, session.BaseUrl);
         var uploader = shown.Pages.Any(p => p.Files.Count > 0) ? await UploaderAsync(ct).ConfigureAwait(false) : null;
         var token = answer.Header("Aronia-Confirm-Token");
         return new Checked
@@ -129,8 +130,8 @@ internal sealed partial class Writer
             ? found : throw Refuse($"{environment.Name} takes pushes in a way that this version doesn't know.");
     }
 
-    /// <summary>Asks both who they are, and the target how far earlier pushes have come.</summary>
-    private async Task<(Identity Source, Identity Target, JsonDocument Sources)> KnowAsync(SourceFeed feed, CancellationToken ct)
+    /// <summary>Asks both who they are, and the target how far earlier pushes have come and what this person may do now.</summary>
+    private async Task<(Identity Source, Identity Target, JsonDocument Sources, JsonDocument Access)> KnowAsync(SourceFeed feed, CancellationToken ct)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         async Task<Identity> TargetAsync()
@@ -138,9 +139,9 @@ internal sealed partial class Writer
             using var status = await session.GetJsonAsync($"{CallRequest.Api}status", stop.Token).ConfigureAwait(false);
             return Identity.Of(status.RootElement);
         }
-        var (source, target, sources) = (feed.StatusAsync(stop.Token), TargetAsync(), session.GetJsonAsync($"{CallRequest.Api}sync/sources", stop.Token));
-        await AllAsync(stop, source, target, sources).ConfigureAwait(false);
-        return (await source.ConfigureAwait(false), await target.ConfigureAwait(false), await sources.ConfigureAwait(false));
+        var (source, target, sources, access) = (feed.StatusAsync(stop.Token), TargetAsync(), session.GetJsonAsync($"{CallRequest.Api}sync/sources", stop.Token), session.GetJsonAsync($"{CallRequest.Api}access", stop.Token));
+        await AllAsync(stop, source, target, sources, access).ConfigureAwait(false);
+        return (await source.ConfigureAwait(false), await target.ConfigureAwait(false), await sources.ConfigureAwait(false), await access.ConfigureAwait(false));
     }
 
     private static void RequireOwn(Identity identity, string name)
@@ -427,7 +428,7 @@ internal sealed class Pushing : Stepping
         }
         else if (Number > 0 && step is Outcome.Refused { Problem: { Hint: null } p })
         {
-            step = new Outcome.Refused(new DevToolsException(p.Failure, p.Message, AfterFailure, p.InnerException) { Errors = p.Errors, NeedsAdmin = p.NeedsAdmin, AtSource = p.AtSource });
+            step = new Outcome.Refused(new DevToolsException(p.Failure, p.Message, AfterFailure, p.InnerException) { Errors = p.Errors, NeedsAdmin = p.NeedsAdmin, AtSource = p.AtSource, SignInAtSource = p.SignInAtSource });
         }
         return base.Ended(step);
     }

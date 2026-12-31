@@ -7,7 +7,7 @@ namespace Aronia.DevTools.Checks;
 /// <summary>What the demo gives for a push, which the views are made and checked with. The code between is the program's own.</summary>
 public class DemoPushChecks
 {
-    private static readonly DemoEnvironments Demo = new(new NoPace(), 200);
+    private static readonly DemoEnvironments Demo = new(new NoPace(), 200) { RestoredAt = null };
 
     private static async Task<(IWorkspace Workspace, ISource Source)> Open(string from, string to)
     {
