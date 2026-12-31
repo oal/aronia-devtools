@@ -5,12 +5,12 @@ namespace Aronia.DevTools.Demo;
 /// <summary>How slow the made-up hosts are. The checks replace it to decide when each answer comes.</summary>
 public class Pace
 {
-    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>changesets</c>, <c>changeset</c>, <c>check</c> or <c>run</c>.</param>
+    /// <param name="what"><c>list</c>, <c>open</c>, <c>signin</c>, <c>table</c>, <c>refresh</c>, <c>entry</c>, <c>references</c>, <c>history</c>, <c>listing</c>, <c>record</c>, <c>more</c>, <c>operations</c>, <c>operation</c>, <c>find</c>, <c>read</c>, <c>changesets</c>, <c>changeset</c>, <c>save</c>, <c>check</c> or <c>run</c>.</param>
     /// <param name="about">The environment, type or id that is asked for, with <c>@2</c> after it when it is read through the third changeset.</param>
     public virtual Task Wait(string what, string about, CancellationToken ct) => Task.Delay(what switch
     {
         "list" => 10, "open" => 350, "signin" => 2500, "table" => 120, "refresh" => 400, "entry" => 70, "references" => 160, "history" => 110, "listing" => 180, "record" => 90, "more" => 150,
-        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "changesets" => 110, "changeset" => 60, "check" => 140, "run" => 220, _ => 0,
+        "operations" => 120, "operation" => 40, "find" => 90, "read" => 90, "changesets" => 110, "changeset" => 60, "save" => 130, "check" => 140, "run" => 220, _ => 0,
     }, ct);
 
     /// <summary>Loads a table a bit at a time.</summary>
@@ -137,8 +137,16 @@ public sealed class DemoWorkspace(EnvironmentRef environment, string kind, DemoC
         var view = changeset is { } through ? Changesets.View(through) : null;
         await Ask("entry", At(id.ToString(), view), ct);
         var detail = content.Detail(id, locale);
-        return view is not null && content.Find(id) is var (type, row) ? view.Of(type, row, detail) : detail;
+        if (view is not null && content.Find(id) is var (type, row)) { detail = view.Of(type, row, detail); }
+        return detail with { Reading = new DemoReading(this, detail.FromSharedDraft ? null : changeset, view?.Revision ?? 0) };
     }
+
+    private DemoSaves? _saves;
+    /// <summary>Saves drafts, and has what a check needs to make one go wrong.</summary>
+    public DemoSaves Saves => LazyInitializer.EnsureInitialized(ref _saves, () => new DemoSaves(this, content, Ask, now));
+    public Task<EditTarget> EditAsync(Guid? changeset, string? typedName, CancellationToken ct) => Saves.EditAsync(changeset, typedName, ct);
+    public Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save, CancellationToken ct) => Saves.SaveAsync(target, save, ct);
+    public Task<SaveOutcome> AskAgainAsync(PendingSave save, CancellationToken ct) => Saves.AskAgainAsync(save, ct);
 
     public async Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null) { await Ask("references", id.ToString(), ct); return content.IncomingTo(id); }
     public async Task<IReadOnlyList<HistoryItem>> HistoryAsync(Guid id, CancellationToken ct) { await Ask("history", id.ToString(), ct); return content.History(id); }
