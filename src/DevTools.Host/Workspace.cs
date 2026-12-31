@@ -359,7 +359,7 @@ public sealed class Workspace : IWorkspace
         await ours.RefreshAsync(ct).ConfigureAwait(false);
     }
 
-    internal string? ActorId => _actorId;
+    public string? ActorId => _actorId;
 
     /// <summary>Whether it made the table, also one that it no longer keeps.</summary>
     internal bool Made(EntryTable table) => table.IsOf(this);
@@ -724,6 +724,8 @@ public sealed class Workspace : IWorkspace
     public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<string>? progress = null) => _writer.RunAsync(review, typedName, ct, progress);
 
     public Task<Review> CheckUploadAsync(string file, CancellationToken ct, IProgress<string>? progress = null) => _writer.CheckUploadAsync(file, ct, progress);
+
+    public Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct) => _writer.FindFileAsync(sha256, ct);
 
     public Task<FileAnswer> FileAsync(OperationCall call, CancellationToken ct) => _files.LookAsync(call, ct);
 

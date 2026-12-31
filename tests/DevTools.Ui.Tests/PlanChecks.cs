@@ -30,15 +30,16 @@ public class PlanChecks
         public IDevRun Dev(Project project) => inner.Dev(project);
         public Task<SetupReport> CheckSetupAsync(Project project, EnvironmentRef environment, CancellationToken ct) => inner.CheckSetupAsync(project, environment, ct);
         public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) => inner.WhyNot(project, workspace, work);
-        public async Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct)
+        public async Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct, bool publish = true)
         {
             lock (Plans) { Plans.Add(plan); }
             // As a host side that has its answer when the person stops: the review was made all the same.
-            var review = await inner.CheckAsync(project, workspace, work, plan, CancellationToken.None);
+            var review = await inner.CheckAsync(project, workspace, work, plan, CancellationToken.None, publish);
             lock (Plans) { Made.Add(review); }
             return review;
         }
-        public Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null) { lock (Plans) { Ran.Add(review); } return inner.RunAsync(review, ct, progress); }
+        public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<WorkStep>? progress = null) { lock (Plans) { Ran.Add(review); } return inner.RunAsync(review, typedName, ct, progress); }
+        public Task<Review> SendFilesAsync(Review review, string? typedName, CancellationToken ct) => inner.SendFilesAsync(review, typedName, ct);
         public void Leave(Review review) { lock (Plans) { Left.Add(review); } inner.Leave(review); }
 
         /// <summary>Each review that was made was left, and once.</summary>

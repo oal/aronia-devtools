@@ -37,6 +37,12 @@ public sealed class DevToolsException(Failure failure, string message, string? h
     /// <summary>Whether signing in again with admin rights is what it takes.</summary>
     public bool NeedsAdmin { get; init; }
 
+    /// <summary>
+    /// Whether the host refused a plan because publishing it needs a person's approval. <see cref="IProjects.CheckAsync"/> can then be asked again without
+    /// publishing.
+    /// </summary>
+    public bool NeedsApproval { get; init; }
+
     /// <summary>Whether what wasn't found is the changeset that content was read through, and not the entry.</summary>
     public bool ChangesetGone { get; init; }
 
@@ -53,6 +59,9 @@ public interface IWorkspace : IDisposable
     string EnvironmentKind { get; }
     string HostVersion { get; }
     string Actor { get; }
+
+    /// <summary>The person's id at the host, since two can have the same name. Null when it isn't known.</summary>
+    string? ActorId => null;
     IReadOnlyList<string> Locales { get; }
     IReadOnlyList<TypeInfo> Types { get; }
     IReadOnlyList<Site> Sites { get; }
@@ -108,6 +117,9 @@ public interface IWorkspace : IDisposable
     /// <see cref="Section.Note"/> says so: <see cref="MoreAsync"/> is for listings only.
     /// </summary>
     Task<RecordDetail> ReadAsync(OperationCall call, CancellationToken ct);
+
+    /// <summary>The file with this SHA-256 (in small letters) as the host has it, or null when it hasn't. Only asks.</summary>
+    Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct) => throw new DevToolsException(Failure.Refused, "This host can't be asked for its files.");
 
     /// <summary>
     /// Asks for a dry run of an operation that writes, and gives what it showed for a person to agree to. Throws <see cref="DevToolsException"/>, with

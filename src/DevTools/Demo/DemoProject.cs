@@ -30,11 +30,15 @@ namespace Aronia.DevTools.Demo;
 /// <item><c>reset-lost</c>: a reset without an answer, which is done when it is asked for again.</item>
 /// <item><c>reset-admin</c>: a reset that needs admin rights.</item>
 /// <item><c>files-changed</c>: files that change between the check and the run.</item>
+/// <item><c>files-missing</c>: a plan with files that staging and production don't have. They are sent once for each window.</item>
+/// <item><c>files-stop</c>: the same, and the first sending breaks off.</item>
+/// <item><c>other-person</c>: a CLI that is signed in to staging and production as another person.</item>
+/// <item><c>needs-approval</c>: a plan that staging and production refuse to publish without an approval, and take without publishing.</item>
 /// </list>
 /// <see cref="Pace"/> is asked with <c>what</c>: <c>project</c> (about: folder), <c>setup</c> (about: environment),
 /// <c>dev</c> (about: <c>start</c>, <c>saved</c>, <c>running</c> or <c>crash</c>), <c>stop</c> (about: project name) and
-/// <c>abandon</c> (about: project name). The work with its content asks with <c>check</c> (about: <c>seed</c>, <c>plan</c>, <c>reset</c> or <c>write</c>) and
-/// <c>run</c> (about: <c>files</c>, and then <c>plan</c>, <c>write</c>, or <c>reset</c> and <c>seed</c>).
+/// <c>abandon</c> (about: project name). The work with its content asks with <c>check</c> (about: <c>seed</c>, <c>plan</c>, <c>reset</c> or <c>write</c>), with
+/// <c>upload</c> (about: <c>files</c>) when a plan's files are sent, and with <c>run</c> (about: <c>files</c>, and then <c>plan</c>, <c>write</c>, or <c>reset</c> and <c>seed</c>).
 /// A folder outside <c>/projects</c> gives <c>example</c>, so that no real path is ever shown.
 /// </summary>
 public sealed class DemoProjects(Pace? pace = null) : IProjects
@@ -61,6 +65,10 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
     public const string ResetLostFolder = "reset-lost";
     public const string ResetAdminFolder = "reset-admin";
     public const string FilesChangedFolder = "files-changed";
+    public const string FilesMissingFolder = "files-missing";
+    public const string FilesStopFolder = "files-stop";
+    public const string OtherPersonFolder = "other-person";
+    public const string NeedsApprovalFolder = "needs-approval";
     public const string ToolVersion = "0.4.0";
 
     private readonly Pace _pace = pace ?? new();
@@ -171,11 +179,17 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
 
     public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) =>
         project.Tool is null ? project.ToolProblem?.Message ?? "No aronia CLI was found for this project."
+        : workspace is not null && work == ProjectWork.ApplyPlan ? project.Environments.Any(e => e.Url == workspace.Environment.Url) ? null : "The environment that is open isn't one of the project's."
         : workspace is null || workspace.Environment.Url != project.Dev?.Address ? "The project's local environment isn't open."
         : !workspace.Environment.Url.IsLoopback || workspace.EnvironmentKind is not ("development" or "test") ? "This is only done in a development environment on this machine."
         : work != ProjectWork.ApplyPlan && project.Seed is null ? "The project has no seed." : null;
 
-    public async Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct)
+    /// <summary>The hosts that have been sent the plan's files.</summary>
+    private readonly HashSet<Uri> _sent = [];
+    private bool _broke;
+    private static readonly PlanFile[] Missing = [new("files/harbour-lights.jpg", 4_812_390), new("files/old-map-of-the-coast.png", 18_220_114), new("files/bread/a-short-history-of-rye-bread.pdf", 962_004)];
+
+    public async Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct, bool publish = true)
     {
         if (WhyNot(project, workspace, work) is { } why) { throw new DevToolsException(Failure.Refused, why); }
         var kind = KindOf(project);
@@ -187,9 +201,62 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
             throw new DevToolsException(Failure.Refused, "A reset needs admin rights, and you are signed in without them.", "Sign in with admin rights, then check the reset again.") { NeedsAdmin = true };
         }
         if (kind == SeedBrokenFolder && seed && work != ProjectWork.WriteSeed) { throw Broken(); }
-        var review = Made(project, workspace, work, kind);
+        // As the host side has it: elsewhere the person is compared and the files are asked about.
+        var elsewhere = !workspace.Environment.Url.IsLoopback || workspace.EnvironmentKind is not ("development" or "test");
+        var name = workspace.Environment.Name;
+        if (elsewhere && kind == OtherPersonFolder)
+        {
+            throw new DevToolsException(Failure.Refused, $"The project's CLI is signed in to {workspace.Environment.Url.Authority} as Jon Sample (aronia-cli), and this window as {workspace.Actor}. A plan is only applied there when both are the same person.",
+                $"Sign in as the same person with dotnet aronia login --env {name}");
+        }
+        bool lacks;
+        lock (_sent) { lacks = elsewhere && kind is FilesMissingFolder or FilesStopFolder && !_sent.Contains(workspace.Environment.Url); }
+        var review = lacks ? Files(project, workspace, kind, publish) : Tried(project, workspace, work, kind, elsewhere, publish);
         Interlocked.Increment(ref _open);
         return review;
+    }
+
+    public async Task<Review> SendFilesAsync(Review review, string? typedName, CancellationToken ct)
+    {
+        if (review is not DemoWork { Sends.Count: > 0, Left: false } mine) { throw new DevToolsException(Failure.Refused, "The review was left, or its files were sent. Check the plan again."); }
+        if (mine.Consent == Consent.Name && typedName != mine.Environment.Name) { throw new DevToolsException(Failure.Refused, $"Type the environment's name, {mine.Environment.Name}, to agree to this. Nothing was sent."); }
+        await _pace.Wait("upload", "files", ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (mine.Kind == FilesStopFolder && !_broke)
+        {
+            _broke = true;
+            throw new DevToolsException(Failure.Unreachable, "The connection closed while the files were sent.", "Send them again. Those that the host has aren't sent twice.");
+        }
+        lock (_sent) { _sent.Add(mine.Environment.Url); }
+        var plan = Tried(mine.Project!, mine.Workspace!, ProjectWork.ApplyPlan, mine.Kind, true, mine.Publish, sent: mine.Sends.Count);
+        Interlocked.Increment(ref _open);
+        return plan;
+    }
+
+    private DemoWork Files(Project project, IWorkspace workspace, string kind, bool publish)
+    {
+        var operation = new Operation(HostFiles.Upload, "Sends the plan's files that the host doesn't have.", Effect.Write, []);
+        var bytes = Missing.Sum(f => f.Size);
+        return new DemoWork
+        {
+            Number = 0, Kind = kind, Work = ProjectWork.ApplyPlan, Environment = workspace.Environment, EnvironmentKind = workspace.EnvironmentKind,
+            Project = project, Workspace = workspace, Publish = publish, Sends = Missing,
+            Operation = operation, Call = new OperationCall(operation.Name, "{}"), Consent = Consents.For(workspace.EnvironmentKind, workspace.Environment.Url, operation),
+            Preview = new RecordDetail("", operation.Name, null, [new("files", new($"{Missing.Length}", Missing.Length)), new("bytes", new($"{bytes}", bytes))],
+                [new RecordsSection("files", "Files", [new("file", ColumnKind.Text), new("bytes", ColumnKind.Number)], [.. Missing.Select(f => new Record(null, [new Value(f.Name), new Value($"{f.Size}", f.Size)]))]) { Total = Missing.Length }], "{}"),
+            Until = DateTimeOffset.UtcNow.AddMinutes(10),
+            NotShown = ["The plan can't be tried before the host has these files. The plan has a review of its own after that.", "The host removes files that nothing uses after a day."],
+        };
+    }
+
+    private DemoWork Tried(Project project, IWorkspace workspace, ProjectWork work, string kind, bool elsewhere, bool publish, int sent = 0)
+    {
+        if (elsewhere && publish && kind == NeedsApprovalFolder)
+        {
+            throw new DevToolsException(Failure.Refused, "Publishing the plan's changeset needs a person's approval: this environment needs a person's approval for every publish.",
+                "Apply the plan without publishing, request a review of its changeset, and have a person approve and publish it.") { NeedsApproval = true };
+        }
+        return Made(project, workspace, work, kind, elsewhere, publish, sent);
     }
 
     private static DevToolsException Broken() => new(Failure.Refused, "The seed has 40 problems.", "Correct the plan, then check it again.")
@@ -213,16 +280,16 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
 
     private static Guid Id(int number, int index) => new(0x0195f3b0, (short)number, 0x7c3d, [0x8e, 0x4f, 0x5a, 0x6b, 0x7c, 0x8d, (byte)(index >> 8), (byte)index]);
 
-    private static RecordDetail Applied(string kind, int number, bool dryRun, bool emptied = false) => Answers.Read("plans.apply", kind switch
+    private static RecordDetail Applied(string kind, int number, bool dryRun, bool emptied = false, bool publish = true) => Answers.Read("plans.apply", kind switch
     {
         // After a reset nothing of the seed is there yet.
         _ when emptied => PlanJson(number, dryRun, ("create", "created", 40)),
         PlanSameFolder => PlanJson(number, dryRun, ("create", "unchanged", 14)),
         PlanDeletesFolder => PlanJson(number, dryRun, ("delete", "deleted", 3), ("unpublish", "unpublished", 2), ("set", "updated", 4), ("create", "unchanged", 9)),
         _ => PlanJson(number, dryRun, ("create", "created", 5), ("create", "updated", 3), ("move", "moved", 1), ("create", "unchanged", 31)),
-    });
+    } is var json && publish ? json : json.Replace("\"published\":true", "\"published\":false", StringComparison.Ordinal));
 
-    private DemoWork Made(Project project, IWorkspace workspace, ProjectWork work, string kind)
+    private DemoWork Made(Project project, IWorkspace workspace, ProjectWork work, string kind, bool elsewhere, bool publish, int sent)
     {
         var number = Interlocked.Increment(ref _reviews);
         var address = workspace.Environment.Url;
@@ -236,13 +303,13 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
                 {"valid":true,"steps":2400,"problemCount":0,"warnings":[{"code":"localeIgnored","path":"/steps/3","message":"The step sets only fields that are the same in every language, so its locale says nothing."}],
                 "notChecked":[{"what":"Whether the entries that the plan refers to are there"},{"what":"Whether the routes are free"}]}
                 """), true),
-            _ => (Apply(), Applied(kind, number, dryRun: true), kind == PlanDeletesFolder),
+            _ => (Apply(), Applied(kind, number, dryRun: true, publish: publish), kind == PlanDeletesFolder),
         };
         return new DemoWork
         {
             Number = number, Kind = kind, Work = work, Environment = workspace.Environment, EnvironmentKind = workspace.EnvironmentKind,
             Operation = operation, Call = new OperationCall(operation.Name, "{}"), Preview = preview, Consent = Consents.For(workspace.EnvironmentKind, address, operation, deletes),
-            Until = DateTimeOffset.UtcNow.AddMinutes(10),
+            Until = DateTimeOffset.UtcNow.AddMinutes(10), Publish = publish,
             WritesTo = work == ProjectWork.WriteSeed ? Path.GetDirectoryName(project.Seed) : null,
             Files = work == ProjectWork.WriteSeed ? preview.Sections.OfType<LinesSection>().Count() : 0,
             NothingToDo = kind != PlanSameFolder ? null : work switch { ProjectWork.ApplyPlan => "This plan changes nothing.", ProjectWork.WriteSeed => "The seed already says this.", _ => null },
@@ -252,10 +319,13 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
                 ProjectWork.WriteSeed when kind == PlanSameFolder => [],
                 ProjectWork.WriteSeed => ["These files are overwritten. What isn't in git or in another copy can't be brought back.", "What is only in a changeset isn't included."],
                 _ when kind == PlanLargeFolder => ["The plan is too large to try. Its form was checked, and not what it does to the content."],
+                _ when sent > 0 => [.. Unpublished(), $"{sent} files were sent to try the plan. The host removes files that nothing uses after a day."],
+                _ when elsewhere || !publish => Unpublished(),
                 _ when kind == PlanSameFolder => [],
                 _ => ["The plan's files were uploaded to try it. They stay there."],
             },
         };
+        string[] Unpublished() => publish ? [] : ["Nothing is published, whatever the plan says. Its changeset stays open."];
         static Operation Apply() => new("plans.apply", "Apply a plan: write its steps into one changeset, and publish it when the plan says so.", Effect.Write, []);
     }
 
@@ -289,11 +359,13 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
         return new RecordDetail("", "export", null, [new("entries", new("214", 214))], files, """{"entries":214}""");
     }
 
-    public async Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null)
+    public async Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<WorkStep>? progress = null)
     {
         if (review is not DemoWork mine || mine.Left) { return new Outcome.Refused(new DevToolsException(Failure.Refused, "This review was left. Check again.")); }
         if (mine.NothingToDo is { } nothing) { return new Outcome.Refused(new DevToolsException(Failure.Refused, nothing)); }
+        if (mine.Sends.Count > 0) { return new Outcome.Refused(new DevToolsException(Failure.Refused, "This review is of the plan's files, and not of the plan. Nothing was done.")); }
         var name = mine.Environment.Name;
+        if (mine.Consent == Consent.Name && typedName != name) { return new Outcome.Refused(new DevToolsException(Failure.Refused, $"Type the environment's name, {name}, to agree to this. Nothing was sent.")); }
         // Cancelling ends no waiting that is held, so each step looks for it afterwards.
         async Task<bool> Step(string what, string doing, string ifStopped)
         {
@@ -341,7 +413,7 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
             }) { SeedNotApplied = true };
         }
         return mine.Kind == PlanLargeFolder ? new Outcome.Done(Answers.Read("plans.apply", """{"changeset":null,"steps":[],"published":false,"dryRun":false}"""), Run: Id(mine.Number, 999))
-            : new Outcome.Done(Applied(mine.Kind, mine.Number, dryRun: false, emptied: seeds), Repeated: mine.Asked && !seeds);
+            : new Outcome.Done(Applied(mine.Kind, mine.Number, dryRun: false, emptied: seeds, publish: mine.Publish), Repeated: mine.Asked && !seeds);
     }
 
     public void Leave(Review review)
@@ -355,6 +427,9 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
     {
         public required int Number { get; init; }
         public required string Kind { get; init; }
+        public Project? Project { get; init; }
+        public IWorkspace? Workspace { get; init; }
+        public bool Publish { get; init; } = true;
         public bool Started { get; set; }
         public bool Emptied { get; set; }
         public bool Asked { get; set; }

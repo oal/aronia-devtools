@@ -58,8 +58,9 @@ public class ProjectChecks
         public IDevRun Dev(Project project) => inner.Dev(project);
         public Task<SetupReport> CheckSetupAsync(Project project, EnvironmentRef environment, CancellationToken ct) => inner.CheckSetupAsync(project, environment, ct);
         public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) => inner.WhyNot(project, workspace, work);
-        public Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct) => inner.CheckAsync(project, workspace, work, plan, ct);
-        public Task<Outcome> RunAsync(Review review, CancellationToken ct, IProgress<WorkStep>? progress = null) => inner.RunAsync(review, ct, progress);
+        public Task<Review> CheckAsync(Project project, IWorkspace workspace, ProjectWork work, string? plan, CancellationToken ct, bool publish = true) => inner.CheckAsync(project, workspace, work, plan, ct, publish);
+        public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<WorkStep>? progress = null) => inner.RunAsync(review, typedName, ct, progress);
+        public Task<Review> SendFilesAsync(Review review, string? typedName, CancellationToken ct) => inner.SendFilesAsync(review, typedName, ct);
         public void Leave(Review review) => inner.Leave(review);
     }
 

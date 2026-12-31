@@ -65,7 +65,7 @@ internal sealed partial class Writer
     }
 
     /// <summary>The file as the host has it, by the hash of what it keeps or of what was sent. Null when it hasn't.</summary>
-    private async Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct)
+    public async Task<HostFile?> FindFileAsync(string sha256, CancellationToken ct)
     {
         try
         {

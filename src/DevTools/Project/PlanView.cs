@@ -143,7 +143,8 @@ public sealed class PlanView : UserPanel, IWorkHelp
 
     /// <summary>Why something can't be done now, or null when it can.</summary>
     private string? Why(ProjectWork work, bool seed) => _project is not { } project ? "No project is open."
-        : _projects.WhyNot(project, _workspace, work) ?? (seed && project.Seed is null ? "The project has no seed." : null);
+        // A plan elsewhere needs the page about its files, which isn't here yet. Until then it is offered where the seed can be written.
+        : (work == ProjectWork.ApplyPlan ? _projects.WhyNot(project with { Seed = project.Seed ?? "" }, _workspace, ProjectWork.WriteSeed) : null) ?? _projects.WhyNot(project, _workspace, work) ?? (seed && project.Seed is null ? "The project has no seed." : null);
 
     public bool Can(ProjectWork work, bool seed) => _project is not null && !Closing && Stage is not (PlanStage.Checking or PlanStage.Running) && Why(work, seed) is null;
 
@@ -225,7 +226,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
             }, CancellationToken.None);
             if (mine != _checking) { _projects.Leave(review); return; }
             (_checking, _review) = (null, review);
-            Turn(PlanStage.Review, new ReviewView(review, this, _doubts.Contains(job.Work), typed => _ = RunAsync(job), Back, () => Again(job), job.Title, Shown(job.Plan)));
+            Turn(PlanStage.Review, new ReviewView(review, this, _doubts.Contains(job.Work), typed => _ = RunAsync(job, typed), Back, () => Again(job), job.Title, Shown(job.Plan)));
             if (!IsEffectivelyVisible) { _frame.Say($"{job.Title}: the review is ready"); }
         }
         catch (Exception e)
@@ -261,7 +262,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
     private sealed class Told(Action<WorkStep> tell) : IProgress<WorkStep> { public void Report(WorkStep value) => tell(value); }
 
     /// <summary>Does what the person agreed to. The same review runs again after an answer that never came.</summary>
-    private async Task RunAsync(Job job)
+    private async Task RunAsync(Job job, string? typed)
     {
         if (_review is not { } review || Stage is not (PlanStage.Review or PlanStage.Outcome) || Closing) { return; }
         var (waiting, ended) = (_waiting = new(), _ended = new(TaskCreationOptions.RunContinuationsAsynchronously));
@@ -269,7 +270,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
         Turn(PlanStage.Running, Waiting(job.Running, StopWaiting));
         var told = new Told(step => Dispatcher.UIThread.Post(() => { if (_waiting == waiting) { _step = step; Tell(); } }));
         Outcome outcome;
-        try { outcome = await Task.Run(() => _projects.RunAsync(review, waiting.Token, told), CancellationToken.None); }
+        try { outcome = await Task.Run(() => _projects.RunAsync(review, typed, waiting.Token, told), CancellationToken.None); }
         // A failure is an outcome by the contract. One that comes otherwise says nothing of what was done.
         catch (Exception e) { outcome = new Outcome.Unknown(e is OperationCanceledException ? "The waiting stopped before there was an answer." : e.Message); }
         _waiting = null;
@@ -285,7 +286,7 @@ public sealed class PlanView : UserPanel, IWorkHelp
             Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, run => { if (Same(job)) { _frame.Run(new("runs.get", $"{{\"run\":\"{run}\"}}")); } }, _ => { }, _frame.Browse, job.Title, Seed),
             Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, false, Back, SignIn, r.SeedNotApplied, Seed),
             Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, false, Back, () => Again(job), job.Work),
-            Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, _review is null ? null : () => _ = RunAsync(job), job.Title),
+            Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, _review is null ? null : () => _ = RunAsync(job, typed), job.Title),
             _ => throw new InvalidOperationException(),
         });
         if (!IsEffectivelyVisible) { _frame.Say($"{job.Title}: {Outcome?.Heading}"); }
