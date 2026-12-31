@@ -187,10 +187,10 @@ public sealed class PlanView : UserPanel, IWorkHelp
         _allowed(() => { if (Can(work, seed)) { run(); } });
     }
 
-    /// <summary>Whether a file is in a folder whose links are resolved, when its own are too.</summary>
+    /// <summary>Whether a file is in a folder, when the links of both are resolved.</summary>
     private static bool Inside(string path, string folder)
     {
-        try { return Real(Path.GetFullPath(path), 0).StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal); }
+        try { return Real(Path.GetFullPath(path), 0).StartsWith(Path.TrimEndingDirectorySeparator(Real(Path.GetFullPath(folder), 0)) + Path.DirectorySeparatorChar, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
         static string Real(string path, int deep)
         {

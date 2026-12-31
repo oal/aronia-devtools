@@ -99,7 +99,7 @@ same form for an entry's other languages, with the text to translate over each f
 "Review", or Ctrl+S, asks the host what would happen. What the host refuses or warns about stands at its field. The entry goes into a changeset as a draft, by the same rules as a save, and
 then it is open in the drawer and selected in the grid. Escape closes the form, and what you wrote in it is there when you open it again.
 
-F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd takes the place of Ctrl.
+F1 lists every shortcut, and Ctrl+P runs any command by name. On macOS, Cmd takes the place of Ctrl, except in Control+Space.
 
 ## The other places
 

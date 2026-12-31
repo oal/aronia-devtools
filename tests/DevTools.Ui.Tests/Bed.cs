@@ -18,9 +18,20 @@ public static class TestApp
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure(() => new App()).UseSkia().UseHarfBuzz().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
     private static readonly HeadlessUnitTestSession Session = HeadlessUnitTestSession.StartNew(typeof(TestApp), AvaloniaTestIsolationLevel.PerAssembly);
 
+    /// <summary>Without a screen, text boxes have the keys of Windows and Linux on macOS too. The real window has these.</summary>
+    private static void UseKeysOfMac()
+    {
+        const KeyModifiers command = KeyModifiers.Meta;
+        var keys = Application.Current!.PlatformSettings!.HotkeyConfiguration;
+        (keys.CommandModifiers, keys.WholeWordTextActionModifiers) = (command, KeyModifiers.Alt);
+        (keys.SelectAll, keys.Copy, keys.Cut, keys.Paste) = ([new(Key.A, command)], [new(Key.C, command)], [new(Key.X, command)], [new(Key.V, command)]);
+        (keys.Undo, keys.Redo) = ([new(Key.Z, command)], [new(Key.Z, command | KeyModifiers.Shift)]);
+    }
+
     /// <summary>Runs a check on the UI thread, with a window over made-up environments.</summary>
     public static Task Run(Func<Bed, Task> check, HeldPace? pace = null, Settings? settings = null, Uri? environment = null, (int, int)? size = null, IEnvironments? environments = null, bool uncounted = false, IProjects? projects = null) => Session.Dispatch(async () =>
     {
+        if (OperatingSystem.IsMacOS()) { UseKeysOfMac(); }
         settings ??= Settings.Load(null);
         settings.Environment ??= (environment ?? DemoEnvironments.Local).AbsoluteUri;
         if (size is { } s) { (settings.Width, settings.Height) = s; }
