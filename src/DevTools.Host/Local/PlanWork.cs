@@ -82,6 +82,10 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         public required Moment Made;
         public readonly Lock Lock = new();
 
+        /// <summary>Elsewhere: the files that the plan names, and the hashes of those that a person agreed to send. The CLI sends what the host lacks when it applies, too.</summary>
+        public IReadOnlyList<PlanCopy.Original> Named = [];
+        public IReadOnlySet<string> Agreed = new HashSet<string>();
+
         /// <summary>The run that goes on, or the latest one.</summary>
         public Task<Outcome>? Run;
         public bool Left;
@@ -396,7 +400,9 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         var missing = await MissingAsync(workspace, named, ct).ConfigureAwait(false);
         if (missing.Count == 0)
         {
-            return await CheckApplyAsync(project, workspace, copy, publish, who, 0, ct).ConfigureAwait(false);
+            var plan = await CheckApplyAsync(project, workspace, copy, publish, who, 0, ct).ConfigureAwait(false);
+            plan.Named = named;
+            return plan;
         }
         var operation = new Operation(HostFiles.Upload, "Sends the plan's files that the host doesn't have.", Effect.Write, []);
         var bytes = missing.Sum(f => f.Size);
@@ -451,13 +457,21 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         }
         await SameHostAsync(workspace, ct).ConfigureAwait(false);
         var who = await SamePersonAsync(project, workspace, ct).ConfigureAwait(false);
-        // The CLI sends whatever the host lacks when it runs, and a person has only agreed to those that were listed.
-        var missing = await MissingAsync(workspace, review.Named, ct).ConfigureAwait(false);
-        if (missing.FirstOrDefault(f => !review.Agreed.Contains(f.Hash)) is { } other)
-        {
-            throw Refuse($"The host no longer has {ProjectReader.Safe(other.Name)}, which wasn't among the files. Nothing was sent. Check again.");
-        }
-        return await CheckApplyAsync(project, workspace, copy, review.Publish, who, missing.Count, ct).ConfigureAwait(false);
+        var missing = await AgreedAsync(workspace, review.Named, review.Agreed, ct).ConfigureAwait(false);
+        var plan = await CheckApplyAsync(project, workspace, copy, review.Publish, who, missing.Count, ct).ConfigureAwait(false);
+        (plan.Named, plan.Agreed) = (review.Named, review.Agreed);
+        return plan;
+    }
+
+    /// <summary>
+    /// The files that the host lacks now. The CLI sends whatever that is when it runs, and a person has only agreed to those that were listed, so any other
+    /// is refused.
+    /// </summary>
+    private static async Task<IReadOnlyList<PlanCopy.Original>> AgreedAsync(IWorkspace workspace, IReadOnlyList<PlanCopy.Original> named, IReadOnlySet<string> agreed, CancellationToken ct)
+    {
+        var missing = await MissingAsync(workspace, named, ct).ConfigureAwait(false);
+        return missing.FirstOrDefault(f => !agreed.Contains(f.Hash)) is { } other
+            ? throw Refuse($"The host no longer has {ProjectReader.Safe(other.Name)}, and nobody has agreed to send it. Nothing was sent. Check again.") : missing;
     }
 
     /// <param name="who">As the CLI's answers name the person in the window. Null on this machine, where another person is only said.</param>
@@ -970,6 +984,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
                 {
                     // Also before it is sent again: the host knows the key only from the person who sent it.
                     await SamePersonAsync(review.Project, review.Workspace, ct).ConfigureAwait(false);
+                    await AgreedAsync(review.Workspace, review.Named, review.Agreed, ct).ConfigureAwait(false);
                 }
                 catch (DevToolsException e)
                 {

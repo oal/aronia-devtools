@@ -61,4 +61,20 @@ public sealed partial class PlanWorkTests
         Assert.Contains(says, (await RefusedAsync(() => CheckAsync(ProjectWork.ApplyPlan))).Message, StringComparison.Ordinal);
         Assert.Equal("who", Order());
     }
+
+    [Fact]
+    public async Task A_file_that_the_host_drops_after_the_check_is_not_sent_with_the_plan()
+    {
+        GoLive();
+        Has("A", "B");
+        var plan = await CheckAsync(ProjectWork.ApplyPlan);
+        _host.Files.Remove(Hash("B"));
+        var refused = Assert.IsType<Outcome.Refused>(await RunAsAsync(plan, "live"));
+        Assert.Contains("files/b.png", refused.Problem.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("apply", Order(), StringComparison.Ordinal);
+
+        // One that was agreed to a moment ago may go again.
+        var files = await CheckAsync(ProjectWork.ApplyPlan);
+        Assert.IsType<Outcome.Done>(await RunAsAsync(await SendAsync(files), "live"));
+    }
 }
