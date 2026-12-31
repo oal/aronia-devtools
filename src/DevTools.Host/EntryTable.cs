@@ -263,7 +263,7 @@ internal sealed class EntryTable : ITable, IDisposable
             }
             var key = UniqueKey(field.Key, used);
             var index = list.Count;
-            list.Add(new EntryColumn(this, index, key, MapKind(field.Kind)));
+            list.Add(new EntryColumn(this, index, key, MapKind(field.Kind), DateData.ShapeOf(field.Kind)));
             _fieldColumns[i] = index;
         }
         _updatedAtColumn = list.Count;
@@ -1211,7 +1211,7 @@ internal sealed class EntryTable : ITable, IDisposable
                     }
                     break;
                 case DateData date:
-                    if (JsonValues.Ticks(value) is var ticks && ticks != 0)
+                    if (date.Read(value) is var ticks && ticks != 0)
                     {
                         date.Set(row, ticks);
                     }
@@ -1382,7 +1382,7 @@ internal sealed class EntryTable : ITable, IDisposable
                     state.Columns[index] = new NumberData(state.Detailed);
                     break;
                 case ColumnKind.Date:
-                    state.Columns[index] = new DateData(state.Detailed, field.Kind != "date");
+                    state.Columns[index] = new DateData(state.Detailed, DateData.ShapeOf(field.Kind));
                     break;
                 case ColumnKind.Boolean:
                     state.Columns[index] = new BoolData(state.Detailed);
@@ -1401,7 +1401,7 @@ internal sealed class EntryTable : ITable, IDisposable
                     break;
             }
         }
-        state.Columns[_updatedAtColumn] = new DateData(null, withTime: true);
+        state.Columns[_updatedAtColumn] = new DateData(null, TimeShape.Moment);
         state.Columns[_updatedByColumn] = new TextData(null, refs: false);
         state.Columns[_siteColumn] = new TextData(null, refs: false);
         state.Columns[_localesColumn] = new TextData(null, refs: false);

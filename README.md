@@ -35,6 +35,9 @@ article status:changed,draft words>1000 author:moe -kind:news no:hero sort:-upda
 | `-term` | that the term leaves out |
 | `sort:field`, `sort:-field` | all of them, first first or last first |
 
+Times are shown in this computer's time zone, and a day or a time in the query is in it too. A date without a time is the same everywhere. An operation's form says which
+time is sent, in UTC.
+
 Tab completes a suggestion, and Up in an unedited line brings back earlier queries. Each column shows its commonest values or a histogram, and a
 click on one filters by it. Columns can be sorted, resized, fitted, moved and hidden, and are kept for each type.
 

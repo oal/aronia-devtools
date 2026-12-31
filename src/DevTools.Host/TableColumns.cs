@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools.Host;
@@ -212,20 +213,16 @@ internal sealed class NumberData : FieldColumnData
 
 internal sealed class DateData : FieldColumnData
 {
-    public const string DateFormat = "yyyy-MM-dd";
-    public const string DateTimeFormat = "yyyy-MM-dd HH:mm";
+    private readonly Chunks<long> _values = new(0);
+    private readonly TimeShape _shape;
 
-    private readonly Chunks<long> _values;
-    private readonly string _format;
+    public DateData(RowFlags? detailed, TimeShape shape) : base(detailed) => _shape = shape;
 
-    public DateData(RowFlags? detailed, bool withTime) : base(detailed)
-    {
-        _values = new Chunks<long>(0);
-        _format = withTime ? DateTimeFormat : DateFormat;
-    }
+    public static TimeShape ShapeOf(string kind) => kind switch { "date" => TimeShape.Day, "time" => TimeShape.Clock, _ => TimeShape.Moment };
 
-    public static string Format(long ticks, bool withTime) =>
-        new DateTime(ticks, DateTimeKind.Utc).ToString(withTime ? DateTimeFormat : DateFormat, CultureInfo.InvariantCulture);
+    /// <summary>Zero when it has no such value.</summary>
+    public long Read(JsonElement value) => _shape != TimeShape.Clock ? JsonValues.Ticks(value)
+        : value.ValueKind == JsonValueKind.String && TimeOnly.TryParse(value.GetString(), CultureInfo.InvariantCulture, out var time) ? Times.OfClock(time) : 0;
 
     public void Set(int row, long ticks) => _values.Set(row, ticks);
 
@@ -240,7 +237,7 @@ internal sealed class DateData : FieldColumnData
             return null;
         }
         var ticks = _values.Get(row);
-        return ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc).ToString(_format, CultureInfo.InvariantCulture);
+        return ticks == 0 ? null : Times.Text(ticks, _shape);
     }
 
     public override double Number(int row)
@@ -465,8 +462,10 @@ internal sealed class CategorySet
 }
 
 /// <summary>One column of a table: reads from whichever snapshot the table currently publishes.</summary>
-internal sealed class EntryColumn(EntryTable table, int index, string key, ColumnKind kind) : Column(key, kind)
+internal sealed class EntryColumn(EntryTable table, int index, string key, ColumnKind kind, TimeShape shape = TimeShape.Moment) : Column(key, kind)
 {
+    public override TimeShape Shape => shape;
+
     public override Cell State(int row)
     {
         var state = table.Current;
