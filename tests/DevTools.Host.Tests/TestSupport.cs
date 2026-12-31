@@ -117,8 +117,18 @@ internal static class Sample
         "{\"key\":" + Json(key) + ",\"name\":" + Json(key) + ",\"label\":" + Json(key) + ",\"kind\":" + Json(kind)
         + ",\"titleField\":" + Json(titleField) + ",\"fields\":[" + string.Join(",", fields) + "]}";
 
-    public static string Field(string key, string kind, bool localized = false, bool required = false, string? enumName = null) =>
-        $$$"""{"key":{{{Json(key)}}},"kind":{{{Json(kind)}}},"localized":{{{(localized ? "true" : "false")}}},"required":{{{(required ? "true" : "false")}}}{{{ (enumName is null ? "" : $",\"enum\":{Json(enumName)}") }}}}""";
+    public static string Field(string key, string kind, bool localized = false, bool required = false, string? enumName = null,
+        string? format = null, string? targets = null, string? item = null, bool readOnly = false, bool retired = false)
+    {
+        var extra = "";
+        if (enumName is not null) { extra += ",\"enum\":" + Json(enumName); }
+        if (format is not null) { extra += ",\"format\":" + Json(format); }
+        if (targets is not null) { extra += ",\"targets\":" + targets; }
+        if (item is not null) { extra += ",\"item\":" + item; }
+        if (readOnly) { extra += ",\"readOnly\":true"; }
+        if (retired) { extra += ",\"retired\":true"; }
+        return $$$"""{"key":{{{Json(key)}}},"kind":{{{Json(kind)}}},"localized":{{{(localized ? "true" : "false")}}},"required":{{{(required ? "true" : "false")}}}{{{extra}}}}""";
+    }
 
     public static string Sites(params string[] locales)
     {
