@@ -5,7 +5,7 @@ using Aronia.DevTools.Core;
 namespace Aronia.DevTools.Host;
 
 /// <summary>
-/// The push of another environment's published content to the one that is open (docs/between.md, "Pushing"). The other one is only read, by its <see cref="SourceFeed"/>.
+/// The push of another environment's published content to the one that is open (docs/plan.md, "Pushing"). The other one is only read, by its <see cref="SourceFeed"/>.
 /// The bytes of a page that were reviewed are the ones that are sent.
 /// </summary>
 internal sealed partial class Writer

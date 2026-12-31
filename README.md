@@ -40,6 +40,8 @@ click on one filters by it. Columns can be sorted, resized, fitted, moved and hi
 
 Space opens the selected entry below the grid or beside it. Following a reference adds a step to the trail, and Alt+Left goes back.
 
+"Pages" beside "Types" in the sidebar (Ctrl+Shift+P) shows each site's pages as a tree. A click opens the page beside the grid.
+
 ### Content as a changeset has it
 
 Ctrl+E, or "No changeset" in the top bar, lists the changesets that are under way, also those in review, approved or scheduled. After choosing one, the grid, the drawer,
@@ -107,6 +109,7 @@ The top bar leads to them, and all work alike. The line over the list finds word
 | Jobs | the schedule, the latest runs and their errors |
 | Handlers | what the handler waits on, the latest error and its failures |
 | Webhooks | the address, the filters and the deliveries |
+| Sync | how content moves between this environment and another. "About the list" says whose database it is |
 
 A redirect opens the entry it leads to. An entry opened from a changeset is shown as that changeset has it, when the host can. Jobs, handlers and webhooks need a sign-in
 with admin rights. When a listing says they are missing, choose "Sign in with admin rights" and continue in the question. The token can manage users,
@@ -158,7 +161,7 @@ Opening it only reads it. "Start" runs the project's own `aronia dev`, and the a
 The log keeps the latest lines, up to a fixed amount of memory. Ctrl+F finds in it, and F8 goes to the first error. When a build fails, the error stays at the top until
 the file is fixed and saved. "Check the setup" runs `aronia doctor` and shows what it found, with the commands that fix it to copy.
 
-"Content" (Ctrl+3) works with what is in the project's own environment, when that is open and is a development or test host on this machine:
+"Content" (Ctrl+3) works with what is in the project's environment that is open. Writing the seed and resetting are only for a development or test host on this machine:
 
 | | |
 |---|---|
@@ -172,6 +175,17 @@ so and offers to apply the seed.
 
 Closing the window first waits for a plan, a reset or a seed that is being written, and then stops the project. Closing it again ends the waiting. With an older CLI, a project goes on running if the app crashes, and the page says so. On Windows, `aronia dev` needs a CLI
 with `--stop-on-stdin-end`.
+
+On another host, a plan's files need a yes of their own before the plan can be tried, because trying it sends them.
+
+## Between environments
+
+A push copies published content from one environment to another. Start it in Sync's actions or in the palette, to or from the environment that is open. The review lists
+the entries, the ones that are left out because they were changed where they go, and the files that are sent. It says whether the push is published at once or waits
+for approval. Stopping it publishes nothing, and a new push goes on from there.
+
+When a database was restored from another environment, a line in every place says so. "Adopt database" in Sync makes it this environment's own, after a review of what is lost.
+"Fetch files" gets the files that pulled content is missing.
 
 "Pull content from another environment" (Ctrl+P) copies published content from a source that the open host knows, after a review. It takes several steps, and says how far it is.
 

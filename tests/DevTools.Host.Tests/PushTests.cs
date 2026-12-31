@@ -30,7 +30,7 @@ public class PushTests
         Assert.All(rig.From.Sent, s => Assert.Equal("GET", s.Method));
         Assert.Equal([PushReview.LeftOut, PushReview.Entries], review.Preview.Sections.Select(s => s.Key));
         Assert.Equal(["Second", "article", "changed here", "The heading was changed here."], Assert.Single(Cells(review.Preview, PushReview.LeftOut)));
-        Assert.Equal([["First", "article", "published", "created"], ["Third", "article", "deleted", "created"], ["Fourth", "article", "not published", "created"], ["Fifth", "article", "published", ""]],
+        Assert.Equal([["First", "article", "published", "created"], ["Third", "article", "deleted", "created"], ["Fourth", "article", "not published", "created"], ["Fifth", "article", "published", "not tried"]],
             Cells(review.Preview, PushReview.Entries));
         Assert.Equal(new Destination(null, "Sync from local") { Makes = true }, review.Destination);
         Assert.Equal(Consent.Click, review.Consent);
@@ -319,7 +319,7 @@ public class PushTests
         rig.From.PageSize = 3;
         var entries = Rows((await rig.CheckAsync()).Preview, PushReview.Entries)!;
         var at = entries.Columns.ToList().FindIndex(c => c.Key == "visible to");
-        Assert.Equal([null, "members and (board or st aff)", null], entries.Records.Select(r => r.Cells[at].Text));
+        Assert.Equal(["no limit of its own", "members and (board or st aff)", "no limit of its own"], entries.Records.Select(r => r.Cells[at].Text));
     }
 
     [Theory(Timeout = 20000)]

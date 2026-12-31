@@ -133,7 +133,7 @@ internal sealed class PushShown
                     var (outcome, title) = _tried.GetValueOrDefault(i.Id);
                     var name = i.Title ?? title ?? i.Id.ToString();
                     return new Record(null, [new(name, Target: outcome is "updated" || (outcome == "unchanged" && i.State != "deleted") ? new EntryTarget(new EntryRef(i.Id, i.Type, name)) : null), new(i.Type),
-                        new(i.State, Tone: i.State == "published" ? Tone.Plain : Tone.Attention), new(outcome), .. limited ? [new Value(i.VisibleTo)] : (Value[])[]]);
+                        new(i.State, Tone: i.State == "published" ? Tone.Plain : Tone.Attention), new(outcome ?? "not tried"), .. limited ? [new Value(i.VisibleTo ?? "no limit of its own")] : (Value[])[]]);
                 })]));
         }
         if (_missing.Count > 0)

@@ -31,13 +31,10 @@ Progress belongs in commits and issues. Take out a step when it is done, after w
 With `select` on `entries.find`, a page of 100 entries brings its fields too. Older hosts give the fields of one entry per request, and allow 1,200 a minute.
 The rows on screen are read first, and part of the limit is left to the person's other tools.
 
-## The order of work
+## What is built
 
-Steps 1 to 5 are built: reading content, reading the other places, any operation from a form, the project on this machine, and editing content in a changeset.
-Approving needs a passkey, so it opens the host's page. Users, roles, tokens, clients and connections have no places of their own.
-
-6. **Between environments.** Push local changes, fetch files, apply a plan to a remote host, and browse a site's tree.
-   CLI: `sync push`, `sync files`, `apply`, `env status`, `env adopt`, `tree`. The design is in [between.md](between.md).
+Everything this plan set out to do: reading content and the other places, any operation from a form, the project on this machine, editing in a changeset, and
+moving content between environments. Approving needs a passkey, so it opens the host's page. Users, roles, tokens, clients and connections have no places of their own.
 
 Not in the window: `codegen` (`dev` runs it), `mcp`, `skill` and `graphql register`. Editing rich text and components visually belongs to the admin.
 
@@ -132,6 +129,26 @@ missing or too old, only these actions are off, with the command that installs i
 - `dev` stops when its input closes, also when the window crashes. It is never killed, since that leaves the host and the container running. An older CLI gets
   SIGTERM on Linux and macOS, and isn't started on Windows.
 - The log is kept in memory only.
+
+## Between environments
+
+The window writes only to the environment that is open. The other one in a push is a source, so the red frame and the typed name are always about the target.
+
+**Pushing** goes over HTTP, since the CLI's push has no dry run, question or idempotency key.
+
+- It is refused when both have the same address or database id, or when either is a restored copy, which has the original's id. A source isn't opened while
+  `ARONIA_TOKEN` is set, because that would go to both.
+- The pages are kept as bytes, and what was reviewed is what is sent. Past 5,000 entries, 32 MB or 200 pages the rest goes on under the same review.
+- A page is sent, then the files that the target lacks, then the page again, with a new key. With the old key the host answers from memory that files are missing.
+  A file is fetched whole and its hash checked before any of it is sent on.
+- Nothing is published before the end. A new push goes on from the target's cursor, which has passed the entries that were left out.
+- The host publishes a push only in development, for someone who may publish, and when no rule asks for approval. The review reads those rights.
+- An entry that becomes visible to everyone can't be shown: neither the source's page nor the dry run tells.
+- The source is open for as long as its review may be run, also after a lost answer. Leaving while something is sent asks first.
+
+**A plan elsewhere.** When the host refuses to publish because that needs approval, the page offers to check again without publishing.
+
+**A restored database** is told of in every place. Pull and Fetch files are listed and say why they are off. Only a production host keeps its jobs, webhooks and email on.
 
 ## Before a macOS version
 

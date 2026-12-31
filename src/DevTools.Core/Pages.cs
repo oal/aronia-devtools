@@ -1,6 +1,6 @@
 namespace Aronia.DevTools.Core;
 
-// The page tree: sites at the top, each site's pages a branch at a time (docs/plan.md, step 6).
+// The page tree: sites at the top, each site's pages a branch at a time.
 
 /// <summary>
 /// A page in a site's tree. <see cref="Status"/> is the host's word for <c>EntryStatus</c>: <c>unpublished</c>,
