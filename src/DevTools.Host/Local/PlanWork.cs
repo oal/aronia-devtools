@@ -481,6 +481,10 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
         {
             var outcomes = Items(data, "steps").Select(s => JsonValues.String(s, "outcome")).ToList();
             // An outcome that this version doesn't know may be a deletion too.
+            if (!publish && JsonValues.Bool(data, "published"))
+            {
+                throw Refuse("The project's CLI or the host would publish the plan, although it was told not to. The plan wasn't applied.");
+            }
             deletes = outcomes.Exists(o => o is not ("created" or "updated" or "unchanged" or "moved"));
             nothing = outcomes.TrueForAll(o => o == "unchanged") && !Has(data, "changeset") && !JsonValues.Bool(data, "published") && !Has(data, "run");
             preview = Applied(data);

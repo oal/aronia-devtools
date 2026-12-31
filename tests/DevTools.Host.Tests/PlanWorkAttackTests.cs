@@ -37,4 +37,15 @@ public sealed partial class PlanWorkTests
         Assert.Equal("who who try", Order());
         await NothingLeftAsync();
     }
+
+    [Fact]
+    public async Task A_CLI_that_ignores_no_publish_gives_no_review()
+    {
+        GoLive();
+        Has("A", "B");
+        Tries();
+        var problem = await RefusedAsync(() => _work.CheckAsync(_project, _host, ProjectWork.ApplyPlan, _seed, default, publish: false));
+        Assert.Contains("would publish", problem.Message, StringComparison.Ordinal);
+        await NothingLeftAsync();
+    }
 }
