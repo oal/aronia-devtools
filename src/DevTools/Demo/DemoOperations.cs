@@ -1909,6 +1909,16 @@ public sealed class DemoOperations
                 Layer = Layer.None, Destructive = true,
                 Examples = [Example("Start the local database over", "{}")],
             },
+            new("uploads.create",
+                "Upload a file for an asset entry. The host keeps an unused file for a day and removes it.",
+                Effect.Write,
+                [
+                    new("file", InputKind.File, true) { Description = "The file to upload." },
+                ])
+            {
+                Layer = Layer.None,
+                Examples = [Example("Upload a picture", """{ "file": "picture.jpg" }""")],
+            },
             new("sync.sources",
                 "List the sources this environment pulls from, with where each pull has come to.",
                 Effect.Read,
