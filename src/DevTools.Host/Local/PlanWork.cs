@@ -403,7 +403,7 @@ internal sealed partial class PlanWork(CliRunner runner, PlanCopy.Rules rules)
             ], "{}"),
             Consent = Consents.For(workspace.EnvironmentKind, workspace.Environment.Url, operation),
             Until = made.Now + ReviewLifetime,
-            NotShown = ["The plan can't be tried before the host has these files. The plan has a review of its own after that.", "The host removes files that nothing uses after a day."],
+            NotShown = ["The plan can't be tried before the host has these files. The plan has a review of its own after that.", "If you don't go on, the host removes them after a day."],
         };
 
         static string OneLineName(string name) => string.Join(' ', ProjectReader.Safe(name).Split('\n', '\t', '\r'));

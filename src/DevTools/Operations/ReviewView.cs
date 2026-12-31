@@ -60,17 +60,18 @@ public sealed class ReviewView : UserPanel
     /// <param name="plan">The plan that would be applied, as a path to show.</param>
     /// <param name="takeOut">Takes the entries out that can't be part of it, and checks again.</param>
     /// <param name="known">What to do with a file that the host has already.</param>
-    public ReviewView(Review review, IWorkHelp help, bool doubt, Action<string?> agree, Action edit, Action again, string? title = null, string? plan = null, Action? takeOut = null, (string Label, Action Run)? known = null)
+    /// <param name="publish">Whether the plan may publish its changeset.</param>
+    public ReviewView(Review review, IWorkHelp help, bool doubt, Action<string?> agree, Action edit, Action again, string? title = null, string? plan = null, Action? takeOut = null, (string Label, Action Run)? known = null, bool publish = true)
     {
         var (name, words) = (title ?? NameOf(review), title is not null || review.Work is not null);
         var does = review.Work is null && title is not null ? title : Does(review);
         (Review, _help, _takeOut) = (review, help, takeOut);
         _guard = new(() => help.KeyRepeats);
         var place = Danger.Of(review.EnvironmentKind, review.Environment);
-        Pane = new(help, help.Follow, tab => Pane!.Lay(tab), headed: false) { Weighed = true, Lead = [.. Lead(review, name, plan, words)] };
+        Pane = new(help, help.Follow, tab => Pane!.Lay(tab), headed: false) { Weighed = true, Tabbed = review.Sends.Count == 0, Lead = [.. Lead(review, name, plan, words, publish)] };
         Pane.Show(new("", null, review.Operation.Name, With(review)), null, TimeSpan.Zero);
 
-        _agree = new(place.Production ? $"{does} in {review.Environment.Name}" : does, _guard, review.Consent == Consent.Enter, place.Production, () => agree(_name?.Text), why => { Refused(why); if (!RanOut) { _name?.Focus(); } })
+        _agree = new(place.Production && review.Sends.Count == 0 ? $"{does} in {review.Environment.Name}" : does, _guard, review.Consent == Consent.Enter, place.Production, () => agree(_name?.Text), why => { Refused(why); if (!RanOut) { _name?.Focus(); } })
         {
             Missing = () => review.NothingToDo is { } nothing ? nothing : RanOut ? "The review ran out. Check again." : review.Consent == Consent.Name && !string.Equals(_name?.Text, review.Environment.Name, StringComparison.Ordinal) ? $"Type {review.Environment.Name} first, exactly as it is written." : null,
         };
@@ -81,7 +82,14 @@ public sealed class ReviewView : UserPanel
         _why.IsVisible = false;
 
         var foot = Ui.Down(8);
-        if (review.NotShown.Count > 0 && takeOut is null)
+        if (review.Sends.Count > 0)
+        {
+            // Nothing was tried, so there is no gap to warn of, and the files need the room.
+            foreach (var sentence in review.NotShown) { foot.Children.Add(Ui.Selectable(sentence, 13, Ui.Ink)); }
+            foot = Ui.Down(8, foot);
+            ((StackPanel)foot.Children[0]).Spacing = 1;
+        }
+        else if (review.NotShown.Count > 0 && takeOut is null)
         {
             // The checks can't answer for this part, so it stands beside the way to agree and doesn't scroll away.
             var gaps = Ui.Down(2, Ui.Text("What the check can't show", 12.5, Ui.Warn, FontWeight.SemiBold));
@@ -122,7 +130,7 @@ public sealed class ReviewView : UserPanel
         }
         foot.Children.Add(new WrapPanel { ItemSpacing = 10, LineSpacing = 6, Children = { _agree, _again, Out(), known is { } use ? Ui.Button(use.Label, use.Run, true) : new Panel { IsVisible = false }, back, Up(_way, VerticalAlignment.Center), Up(_left, VerticalAlignment.Center) } });
         foot.Children.Add(_why);
-        Content = Ui.Cells("*", "Auto,*,Auto", place.Band(help.Actor, review.NothingToDo is null ? "Nothing is changed yet. This is what would happen." : "Nothing was changed.").At(),
+        Content = Ui.Cells("*", "Auto,*,Auto", place.Band(help.Actor, review.Sends.Count > 0 ? "Nothing is sent yet." : review.NothingToDo is null ? "Nothing is changed yet. This is what would happen." : "Nothing was changed.").At(),
             Pane.At(0, 1), Ui.Box(foot, Ui.Raised, new(16, 10), new(0, 1, 0, 0)).At(0, 2));
         this.Named($"Review of {(words ? $"\"{name}\"" : name)} in {review.Environment.Name}, {review.EnvironmentKind}");
 
@@ -195,14 +203,22 @@ public sealed class ReviewView : UserPanel
         });
 
     /// <summary>What the operation does and where, which stand before what changes.</summary>
-    private static IEnumerable<Block> Lead(Review review, string name, string? plan, bool words)
+    private static IEnumerable<Block> Lead(Review review, string name, string? plan, bool words, bool publish)
     {
+        if (review.Sends.Count > 0)
+        {
+            // The files must be in sight in a low window too.
+            yield return new(34, (_, _) => Ui.Across(12, Ui.Text(name, 16, weight: FontWeight.SemiBold), plan is null ? new Panel() : Up(Ui.Selectable(plan, 13, Ui.Ink, mono: true), VerticalAlignment.Center)).Margin(16, 4, 16, 2));
+            yield return new(44, (_, _) => Ui.Down(2, Ui.Text($"Trying the plan sends {Files(review)} to {review.Environment.Name} first", 14, weight: FontWeight.SemiBold, wrap: true),
+                Ui.Selectable($"{HostFiles.Size(review.Sends.Sum(f => f.Size))} in all. No page shows {(review.Sends.Count == 1 ? "it" : "them")} before the plan is applied.", 13.5, Ui.Ink)).Margin(16, 4, 16, 2));
+            yield break;
+        }
         yield return new(90, (_, _) => Ui.Down(4,
             Ui.Across(10, Ui.Text(name, 16, weight: FontWeight.SemiBold, mono: !words), Effects(review.Operation)),
             // The name says what it is, and the operation behind it is a means.
-            words && review.Work is null ? new Panel() : Ui.Selectable(review.Operation.Summary, 13.5, Ui.Ink)).Margin(16, 8, 16, 6));
+            words && review.Work is null ? new Panel() : Ui.Selectable(publish ? review.Operation.Summary : "Writes the plan's steps into one changeset, and publishes nothing.", 13.5, Ui.Ink)).Margin(16, 8, 16, 6));
         if (plan is not null) { yield return new(44, (_, _) => Ui.Down(2, Ui.Text("The plan", 12.5, Ui.Ink3), Ui.Selectable(plan, 13, Ui.Ink, mono: true)).Margin(16, 6, 16, 2)); }
-        yield return new(44, (_, _) => Ui.Down(2, Ui.Text("Where it writes", 12.5, Ui.Ink3), Where(review)).Margin(16, 6, 16, 8));
+        yield return new(44, (_, _) => Ui.Down(2, Ui.Text("Where it writes", 12.5, Ui.Ink3), Where(review, publish)).Margin(16, 6, 16, 8));
         yield return new(30, (_, _) => Ui.Text(review.Upload is null ? "What changes" : "The file", 14, weight: FontWeight.SemiBold).Margin(16, 10, 16, 4));
     }
 
@@ -218,15 +234,20 @@ public sealed class ReviewView : UserPanel
         ProjectWork.ApplyPlan => "Apply a plan", ProjectWork.Reset => "Reset the content", ProjectWork.WriteSeed => "Write into the seed", _ => review.Operation.Name,
     };
 
+    /// <summary>How many files a review sends, in words.</summary>
+    public static string Files(Review review) => $"{review.Sends.Count:N0} {(review.Sends.Count == 1 ? "file" : "files")}";
+
     /// <summary>The words on the button.</summary>
     private static string Does(Review review) => review.Work switch
     {
+        _ when review.Sends.Count > 0 => $"Send {Files(review)} to {review.Environment.Name} and try the plan",
         ProjectWork.ApplyPlan => "Apply the plan", ProjectWork.Reset => "Delete the content and apply the seed", ProjectWork.WriteSeed => $"Write {review.Files:N0} {(review.Files == 1 ? "file" : "files")}", _ => review.Upload is null ? "Run it" : "Upload it",
     };
 
-    private static Control Where(Review review) => review.Destination switch
+    private static Control Where(Review review, bool publish) => review.Destination switch
     {
         _ when review.WritesTo is { } path => Ui.Down(1, Ui.Selectable(path, 13, Ui.Ink, mono: true), Ui.Text("On this machine. Nothing is changed on the host.", 12.5, Ui.Ink3)),
+        null when review.Work == ProjectWork.ApplyPlan && !publish => Ui.Selectable("In one changeset, which stays open and isn't published.", 13.5, Ui.Ink),
         null when review.Work == ProjectWork.ApplyPlan => Ui.Selectable("In one changeset, which is published when the plan says so.", 13.5, Ui.Ink),
         null when review.Work == ProjectWork.Reset => Ui.Selectable("In all content of this environment. It takes effect at once.", 13.5, Ui.Ink),
         null when review.Upload is not null => Ui.Selectable("Among the host's files. No entry has it before you put it in one.", 13.5, Ui.Ink),
@@ -240,6 +261,12 @@ public sealed class ReviewView : UserPanel
 
     /// <summary>The preview, and last the input exactly as it is sent.</summary>
     private static RecordDetail With(Review review) =>
+        // Sizes are for a person here, and the total stands above.
+        review.Sends.Count > 0 ? review.Preview with
+        {
+            Facts = [], Json = "",
+            Sections = [new RecordsSection("files", "Files", [new("file", ColumnKind.Text), new("size", ColumnKind.Text)], [.. review.Sends.Select(f => new Record(null, [new(f.Name), new(HostFiles.Size(f.Size))]))]) { Total = review.Sends.Count }],
+        } :
         // What stands for the call of a project's work or an upload isn't what is sent.
         review.Work is not null || review.Upload is not null ? review.Preview : review.Preview with { Sections = [.. review.Preview.Sections, new TextSection("input", "The input that is sent", JsonEdit.TryRead(review.Call.Json, out var json, out _) ? JsonEdit.Pretty(json) : review.Call.Json)] };
 }

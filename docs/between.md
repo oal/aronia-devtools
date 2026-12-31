@@ -63,6 +63,7 @@ The Content tab works for the open environment when it is one of the project's. 
 1. The private copy already has each file's hash. The window asks the host for each with a GET.
 2. If the host has them all, the dry run and its review come at once.
 3. If not, a page lists the files that trying the plan sends. The person agrees as in the plan's table, by click or by name. Then come the dry run and the plan's own review.
+4. A stop or a failure while the files are sent says that some may have been sent, and offers the same files again until their review is too old. A refusal needs a new check.
 
 So a plan with new files asks for production's name twice. When the host refuses because publishing needs approval, the page offers "Check again without publishing". The CLI gets 30 minutes when it sends files, instead of five.
 

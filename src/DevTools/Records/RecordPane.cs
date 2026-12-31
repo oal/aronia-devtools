@@ -58,6 +58,9 @@ public sealed class RecordPane : UserPanel
     /// <summary>For something to agree to: warnings come before everything else, and what changes before the single facts, unless the detail has an order of its own.</summary>
     public bool Weighed { get; init; }
 
+    /// <summary>Whether there is JSON to show, so that the page has tabs.</summary>
+    public bool Tabbed { init => _tabs.IsVisible = value; }
+
     /// <param name="headed">Whether it has the record's title over it. A page that says what it is about has its own.</param>
     public RecordPane(IRecords records, Action<Target, string?> follow, Action<RecordTab> tabbed, bool headed = true)
     {

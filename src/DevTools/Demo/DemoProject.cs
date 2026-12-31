@@ -69,6 +69,7 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
     public const string FilesStopFolder = "files-stop";
     public const string OtherPersonFolder = "other-person";
     public const string NeedsApprovalFolder = "needs-approval";
+    public const string ApprovalLateFolder = "approval-late";
     public const string ToolVersion = "0.4.0";
 
     private readonly Pace _pace = pace ?? new();
@@ -180,12 +181,13 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
     public string? WhyNot(Project project, IWorkspace? workspace, ProjectWork work) =>
         project.Tool is null ? project.ToolProblem?.Message ?? "No aronia CLI was found for this project."
         : workspace is not null && work == ProjectWork.ApplyPlan ? project.Environments.Any(e => e.Url == workspace.Environment.Url) ? null : "The environment that is open isn't one of the project's."
-        : workspace is null || workspace.Environment.Url != project.Dev?.Address ? "The project's local environment isn't open."
+        : workspace is null ? "The environment isn't open."
+        : workspace.Environment.Url != project.Dev?.Address ? "The environment that is open isn't the project's local one."
         : !workspace.Environment.Url.IsLoopback || workspace.EnvironmentKind is not ("development" or "test") ? "This is only done in a development environment on this machine."
         : work != ProjectWork.ApplyPlan && project.Seed is null ? "The project has no seed." : null;
 
-    /// <summary>The hosts that have been sent the plan's files.</summary>
-    private readonly HashSet<Uri> _sent = [];
+    /// <summary>The hosts that have been sent the plan's files, for each kind of project.</summary>
+    private readonly HashSet<(string Kind, Uri Host)> _sent = [];
     private bool _broke;
     private static readonly PlanFile[] Missing = [new("files/harbour-lights.jpg", 4_812_390), new("files/old-map-of-the-coast.png", 18_220_114), new("files/bread/a-short-history-of-rye-bread.pdf", 962_004)];
 
@@ -210,7 +212,7 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
                 $"Sign in as the same person with dotnet aronia login --env {name}");
         }
         bool lacks;
-        lock (_sent) { lacks = elsewhere && kind is FilesMissingFolder or FilesStopFolder && !_sent.Contains(workspace.Environment.Url); }
+        lock (_sent) { lacks = elsewhere && kind is FilesMissingFolder or FilesStopFolder && !_sent.Contains((kind, workspace.Environment.Url)); }
         var review = lacks ? Files(project, workspace, kind, publish) : Tried(project, workspace, work, kind, elsewhere, publish);
         Interlocked.Increment(ref _open);
         return review;
@@ -227,7 +229,7 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
             _broke = true;
             throw new DevToolsException(Failure.Unreachable, "The connection closed while the files were sent.", "Send them again. Those that the host has aren't sent twice.");
         }
-        lock (_sent) { _sent.Add(mine.Environment.Url); }
+        lock (_sent) { _sent.Add((mine.Kind, mine.Environment.Url)); }
         var plan = Tried(mine.Project!, mine.Workspace!, ProjectWork.ApplyPlan, mine.Kind, true, mine.Publish, sent: mine.Sends.Count);
         Interlocked.Increment(ref _open);
         return plan;
@@ -245,19 +247,18 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
             Preview = new RecordDetail("", operation.Name, null, [new("files", new($"{Missing.Length}", Missing.Length)), new("bytes", new($"{bytes}", bytes))],
                 [new RecordsSection("files", "Files", [new("file", ColumnKind.Text), new("bytes", ColumnKind.Number)], [.. Missing.Select(f => new Record(null, [new Value(f.Name), new Value($"{f.Size}", f.Size)]))]) { Total = Missing.Length }], "{}"),
             Until = DateTimeOffset.UtcNow.AddMinutes(10),
-            NotShown = ["The plan can't be tried before the host has these files. The plan has a review of its own after that.", "The host removes files that nothing uses after a day."],
+            NotShown = ["The plan can't be tried before the host has these files. The plan has a review of its own after that.", "If you don't go on, the host removes them after a day."],
         };
     }
 
     private DemoWork Tried(Project project, IWorkspace workspace, ProjectWork work, string kind, bool elsewhere, bool publish, int sent = 0)
     {
-        if (elsewhere && publish && kind == NeedsApprovalFolder)
-        {
-            throw new DevToolsException(Failure.Refused, "Publishing the plan's changeset needs a person's approval: this environment needs a person's approval for every publish.",
-                "Apply the plan without publishing, request a review of its changeset, and have a person approve and publish it.") { NeedsApproval = true };
-        }
+        if (elsewhere && publish && kind == NeedsApprovalFolder) { throw Unapproved(); }
         return Made(project, workspace, work, kind, elsewhere, publish, sent);
     }
+
+    private static DevToolsException Unapproved() => new(Failure.Refused, "Publishing the plan's changeset needs a person's approval: this environment needs a person's approval for every publish.",
+                "Apply the plan without publishing, request a review of its changeset, and have a person approve and publish it.") { NeedsApproval = true };
 
     private static DevToolsException Broken() => new(Failure.Refused, "The seed has 40 problems.", "Correct the plan, then check it again.")
     {
@@ -405,6 +406,8 @@ public sealed class DemoProjects(Pace? pace = null) : IProjects
         {
             return new Outcome.Unknown(seeds ? "The waiting was stopped. The content was deleted, and the seed may be applied." : "The waiting was stopped, and not the plan.");
         }
+        // Somebody asked for approvals after the check.
+        if (mine.Kind == ApprovalLateFolder && mine.Publish && !mine.Environment.Url.IsLoopback) { return new Outcome.Refused(Unapproved()); }
         if (seeds && mine.Kind == ResetHalfFolder)
         {
             return new Outcome.Refused(new DevToolsException(Failure.Refused, $"{Seeded} The host refused it: a route is taken.", "Correct the seed, then apply it.")

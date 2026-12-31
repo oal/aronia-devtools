@@ -25,7 +25,9 @@ public class PlanChecks
         public List<Review> Left { get; } = [];
         public List<Review> Ran { get; } = [];
         public List<string?> Plans { get; } = [];
-        public Task<Project> OpenAsync(string folder, CancellationToken ct) => inner.OpenAsync(folder, ct);
+        /// <summary>Whether aronia.json names no environment but the local one.</summary>
+        public bool OnlyLocal { get; init; }
+        public async Task<Project> OpenAsync(string folder, CancellationToken ct) => await inner.OpenAsync(folder, ct) is var project && OnlyLocal ? project with { Environments = [project.Environments[0]] } : project;
         public void Trust(Project project) => inner.Trust(project);
         public IDevRun Dev(Project project) => inner.Dev(project);
         public Task<SetupReport> CheckSetupAsync(Project project, EnvironmentRef environment, CancellationToken ct) => inner.CheckSetupAsync(project, environment, ct);
@@ -39,7 +41,14 @@ public class PlanChecks
             return review;
         }
         public Task<Outcome> RunAsync(Review review, string? typedName, CancellationToken ct, IProgress<WorkStep>? progress = null) { lock (Plans) { Ran.Add(review); } return inner.RunAsync(review, typedName, ct, progress); }
-        public Task<Review> SendFilesAsync(Review review, string? typedName, CancellationToken ct) => inner.SendFilesAsync(review, typedName, ct);
+        public List<string?> Sent { get; } = [];
+        public async Task<Review> SendFilesAsync(Review review, string? typedName, CancellationToken ct)
+        {
+            lock (Plans) { Sent.Add(typedName); }
+            var plan = await inner.SendFilesAsync(review, typedName, ct);
+            lock (Plans) { Made.Add(plan); }
+            return plan;
+        }
         public void Leave(Review review) { lock (Plans) { Left.Add(review); } inner.Leave(review); }
 
         /// <summary>Each review that was made was left, and once.</summary>
@@ -59,9 +68,17 @@ public class PlanChecks
         Assert.Equal(PlanStage.Rows, Plans(bed).Stage);
     }
 
+    /// <summary>Clicks one of the rows. In a low window the last ones are further down.</summary>
+    private static async Task Choose(Bed bed, string button)
+    {
+        bed.Button(button).BringIntoView();
+        await bed.Settle();
+        await bed.Click(bed.Button(button));
+    }
+
     internal static async Task Reviewed(Bed bed, string button)
     {
-        await bed.Click(bed.Button(button));
+        await Choose(bed, button);
         await bed.Until(() => Plans(bed).Review is not null, "the review of " + button);
     }
 
@@ -73,10 +90,10 @@ public class PlanChecks
 
     internal static Task Ended(Bed bed) => bed.Until(() => Plans(bed).Outcome is not null, "the outcome");
 
-    private static Task Run(string folder, Func<Bed, Counting, Task> check, HeldPace? pace = null, Settings? settings = null, Uri? environment = null, (int, int)? size = null)
+    private static Task Run(string folder, Func<Bed, Counting, Task> check, HeldPace? pace = null, Settings? settings = null, Uri? environment = null, (int, int)? size = null, bool onlyLocal = false)
     {
         pace ??= new();
-        var projects = new Counting(new DemoProjects(pace));
+        var projects = new Counting(new DemoProjects(pace)) { OnlyLocal = onlyLocal };
         return TestApp.Run(async bed => { bed.Window.PickPlan = f => Task.FromResult<string?>(f + "/plans/spring.yaml"); await Open(bed, folder); await check(bed, projects); }, pace, settings ?? ProjectChecks.Trusting(folder), environment, size, projects: projects);
     }
 
@@ -98,7 +115,7 @@ public class PlanChecks
     public Task Another_environment_is_said_once_and_the_right_one_can_be_opened_from_here() => Run("example", async (bed, _) =>
     {
         foreach (var name in Four) { Assert.Null(bed.Find(name)); }
-        Assert.Single(bed.Texts(Plans(bed)).Split('\n'), "The project's local environment isn't open.");
+        Assert.Single(bed.Texts(Plans(bed)).Split('\n'), "The environment that is open isn't one of the project's.");
         // Only when something answers there.
         Assert.Null(bed.Find("Open local"));
         await bed.Click(bed.Button("Start"));
@@ -108,7 +125,7 @@ public class PlanChecks
         await bed.Until(() => bed.Window.Workspace?.Environment.Name == "local", "local");
         Assert.Same(bed.Window.Project, bed.Window.Place);
         foreach (var name in Four) { Assert.NotNull(bed.Find(name)); }
-    }, environment: DemoEnvironments.Staging);
+    }, environment: DemoEnvironments.Staging, onlyLocal: true);
 
     [Fact]
     public Task Without_a_seed_only_another_plan_is_offered() => Run("seed-missing", async (bed, _) =>
@@ -117,7 +134,8 @@ public class PlanChecks
         Assert.Null(bed.Find(Write));
         Assert.Null(bed.Find(Reset));
         Assert.NotNull(bed.Find(Other));
-        Assert.Equal(3, bed.Texts(Plans(bed)).Split('\n').Count(l => l == "The project has no seed."));
+        // The last two have one line together.
+        Assert.Equal(2, bed.Texts(Plans(bed)).Split('\n').Count(l => l == "The project has no seed."));
         await bed.Settle();
     });
 
@@ -203,6 +221,215 @@ public class PlanChecks
         finally { root.Delete(true); }
         await Task.CompletedTask;
     }
+
+    // Elsewhere.
+
+    private static Task Elsewhere(string folder, Uri environment, Func<Bed, Counting, Task> check, (int, int)? size = null) => Run(folder, check, environment: environment, size: size);
+
+    private static async Task Name(Bed bed, string name)
+    {
+        Plans(bed).Review!.Name_!.Focus();
+        await bed.Type(name);
+        await bed.Rest(740);
+    }
+
+    private static Task Next(Bed bed, Review before) => bed.Until(() => Plans(bed).Review is { } r && r.Review != before, "the plan's own review");
+
+    [Theory, InlineData("staging", 1280, 800), InlineData("production", 1280, 800), InlineData("staging", 760, 480), InlineData("production", 760, 480)]
+    public Task Another_of_the_projects_environments_takes_plans_and_nothing_else(string name, int width, int height) => Elsewhere("example", name == "staging" ? DemoEnvironments.Staging : DemoEnvironments.Production, async (bed, _) =>
+    {
+        var text = bed.Texts(Plans(bed)).Split('\n');
+        Assert.Contains(name, text);
+        Assert.DoesNotContain("local", text);
+        Assert.Contains(Plans(bed).GetVisualDescendants().OfType<Border>(), b => AutomationProperties.GetName(b)?.StartsWith($"{name}, {name}, ", StringComparison.Ordinal) == true);
+        foreach (var on in (string[])[Seed, Other]) { Assert.NotNull(bed.Find(on)); }
+        foreach (var off in (string[])[Write, Reset]) { Assert.Null(bed.Find(off)); }
+        // Both have one line, which says why once.
+        Assert.Contains("Write into the seed and reset the content", text);
+        Assert.Single(text, "The environment that is open isn't the project's local one.");
+        Assert.DoesNotContain("Deletes all content", bed.Texts(Plans(bed)));
+        Assert.Contains(bed.Window.Commands, c => c.Title == "Apply the seed" && c.CanRun);
+        Assert.DoesNotContain(bed.Window.Commands, c => c.Title == "Reset the content" && c.CanRun);
+        await bed.Settle();
+    }, (width, height));
+
+    [Theory, InlineData("staging"), InlineData("production")]
+    public Task Files_are_agreed_to_first_and_the_plan_by_itself(string name) => Elsewhere("files-missing", name == "staging" ? DemoEnvironments.Staging : DemoEnvironments.Production, async (bed, projects) =>
+    {
+        var real = name == "production";
+        await Reviewed(bed, Other);
+        var (page, files) = (Plans(bed).Review!, Plans(bed).Review!.Review);
+        var text = bed.Texts(page);
+        foreach (var told in (string[])["Nothing is sent yet.", "plans/spring.yaml", $"Trying the plan sends 3 files to {name} first", "24 MB in all.", "If you don't go on, the host removes them after a day.", "The plan has a review of its own after that."]) { Assert.Contains(told, text); }
+        var rows = Assert.IsType<RecordsSection>(Assert.Single(page.Pane.Detail!.Sections)).Records;
+        Assert.Equal(["4.8 MB", "18.2 MB", "962 kB"], rows.Select(r => r.Cells[1].Text));
+        Assert.Equal($"Send 3 files to {name} and try the plan", AutomationProperties.GetName(page.Agree));
+        // No key agrees to it.
+        if (real) { await bed.Click(page.Agree); Assert.Empty(projects.Sent); await Name(bed, name); } else { Assert.Null(page.Name_); await bed.Rest(740); }
+        foreach (var at in (Control[])[page.Pane.Sheet, page.Agree])
+        {
+            at.Focus(NavigationMethod.Directional);
+            await bed.Press(PhysicalKey.Enter);
+            Assert.StartsWith("No key agrees to this.", page.Why);
+        }
+        await bed.Press(PhysicalKey.Space);
+        Assert.Empty(projects.Sent);
+
+        bed.Pace.Hold.Add("upload");
+        await bed.Click(page.Agree);
+        await bed.Until(() => bed.Pace.Held == 1, "the sending");
+        Assert.True(Plans(bed).Sending);
+        Assert.Equal($"Sending 3 files to {name}", Plans(bed).Notice!.Heading);
+        Assert.Contains("This can take up to half an hour.", Plans(bed).Said);
+        Assert.Contains("If you stop it now: Some files may have been sent.", Plans(bed).Said);
+        Assert.Matches(@"^for \d+ s$", Plans(bed).Time);
+        // A key that was meant for something else doesn't end it, and nothing else begins.
+        await bed.Press(PhysicalKey.Escape);
+        Assert.True(Plans(bed).Sending);
+        Assert.DoesNotContain(bed.Window.Commands, c => c.Title == "Apply the seed" && c.CanRun);
+        bed.Pace.Release();
+        await Next(bed, files);
+        Assert.Equal([files], projects.Left);
+        Assert.Equal([real ? name : null], projects.Sent);
+
+        // The name isn't kept from the files.
+        page = Plans(bed).Review!;
+        Assert.Contains("3 files were sent to try the plan.", bed.Texts(page));
+        Assert.Contains("In one changeset, which is published when the plan says so.", bed.Texts(page));
+        Assert.Equal(real, page.Name_ is { Text: null or "" });
+        await bed.Rest(740);
+        await bed.Press(PhysicalKey.Enter);
+        Assert.Empty(projects.Ran);
+        if (real) { await bed.Click(page.Agree); Assert.Empty(projects.Ran); await Name(bed, name); }
+        await bed.Click(page.Agree);
+        await Ended(bed);
+        Assert.Equal("Done", Plans(bed).Outcome!.Heading);
+        projects.Balanced(2);
+    });
+
+    [Theory, InlineData(false), InlineData(true)]
+    public Task A_stop_or_a_failure_says_what_may_be_sent_and_sends_the_same_again(bool stop) => Elsewhere(stop ? "files-missing" : "files-stop", DemoEnvironments.Production, async (bed, projects) =>
+    {
+        await Reviewed(bed, Other);
+        await Name(bed, "production");
+        if (stop) { bed.Pace.Hold.Add("upload"); }
+        await bed.Click(Plans(bed).Review!.Agree);
+        if (stop)
+        {
+            await bed.Until(() => bed.Pace.Held == 1, "the sending");
+            // The keyboard is on the way to stop it.
+            await bed.Press(PhysicalKey.Enter);
+            Assert.Equal("It is stopping.", Plans(bed).Said);
+            Assert.Null(bed.Find("Stop"));
+            bed.Pace.Hold.Clear();
+            bed.Pace.Release();
+        }
+        await Ended(bed);
+        var outcome = Plans(bed).Outcome!;
+        Assert.Equal(stop ? "The plan wasn't tried" : "The plan can't be applied", outcome.Heading);
+        Assert.Contains(stop ? "Sending the files to production was stopped." : "The connection closed while the files were sent.", outcome.Said);
+        Assert.Contains("Nothing of the plan was applied. Some of the files may have been sent to production.", outcome.Said);
+        Assert.DoesNotContain("Nothing was changed", outcome.Said);
+        Assert.Empty(projects.Left);
+        Assert.Equal("Send them to production again", AutomationProperties.GetName(outcome.Again!));
+        await bed.Rest(740);
+        outcome.Again!.Focus(NavigationMethod.Directional);
+        await bed.Press(PhysicalKey.Enter);
+        Assert.Single(projects.Sent);
+        await bed.Click(outcome.Again);
+        await Next(bed, projects.Made[0]);
+        Assert.Equal(["production", "production"], projects.Sent);
+        await bed.Press(PhysicalKey.Escape);
+        projects.Balanced(2);
+    });
+
+    [Fact]
+    public Task Files_whose_review_is_too_old_are_checked_again() => Elsewhere("files-stop", DemoEnvironments.Staging, async (bed, projects) =>
+    {
+        await Reviewed(bed, Seed);
+        await Agree(bed);
+        await Ended(bed);
+        await bed.Rest(740);
+        ReviewView.Clock = new Later();
+        try { await bed.Click(Plans(bed).Outcome!.Again!); } finally { ReviewView.Clock = TimeProvider.System; }
+        await bed.Until(() => projects.Made.Count == 2 && Plans(bed).Review is not null, "the new review");
+        Assert.Single(projects.Sent);
+        Assert.Equal(3, Plans(bed).Review!.Review.Sends.Count);
+        Assert.Equal([projects.Made[0]], projects.Left);
+    });
+
+    [Theory, InlineData("environment"), InlineData("project"), InlineData("close")]
+    public Task Leaving_while_files_are_sent(string how) => Run("files-missing", async (bed, projects) =>
+    {
+        var closed = false;
+        bed.Window.Closed += (_, _) => closed = true;
+        await Reviewed(bed, Other);
+        bed.Pace.Hold.Add("upload");
+        await Agree(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the sending");
+        if (how == "environment")
+        {
+            bed.Window.Open(new("local", DemoEnvironments.Local, null, true));
+            await bed.Until(() => bed.Window.Workspace?.Environment.Name == "local", "local");
+            Assert.Equal(PlanStage.Rows, Plans(bed).Stage);
+        }
+        else if (how == "project")
+        {
+            bed.Window.OpenProject(ProjectChecks.Folder("example"));
+            await bed.Until(() => bed.Window.Overlays.Open, "the card");
+            Assert.Contains("Sending 3 files to staging. Wait until that has ended, or stop it", bed.Texts(bed.Window.Overlays));
+            await bed.Press(PhysicalKey.Escape);
+            await bed.Click(bed.Button("Stop"));
+        }
+        else { bed.Window.Close(); await bed.Settle(); Assert.False(closed); }
+        bed.Pace.Release();
+        if (how == "project") { await Ended(bed); await bed.Click(bed.Button("Back")); }
+        if (how == "close") { await bed.Until(() => closed, "the end"); }
+        await bed.Until(() => projects.Left.Count == 1, "the leaving");
+        await bed.Settle();
+        projects.Balanced(1);
+        Assert.Empty(projects.Ran);
+    }, settings: ProjectChecks.Trusting("files-missing", "example"), environment: DemoEnvironments.Staging);
+
+    [Theory, InlineData("needs-approval"), InlineData("approval-late")]
+    public Task What_needs_approval_is_checked_again_without_publishing(string folder) => Elsewhere(folder, DemoEnvironments.Staging, async (bed, projects) =>
+    {
+        var late = folder == "approval-late";
+        await bed.Click(bed.Button(Other));
+        if (late) { await bed.Until(() => Plans(bed).Review is not null, "the review"); await Agree(bed); }
+        await Ended(bed);
+        Assert.Contains("needs a person's approval", Plans(bed).Outcome!.Said);
+        Assert.True(bed.Button("Check again without publishing").IsKeyboardFocusWithin);
+        await bed.Press(PhysicalKey.Enter);
+        await bed.Until(() => Plans(bed).Review is not null, "the review");
+        var text = bed.Texts(Plans(bed));
+        Assert.Contains("Nothing is published, whatever the plan says. Its changeset stays open.", text);
+        Assert.Contains("In one changeset, which stays open and isn't published.", text);
+        Assert.DoesNotContain("the plan says so", text);
+        // A review that ran out stays without publishing.
+        ReviewView.Clock = new Later();
+        try { await bed.Until(() => Plans(bed).Review!.RanOut, "the end of the review"); } finally { ReviewView.Clock = TimeProvider.System; }
+        await bed.Click(bed.Button("Check again"));
+        await bed.Until(() => Plans(bed).Review is { RanOut: false }, "the new review");
+        Assert.Contains("Nothing is published", bed.Texts(Plans(bed)));
+        await Agree(bed);
+        await Ended(bed);
+        Assert.Equal("Done", Plans(bed).Outcome!.Heading);
+        projects.Balanced(late ? 3 : 2);
+    });
+
+    [Fact]
+    public Task Another_person_in_the_cli_is_told_with_the_command_to_copy() => Elsewhere("other-person", DemoEnvironments.Staging, async (bed, projects) =>
+    {
+        await bed.Click(bed.Button(Seed));
+        await Ended(bed);
+        Assert.Contains("as Jon Sample", Plans(bed).Outcome!.Said);
+        Assert.True(bed.Button("Copy the command").IsKeyboardFocusWithin);
+        await bed.Press(PhysicalKey.Enter);
+        Assert.Equal("dotnet aronia login --env staging", bed.Clipboard);
+        Assert.NotNull(bed.Find("Check again"));
+        projects.Balanced(0);
+    });
 
     // Checking.
 
@@ -729,7 +956,7 @@ public class PlanChecks
             }
             await Fresh("example");
             bed.Pace.Hold.Add("check");
-            await bed.Click(bed.Button(Reset));
+            await Choose(bed, Reset);
             await bed.Shot("plan-checking" + end);
             bed.Pace.Hold.Clear();
             bed.Pace.Release();
@@ -754,7 +981,7 @@ public class PlanChecks
             foreach (var (folder, button) in ((string, string)[])[("seed-broken", Seed), ("reset-admin", Reset)])
             {
                 await Fresh(folder);
-                await bed.Click(bed.Button(button));
+                await Choose(bed, button);
                 await Ended(bed);
                 await bed.Shot($"plan-{folder}{end}");
             }
@@ -766,7 +993,61 @@ public class PlanChecks
             await bed.Press(PhysicalKey.Digit3, Bed.Ctrl);
             bed.Window.Open(new("staging", DemoEnvironments.Staging, null, true));
             await bed.Until(() => bed.Window.Workspace?.Environment.Name == "staging", "staging");
-            await bed.Shot("plan-not-open" + end);
+            await bed.Shot("plan-staging" + end);
         }, settings: settings, size: (width, height));
+    }
+
+    [Theory, InlineData(1280, 800, false), InlineData(1280, 800, true), InlineData(760, 480, false), InlineData(760, 480, true)]
+    public async Task Pictures_of_plans_elsewhere(int width, int height, bool dark)
+    {
+        foreach (var name in (string[])["staging", "production"])
+        {
+            var settings = ProjectChecks.Trusting("example", "files-missing", "files-stop", "needs-approval", "other-person");
+            settings.Theme = dark ? ThemeChoice.Dark : ThemeChoice.Light;
+            var end = $"-{name}-{width}{(dark ? "-dark" : "")}";
+            await TestApp.Run(async bed =>
+            {
+                bed.Window.PickPlan = f => Task.FromResult<string?>(f + "/plans/spring.yaml");
+                await bed.Ready();
+                async Task Fresh(string folder) { await ProjectChecks.Open(bed, folder); await bed.Press(PhysicalKey.Digit3, Bed.Ctrl); }
+                Task Shot(string what) { bed.Window.MouseMove(new Point(1, 1)); return bed.Shot(what + end, "plans"); }
+                await Fresh("example");
+                await Shot("rows");
+                await Fresh("files-missing");
+                await Reviewed(bed, Other);
+                await bed.Rest(740);
+                await Shot("files");
+                var files = Plans(bed).Review!.Review;
+                if (name == "production") { await Name(bed, name); }
+                bed.Pace.Hold.Add("upload");
+                await bed.Click(Plans(bed).Review!.Agree);
+                await bed.Until(() => bed.Pace.Held == 1, "the sending");
+                await Shot("sending");
+                bed.Pace.Hold.Clear();
+                bed.Pace.Release();
+                await Next(bed, files);
+                await bed.Rest(740);
+                await Shot("plan");
+                await Fresh("files-stop");
+                await Reviewed(bed, Other);
+                if (name == "production") { await Name(bed, name); }
+                await Agree(bed);
+                await Ended(bed);
+                await bed.Rest(740);
+                await Shot("broken");
+                foreach (var folder in (string[])["needs-approval", "other-person"])
+                {
+                    await Fresh(folder);
+                    await bed.Click(bed.Button(Other));
+                    await Ended(bed);
+                    await Shot(folder);
+                    if (folder == "other-person") { continue; }
+                    await bed.Click(bed.Button("Check again without publishing"));
+                    await bed.Until(() => Plans(bed).Review is not null, "the review");
+                    await bed.Rest(740);
+                    await Shot("unpublished");
+                }
+            }, settings: settings, environment: name == "staging" ? DemoEnvironments.Staging : DemoEnvironments.Production, size: (width, height));
+        }
     }
 }

@@ -64,6 +64,27 @@ public class ProjectChecks
         public void Leave(Review review) => inner.Leave(review);
     }
 
+    // Beside a plan.
+
+    [Theory, InlineData("local", false), InlineData("staging", true)]
+    public Task A_plan_holds_the_project_only_where_its_own_host_does_the_work(string environment, bool stops) => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        await Start(bed, "example", DevPhase.Running);
+        await bed.Press(PhysicalKey.Digit3, Bed.Ctrl);
+        await PlanChecks.Reviewed(bed, PlanChecks.Seed);
+        bed.Pace.Hold.Add("run:plan");
+        await PlanChecks.Agree(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the plan");
+        Assert.Equal(stops, Buttons(bed).Contains("Stop"));
+        await bed.Press(PhysicalKey.X, Bed.Ctrl | Bed.Shift);
+        if (stops) { await Phase(bed, DevPhase.Stopped); } else { await bed.Settle(); Assert.Equal(DevPhase.Running, bed.Window.Project.State.Phase); }
+        Assert.True(bed.Window.Project.Plans.Running);
+        bed.Pace.Release();
+        await PlanChecks.Ended(bed);
+        Assert.Equal("Done", bed.Window.Project.Plans.Outcome!.Heading);
+    }, null, Trusting("example"), environment == "local" ? null : DemoEnvironments.Staging);
+
     // The table of states.
 
     [Fact]

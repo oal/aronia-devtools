@@ -121,9 +121,14 @@ public sealed class OutcomeView : UserPanel
 
     /// <param name="moved">Whether earlier steps of a pull were done, so that something was changed.</param>
     /// <param name="emptied">Whether a reset had deleted the content before it was refused.</param>
-    public static OutcomeView Refused(IWorkHelp help, Review review, DevToolsException problem, bool doubt, bool moved, Action edit, Action signIn, bool emptied = false, Action? seed = null, Action? again = null) =>
+    /// <param name="unpublished">Checks the plan again without publishing it.</param>
+    /// <param name="command">What the person can run to put it right, from the hint.</param>
+    public static OutcomeView Refused(IWorkHelp help, Review review, DevToolsException problem, bool doubt, bool moved, Action edit, Action signIn, bool emptied = false, Action? seed = null, Action? again = null, Action? unpublished = null, string? command = null) =>
         new OutcomeView(help, Tone.Bad, review.Upload is { } file ? $"{file.Name} wasn't uploaded" : emptied ? Gone : review.Work is not null ? doubt ? "It was refused this time" : "Nothing was changed" : moved ? FetchFiles.Is(review.Operation) ? "It stopped before every file was fetched" : "The pull stopped before the end" : doubt ? "The host refused it this time" : "The host refused, and nothing was changed", [problem.Message, Listed(problem.Errors), Hint(problem), doubt && !moved && !emptied ? Doubt : null], null)
-            .With(emptied && seed is not null ? Ui.Button("Apply the seed", seed, true) : null, problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, !emptied) : null, again is null ? null : Ui.Button("Check again", again, !problem.NeedsAdmin), Ui.Button(review.Upload is null ? Back_(review.Work, "Change the input") : "Choose another file", edit, !problem.NeedsAdmin && !emptied && again is null));
+            .With(Unpublished(problem, unpublished), CopyOf(help, command), emptied && seed is not null ? Ui.Button("Apply the seed", seed, true) : null, problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, !emptied) : null, again is null ? null : Ui.Button("Check again", again, !problem.NeedsAdmin), Ui.Button(review.Upload is null ? Back_(review.Work, "Change the input") : "Choose another file", edit, !problem.NeedsAdmin && !emptied && again is null && command is null && !problem.NeedsApproval));
+
+    private static Tap? Unpublished(DevToolsException problem, Action? run) => problem.NeedsApproval && run is not null ? Ui.Button("Check again without publishing", run, true) : null;
+    private static Tap? CopyOf(IWorkHelp help, string? command) => command is null ? null : Ui.Button("Copy the command", () => help.Copy(command, "the command"), true);
 
     /// <param name="moved">As for <see cref="Refused(IWorkHelp, Review, DevToolsException, bool, bool, Action, Action, bool, Action)"/>.</param>
     public static OutcomeView Stale(IWorkHelp help, string message, bool doubt, bool moved, Action edit, Action again, ProjectWork? work = null, Operation? of = null)
@@ -147,14 +152,23 @@ public sealed class OutcomeView : UserPanel
             .With(Ui.Button(Back_(work, "Back to the input"), edit));
 
     /// <summary>A project's work that couldn't be checked, so there is nothing to agree to. What is wrong in a plan stands below, each with its place in it.</summary>
-    public static OutcomeView NotChecked(IWorkHelp help, string heading, DevToolsException problem, Action back, Action? again, Action signIn)
+    /// <param name="unpublished">Checks the plan again without publishing it.</param>
+    /// <param name="command">What the person can run to put it right, from the hint.</param>
+    /// <param name="files">The review of the plan's files, when a person had agreed to send them.</param>
+    /// <param name="send">Sends the same files again. Null when they have to be checked again first.</param>
+    public static OutcomeView NotChecked(IWorkHelp help, string heading, DevToolsException problem, Action back, Action? again, Action signIn, Action? unpublished = null, string? command = null, Review? files = null, Action? send = null)
     {
         // One error may be the message itself.
         var errors = problem.Errors.Where(e => e.Pointer.Length > 0 || e.Message != problem.Message).ToList();
         var answer = errors.Count == 0 ? null : new RecordDetail("", heading, null, [],
             [new RecordsSection("errors", "What is wrong", [new("where", ColumnKind.Text), new("what", ColumnKind.Text)], [.. errors.Select(e => new Record(null, [new(e.Pointer.Length == 0 ? "the whole plan" : e.Pointer), new(e.Message)]))])], "");
-        return new OutcomeView(help, Tone.Attention, heading, [problem.Message, Hint(problem), "Nothing was changed."], answer)
-            .With(problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, true) : again is null ? null : Ui.Button("Check again", again, true), Ui.Button("Back", back, !problem.NeedsAdmin && again is null));
+        var left = files is null ? "Nothing was changed." : problem.Message.Contains("Nothing was sent", StringComparison.Ordinal) ? "Nothing of the plan was applied." : $"Nothing of the plan was applied. {(files.Sends.Count == 1 ? "The file" : "Some of the files")} may have been sent to {files.Environment.Name}. The host removes files that nothing uses after a day.";
+        // Whatever is offered first is what helps, and the rest is beside it.
+        var plain = !problem.NeedsAdmin && !problem.NeedsApproval && command is null && send is null;
+        var view = new OutcomeView(help, Tone.Attention, heading, [problem.Message, Hint(problem), left], answer);
+        return view.With(Unpublished(problem, unpublished), CopyOf(help, command),
+            files is null || send is null ? null : view.Sure($"Send {(files.Sends.Count == 1 ? "it" : "them")} to {files.Environment.Name} again", files.Consent == Consent.Enter, Danger.Of(files.EnvironmentKind, files.Environment).Production, send),
+            problem.NeedsAdmin ? Ui.Button("Sign in with admin rights", signIn, true) : again is null || send is not null ? null : Ui.Button("Check again", again, plain), Ui.Button("Back", back, plain && again is null));
     }
 
     public static OutcomeView Read(IWorkHelp help, Operation operation, RecordDetail answer, Action edit, Action again, Action? next)
