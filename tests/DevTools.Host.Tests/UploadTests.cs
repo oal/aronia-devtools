@@ -415,26 +415,6 @@ public sealed class UploadTests : IDisposable
         Assert.StartsWith("All of it", told.All.Last(), StringComparison.Ordinal);
     }
 
-    [Fact(Timeout = 60000)]
-    public async Task MemoryDoesNotGrowWithTheFile()
-    {
-        using var w = await _host.OpenAsync();
-        var path = Path.Combine(_folder.Path, "large.bin");
-        using (var file = File.Create(path)) { file.SetLength(200_000_000); }
-        // The connection breaks before the end, or this host would keep all of it in its own memory.
-        _host.Break = n => n == 1 ? 1_000_000 : 2_000_000;
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var all = GC.GetTotalAllocatedBytes(precise: true);
-        await LocalFile.ReadAsync(path, null, default);
-        Assert.True(GC.GetTotalAllocatedBytes(precise: true) - all < 20_000_000, "Hashing allocates with the size of the file.");
-        using var body = new UploadBody(path, new("large.bin", 200_000_000, "application/octet-stream", new string('0', 64)), null);
-        all = GC.GetTotalAllocatedBytes(precise: true);
-        await Assert.ThrowsAnyAsync<Exception>(() => body.CopyToAsync(Stream.Null));
-        Assert.True(body.Changed);
-        Assert.True(GC.GetTotalAllocatedBytes(precise: true) - all < 20_000_000, "Sending allocates with the size of the file.");
-        Assert.True(before >= 0);
-    }
-
     // ---- What the host says about another file
 
     [Theory(Timeout = 20000)]

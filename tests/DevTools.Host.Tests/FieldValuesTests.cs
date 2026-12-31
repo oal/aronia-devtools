@@ -96,7 +96,7 @@ public class FieldValuesTests
         Assert.Equal(InputKind.Choice, fields["tones"].Editor);
         Assert.Equal(["note", "tip"], fields["tones"].Choices.Select(c => c.Text));
         Assert.Equal(InputKind.File, fields["file"].Editor);
-        Assert.NotNull(fields["file"].ReadOnly);
+        Assert.Null(fields["file"].ReadOnly);
         Assert.Equal("The model marks this field as read-only.", fields["marked"].ReadOnly);
         Assert.Equal("This field is retired, so it is read-only.", fields["old"].ReadOnly);
         Assert.Equal(InputKind.Json, fields["future"].Editor);
