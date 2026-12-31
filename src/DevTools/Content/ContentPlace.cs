@@ -815,7 +815,7 @@ public sealed class ContentPlace : IPlace, IEntries
         if (c.Refs(row) is not { Count: > 0 } refs) { if (!DrawerOpen) { OpenDrawer(); } return; }
         if (!DrawerOpen) { OpenDrawer(); } else { ShowSelected(); }
         if (refs.Count == 1) { _drawer.Follow(refs[0]); return; }
-        _drawer.Choose(Tab.Fields);
+        if (_drawer.Root is { } root) { _drawer.Reveal(root); }
     }
 
     private void OnEscape(object? sender, KeyEventArgs e)

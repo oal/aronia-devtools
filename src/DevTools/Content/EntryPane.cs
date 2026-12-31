@@ -119,7 +119,7 @@ public sealed class EntryPane : UserPanel
     private const int LongText = 1500, ManyRefs = 40, ManyEntries = 6;
     private readonly IEntries _entries;
     private readonly Action<EntryPane, EntryRef> _follow;
-    private readonly Action<Tab> _tabbed;
+    private readonly Action<EntryPane, Tab> _tabbed;
     private readonly TextBlock _title = Ui.Text("", 16, weight: FontWeight.SemiBold), _about = Ui.Text("", 12, Ui.Ink3, mono: true);
     private readonly StackPanel _state = Ui.Across(8), _tabs = Ui.Across(2);
     private readonly Decorator _icon = new(), _body = new();
@@ -145,6 +145,10 @@ public sealed class EntryPane : UserPanel
     private readonly Border _bar = new() { Background = Ui.Raised, BorderBrush = Ui.Line, BorderThickness = new(0, 1, 0, 0), Padding = new(16, 7) };
 
     public Step? Step { get; private set; }
+    /// <summary>The part that shows, unless all of them do.</summary>
+    public Tab Tab => _tab;
+    /// <summary>Whether all parts show beside each other.</summary>
+    public bool Wide => _wide;
     /// <summary>The editor that is open.</summary>
     public FieldEditor? Editor => _editor;
     /// <summary>What stands under the entry about its texts: what isn't saved, and what became of a save.</summary>
@@ -159,7 +163,7 @@ public sealed class EntryPane : UserPanel
     public StackPanel ReferenceList => _references;
     public StackPanel HistoryList => _history;
 
-    public EntryPane(IEntries entries, Action<EntryPane, EntryRef> follow, Action<Tab> tabbed)
+    public EntryPane(IEntries entries, Action<EntryPane, EntryRef> follow, Action<EntryPane, Tab> tabbed)
     {
         (_entries, _follow, _tabbed) = (entries, follow, tabbed);
         _fieldsView = Ui.Scroll(_fields, new(16, 4, 16, 16));
@@ -173,7 +177,7 @@ public sealed class EntryPane : UserPanel
         _jsonView = new Panel { Children = { _json, _jsonState, copy } };
         foreach (var (tab, name) in (ReadOnlySpan<(Tab, string)>)[(Tab.Fields, "Fields"), (Tab.Json, "JSON"), (Tab.References, "References"), (Tab.History, "History")])
         {
-            var head = new Tap(Ui.Text(name, 13, weight: FontWeight.Medium), () => _tabbed(tab), name, new(9, 3));
+            var head = new Tap(Ui.Text(name, 13, weight: FontWeight.Medium), () => _tabbed(this, tab), name, new(9, 3));
             Avalonia.Automation.AutomationProperties.SetControlTypeOverride(head, Avalonia.Automation.Peers.AutomationControlType.TabItem);
             _heads[tab] = head;
             _tabs.Children.Add(head);
@@ -381,7 +385,7 @@ public sealed class EntryPane : UserPanel
         if (e.Key is Key.Left or Key.Right && _tabs.IsKeyboardFocusWithin)
         {
             var tab = (Tab)(((int)_tab + (e.Key == Key.Right ? 1 : 3)) % 4);
-            _tabbed(tab);
+            _tabbed(this, tab);
             _heads[tab].Focus(NavigationMethod.Directional);
             e.Handled = true;
         }
@@ -533,7 +537,7 @@ public sealed class EntryPane : UserPanel
     /// <summary>Puts the focus on a field, also when the entry isn't read yet.</summary>
     public void EnterField(string key, bool edit = false)
     {
-        if (_tab != Tab.Fields && !_wide) { _tabbed(Tab.Fields); }
+        if (_tab != Tab.Fields && !_wide) { _tabbed(this, Tab.Fields); }
         if (edit) { Open(key); return; }
         if (_editor is not null && _open == key) { _editor.Enter(); return; }
         if (_detail is null) { _back = (key, TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement()); return; }

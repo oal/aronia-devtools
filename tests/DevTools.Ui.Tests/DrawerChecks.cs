@@ -164,6 +164,53 @@ public class DrawerChecks
     });
 
     [Fact]
+    public Task Each_pane_has_a_tab_of_its_own() => TestApp.Run(async bed =>
+    {
+        await bed.Ready();
+        await bed.Go("article has:author status:published");
+        bed.Grid.Focus();
+        await bed.Press(PhysicalKey.Space);
+        await Read(bed);
+        var author = bed.Place.Table!.Columns.First(c => c.Key == "author").Refs(bed.Grid.SelectedEntry)[0];
+        Tap Head(EntryPane pane, string name) => pane.GetVisualDescendants().OfType<Tap>().Single(t => Avalonia.Automation.AutomationProperties.GetName(t) == name);
+        await bed.Click(bed.Button($"Follow to {author.Title}"));
+        await Read(bed);
+        var (left, right) = (bed.Drawer.Root!, bed.Drawer.Pane!);
+        Assert.Equal(2, bed.Drawer.Beside);
+
+        // A click in one leaves the other.
+        await bed.Click(Head(left, "JSON"));
+        Assert.Equal((Tab.Json, Tab.Fields), (left.Tab, right.Tab));
+        Assert.True(left.Json.IsAttachedToVisualTree());
+        Assert.False(right.Json.IsAttachedToVisualTree());
+        await bed.Click(Head(right, "History"));
+        Assert.Equal((Tab.Json, Tab.History), (left.Tab, right.Tab));
+
+        // The keys are for the pane with the focus.
+        left.Json.Surface.Focus();
+        await bed.Press(PhysicalKey.Digit3, Bed.Ctrl);
+        Assert.Equal((Tab.References, Tab.History), (left.Tab, right.Tab));
+        Assert.True(left.IsKeyboardFocusWithin);
+
+        // Along the trail and back each has the tab it had.
+        await bed.Press(PhysicalKey.ArrowLeft, Bed.Alt);
+        await bed.Press(PhysicalKey.ArrowRight, Bed.Alt);
+        Assert.Equal((Tab.References, Tab.History), (left.Tab, right.Tab));
+
+        // The first keeps its tab for the next entry, and what is followed starts on the fields.
+        await bed.Click(Head(left, "Fields"));
+        await bed.Click(Head(left, "JSON"));
+        bed.Grid.Focus();
+        await bed.Press(PhysicalKey.ArrowDown);
+        await Read(bed);
+        Assert.Single(bed.Drawer.Trail);
+        Assert.Equal(Tab.Json, bed.Drawer.Pane!.Tab);
+        bed.Drawer.Follow(author);
+        await Read(bed);
+        Assert.Equal((Tab.Json, Tab.Fields), (bed.Drawer.Root!.Tab, bed.Drawer.Pane!.Tab));
+    });
+
+    [Fact]
     public Task A_reference_in_the_grid_is_followed_in_the_drawer() => TestApp.Run(async bed =>
     {
         await bed.Ready();

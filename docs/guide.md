@@ -44,6 +44,7 @@ Tab completes a suggestion, and Up in an unedited line brings back earlier queri
 click on one filters by it. Columns can be sorted, resized, fitted, moved and hidden, and are kept for each type.
 
 Space opens the selected entry below the grid or beside it. Following a reference adds a step to the trail, and Alt+Left goes back.
+Fields, JSON, References and History (Ctrl+1 to Ctrl+4) are chosen for each entry in the drawer by itself. The keys are for the one you are working in.
 
 "Pages" beside "Types" in the sidebar (Ctrl+Shift+P) shows each site's pages as a tree. A click opens the page beside the grid.
 

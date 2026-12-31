@@ -31,6 +31,7 @@ public sealed class Drawer : UserPanel
     private readonly ScrollViewer _crumbView;
     private int _at;
     private string _heading = "Entry";
+    // The tab of the first pane, which stays when the grid's selection is another one or none.
     private Tab _tab;
 
     public IReadOnlyList<Step> Trail => _steps;
@@ -40,7 +41,6 @@ public sealed class Drawer : UserPanel
     public EntryPane? Root => _panes.GetValueOrDefault(0);
     public Step? Current => _at < _steps.Count ? _steps[_at] : null;
     public int Beside => _row.Children.Count;
-    public Tab Tab => _tab;
     /// <summary>What a trail of one says of its entry.</summary>
     public string Heading { get => _heading; set { if (_heading != value) { _heading = value; Trail_(); } } }
     public IEnumerable<Control> Actions => _acts.Children;
@@ -119,7 +119,14 @@ public sealed class Drawer : UserPanel
         }
     }
 
-    private EntryPane Pane_(int at) => _panes.TryGetValue(at, out var pane) ? pane : _panes[at] = new EntryPane(_entries, Follow, tab => { _tab = tab; Lay(); });
+    private EntryPane Pane_(int at) => _panes.TryGetValue(at, out var pane) ? pane : _panes[at] = new EntryPane(_entries, Follow, Turn);
+
+    /// <summary>Shows a part of one pane. The others stay as they are.</summary>
+    private void Turn(EntryPane pane, Tab tab)
+    {
+        if (pane == Root) { _tab = tab; }
+        pane.Lay(pane.Wide, tab);
+    }
 
     public void Follow(EntryPane from, EntryRef to)
     {
@@ -141,7 +148,7 @@ public sealed class Drawer : UserPanel
     public void Go(int by) { if (CanGo(by)) { Jump(_at + by); } }
 
     public IEnumerable<EntryPane> Panes => _panes.Values;
-    public void Reveal(EntryPane pane) { Jump(_panes.First(p => p.Value == pane).Key); pane.Enter(Tab.Fields); }
+    public void Reveal(EntryPane pane) { Jump(_panes.First(p => p.Value == pane).Key); Turn(pane, Tab.Fields); pane.Enter(Tab.Fields); }
 
     private void Jump(int at)
     {
@@ -151,7 +158,8 @@ public sealed class Drawer : UserPanel
         if (inside) { Pane?.Enter(); }
     }
 
-    public void Choose(Tab tab) { _tab = tab; Lay(); Pane?.Enter(tab); }
+    /// <summary>Shows a part of the pane that the person works in.</summary>
+    public void Choose(Tab tab) { if (Active is { } pane) { Turn(pane, tab); pane.Enter(tab); } }
 
     private void Lay()
     {
@@ -161,7 +169,7 @@ public sealed class Drawer : UserPanel
         var shown = Math.Min(room, _at + 1);
         var panes = Enumerable.Range(_at + 1 - shown, shown).Select(Pane_).ToList();
         if (!_row.Children.SequenceEqual(panes)) { _row.Children.Clear(); _row.Children.AddRange(panes); }
-        foreach (var pane in panes) { pane.Lay(shown == 1 && width >= WideWidth, _tab); }
+        foreach (var pane in panes) { pane.Lay(shown == 1 && width >= WideWidth, pane == Root ? _tab : pane.Tab); }
         // The actions go under the trail when they don't fit beside it.
         var narrow = width < 720;
         Grid.SetRow(_acts, narrow ? 1 : 0);
