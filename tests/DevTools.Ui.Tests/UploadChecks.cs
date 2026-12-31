@@ -428,7 +428,10 @@ public sealed class UploadChecks : IDisposable
         await bed.Until(() => bed.Ops.Review is not null, "the review");
         await Send(bed);
         await bed.Until(() => bed.Pace.Held == 1, "the sending");
-        bed.Window.Open(new("staging", DemoEnvironments.Staging, null, true));
+        bed.Window.Open(Staging);
+        await Asked(bed, "late.png");
+        await bed.Click(bed.Button("Stop the upload"));
+        // A stop that takes long doesn't hold the window.
         await bed.Until(() => bed.Window.Workspace?.Environment.Name == "staging", "the other host");
         bed.Pace.Hold.Clear();
         bed.Pace.Release();
@@ -436,6 +439,199 @@ public sealed class UploadChecks : IDisposable
         Assert.Null(bed.Find("1 entry not saved"));
         Assert.DoesNotContain("late.png is", Said(bed));
         Assert.Equal(3, Sent(bed));
+    });
+
+    [Fact]
+    public Task A_dropped_file_goes_to_the_field_that_waits_for_one() => TestApp.Run(async bed =>
+    {
+        await Open(bed, "image status:published");
+        var asked = new TaskCompletionSource<string?>();
+        bed.Window.PickFile = () => asked.Task;
+        await Edit(bed, "blob");
+        await bed.Click(bed.Button("blob: Replace file"));
+        async Task Drop(string path) => bed.Window.Drop(await bed.Window.StorageProvider.TryGetFileFromPathAsync(new Uri(path)));
+
+        // While the system's dialog is open. What is chosen there afterwards is late.
+        await Drop(Picture("dropped.png"));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        Assert.Contains("To replace the file of", Page(bed));
+        asked.SetResult(Picture("chosen.png", 1));
+        await bed.Settle(10);
+        Assert.Contains("dropped.png", Page(bed));
+
+        // While a file that was chosen is shown, and after one that didn't fit.
+        var text = Path.Combine(_folder, "notes.txt");
+        File.WriteAllText(text, "Not a picture");
+        await Drop(text);
+        await bed.Until(() => bed.Ops.Work?.Problem is not null, "the problem");
+        Assert.Contains("takes an image", bed.Ops.Work!.Problem!.Message);
+        await Drop(Picture("better.png", 2));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        await Send(bed);
+        await bed.Until(() => bed.Window.Place == bed.Place && Shown(bed, "blob").Contains("better.png"), "the entry");
+
+        // Nothing waits any more.
+        await Drop(Picture("other.png", 3));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        Assert.DoesNotContain("To replace the file of", Page(bed));
+    });
+
+    [Fact]
+    public Task A_drop_somewhere_else_isnt_for_a_field_that_was_left() => TestApp.Run(async bed =>
+    {
+        await Open(bed, "image status:published");
+        bed.Window.PickFile = () => Task.FromResult<string?>(Picture("first.png"));
+        await Edit(bed, "blob");
+        await bed.Click(bed.Button("blob: Replace file"));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        await bed.Press(PhysicalKey.Digit1, Bed.Alt);
+        bed.Window.Drop(await bed.Window.StorageProvider.TryGetFileFromPathAsync(new Uri(Picture("second.png", 1))));
+        await bed.Until(() => bed.Window.Place == bed.Ops && bed.Ops.Review is not null && Page(bed).Contains("second.png"), "the review");
+        Assert.DoesNotContain("To replace the file of", Page(bed));
+    });
+
+    // Leaving while a file is sent.
+
+    private static readonly EnvironmentRef Staging = new("staging", DemoEnvironments.Staging, null, true);
+
+    /// <summary>Holds a file in the middle of its sending.</summary>
+    private async Task Sending(Bed bed, string name)
+    {
+        bed.Pace.Hold.Add($"upload:{name}:3");
+        await Review(bed, Picture(name));
+        await Send(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the sending");
+    }
+    private static void Release(Bed bed) { bed.Pace.Hold.Clear(); bed.Pace.Release(); }
+    private static Task Asked(Bed bed, string name) => bed.Until(() => bed.Texts(bed.Window.Overlays).Contains($"{name} is still being sent to local"), "the question");
+
+    [Theory, InlineData(true), InlineData(false)]
+    public Task Staying_leaves_the_upload_alone(bool closes) => TestApp.Run(async bed =>
+    {
+        await Sending(bed, "stays.png");
+        if (closes) { bed.Window.Close(); } else { bed.Window.Open(Staging); }
+        await Asked(bed, "stays.png");
+        await bed.Press(PhysicalKey.Escape);
+        Assert.False(bed.Window.Overlays.Open);
+        // Asked again, and answered with the button.
+        if (closes) { bed.Window.Close(); } else { bed.Window.Open(Staging); }
+        await Asked(bed, "stays.png");
+        await bed.Click(bed.Button("Stay"));
+        Assert.True(bed.Window.IsVisible);
+        Assert.Equal("local", bed.Window.Workspace!.Environment.Name);
+        Release(bed);
+        await bed.Until(() => bed.Ops.Work?.Operation.Name == "entries.create", "the form of the entry");
+    });
+
+    [Fact]
+    public Task Stopping_the_upload_closes_the_window() => TestApp.Run(async bed =>
+    {
+        await Sending(bed, "stops.png");
+        bed.Window.Close();
+        await Asked(bed, "stops.png");
+        await bed.Click(bed.Button("Stop the upload"));
+        Release(bed);
+        await bed.Until(() => !bed.Window.IsVisible, "the end");
+        Assert.Equal(3, Sent(bed));
+    });
+
+    [Fact]
+    public Task Waiting_goes_on_when_the_file_is_there() => TestApp.Run(async bed =>
+    {
+        await Sending(bed, "waits.png");
+        bed.Window.Close();
+        await Asked(bed, "waits.png");
+        Assert.Contains("24 kB of 48 kB is sent", bed.Texts(bed.Window.Overlays));
+        await bed.Click(bed.Button("Wait"));
+        await bed.Settle(10);
+        Assert.True(bed.Window.IsVisible);
+        Release(bed);
+        await bed.Until(() => !bed.Window.IsVisible, "the end");
+        Assert.Equal(4, Sent(bed));
+    });
+
+    [Fact]
+    public Task Waiting_for_what_fails_stays_and_shows_it() => TestApp.Run(async bed =>
+    {
+        await Sending(bed, "refused.png");
+        await bed.Press(PhysicalKey.Digit1, Bed.Alt);
+        bed.Window.Open(Staging);
+        await Asked(bed, "refused.png");
+        await bed.Click(bed.Button("Wait"));
+        Release(bed);
+        await bed.Until(() => bed.Window.Place == bed.Ops && bed.Ops.Outcome is not null, "the outcome");
+        Assert.Contains("refused.png wasn't uploaded", Page(bed));
+        Assert.False(bed.Window.Overlays.Open);
+        Assert.Equal("local", bed.Window.Workspace!.Environment.Name);
+    });
+
+    [Fact]
+    public Task A_question_without_an_answer_doesnt_close_the_window() => TestApp.Run(async bed =>
+    {
+        await Sending(bed, "quick.png");
+        bed.Window.Close();
+        await Asked(bed, "quick.png");
+        Release(bed);
+        await bed.Until(() => bed.Ops.Outcome is not null && !bed.Window.Overlays.Open, "the outcome");
+        Assert.True(bed.Window.IsVisible);
+        Assert.Contains("quick.png is uploaded", Page(bed));
+    });
+
+    [Fact]
+    public Task A_file_that_came_for_a_field_is_asked_about_as_text() => TestApp.Run(async bed =>
+    {
+        await Open(bed, "image status:published");
+        bed.Window.PickFile = () => Task.FromResult<string?>(Picture("field.png"));
+        await Edit(bed, "blob");
+        bed.Pace.Hold.Add("upload:field.png:3");
+        await bed.Click(bed.Button("blob: Replace file"));
+        await bed.Until(() => bed.Ops.Review is not null, "the review");
+        await Send(bed);
+        await bed.Until(() => bed.Pace.Held == 1, "the sending");
+        bed.Window.Close();
+        await Asked(bed, "field.png");
+        await bed.Click(bed.Button("Wait"));
+        Release(bed);
+        await bed.Until(() => bed.Texts(bed.Window.Overlays).Contains("This isn't saved"), "the question about the text. It shows: " + bed.Window.Message);
+        Assert.True(bed.Window.IsVisible);
+        // The window closes on the press, so there is none to let the mouse go in.
+        bed.Window.Overlays.GetVisualDescendants().OfType<Tap>().First(t => Avalonia.Automation.AutomationProperties.GetName(t) == "Discard").Run();
+        await bed.Until(() => !bed.Window.IsVisible, "the end");
+    });
+
+    [Fact]
+    public Task Another_environment_says_what_became_of_the_file() => TestApp.Run(async bed =>
+    {
+        await Sending(bed, "leaves.png");
+        bed.Window.Open(Staging);
+        await Asked(bed, "leaves.png");
+        await bed.Click(bed.Button("Stop the upload"));
+        Release(bed);
+        await bed.Until(() => bed.Window.Workspace?.Environment.Name == "staging", "the other host");
+        Assert.Contains("leaves.png wasn't sent to its end, so local has kept nothing of it.", Said(bed));
+        Assert.DoesNotContain("may have been carried out", Said(bed));
+    });
+
+    /// <summary>A host that ends the sign-in leaves no room for a question.</summary>
+    [Theory, InlineData("ended.png", "wasn't sent to its end, so local has kept nothing of it."), InlineData("ended-lost.png", "may be uploaded to local.")]
+    public Task Being_signed_out_says_what_became_of_the_file(string name, string said) => TestApp.Run(async bed =>
+    {
+        // The second one is stopped where its first answer was lost.
+        if (name.Contains("lost"))
+        {
+            await Review(bed, Picture(name));
+            await Send(bed);
+            await bed.Until(() => bed.Ops.Outcome?.Again is not null, "the way to ask");
+            bed.Pace.Hold.Add($"file:{name}");
+            await bed.Rest(750);
+            await bed.Click(bed.Ops.Outcome!.Again!);
+            await bed.Until(() => bed.Pace.Held == 1, "the asking");
+        }
+        else { await Sending(bed, name); }
+        bed.Window.SignedOut(new DevToolsException(Failure.NotSignedIn, "The host asks who you are."));
+        Assert.DoesNotContain("may have been carried out", Said(bed));
+        Release(bed);
+        await bed.Until(() => Said(bed).Contains($"{name} {said}"), "the word. It says: " + bed.Window.Message);
     });
 
     [Fact]

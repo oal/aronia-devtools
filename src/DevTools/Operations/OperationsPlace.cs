@@ -40,6 +40,8 @@ public sealed class Work(Operation operation)
     public string? Progress { get; set; }
     /// <summary>What the file of an upload is for, when it isn't for a new entry.</summary>
     public FileUse? Use { get; set; }
+    /// <summary>The sending, which ends with its outcome. Null when a file was stopped before its end.</summary>
+    public Task<Outcome?>? Running { get; set; }
     /// <summary>The page that is shown. It is kept, so coming back finds it as it was.</summary>
     public Control? Page { get; set; }
 }
@@ -178,8 +180,8 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
 
     public void Enter(IWorkspace? workspace)
     {
-        // The result of a call that is still on its way would show under another environment's name.
-        if (_workspace is { } left && _works.Values.FirstOrDefault(w => w is { Stage: Stage.Sending, Review: not null }) is { } sent) { _frame.Say($"{sent.Operation.Name} was still being sent to {left.Environment.Name}. It may have been carried out."); }
+        // The result of a call that is still on its way would show under another environment's name. A file is stopped, and says itself what became of it.
+        if (_workspace is { } left && _works.Values.FirstOrDefault(w => w is { Stage: Stage.Sending, Review: { Upload: null } }) is { } sent) { _frame.Say($"{sent.Operation.Name} was still being sent to {left.Environment.Name}. It may have been carried out."); }
         foreach (var work in _works.Values) { work.Round++; work.Waiting?.Cancel(); }
         _works.Clear();
         _rest.Stop();
@@ -316,7 +318,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         _work = work;
         _page.Child = work.Page ??= work.Stage switch
         {
-            Stage.Review => new ReviewView(work.Review!, this, work.Doubt, typed => _ = RunAsync(work, typed), () => Edit(work), () => { Edit(work, false); _ = CheckAsync(work); }, known: Known(work)),
+            Stage.Review => new ReviewView(work.Review!, this, work.Doubt, typed => Send(work, typed), () => Edit(work), () => { Edit(work, false); _ = CheckAsync(work); }, known: Known(work)),
             Stage.Sending => Sending(work),
             _ => new FormPage(work, this, () => _ = CheckAsync(work), () => Stop(work), ToList, _frame.SignInWithAdmin),
         };
@@ -444,6 +446,26 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
 
     // Files.
 
+    /// <summary>The upload that is being sent.</summary>
+    public Work? Uploading => _works.Values.FirstOrDefault(w => w is { Stage: Stage.Sending, Review.Upload: not null });
+
+    /// <summary>The field that waits for a file, when that is what is shown.</summary>
+    public FileUse? Awaits => _work is { } work && IsUpload(work) ? work.Use : null;
+
+    /// <summary>What is known of a file whose environment was left.</summary>
+    /// <param name="outcome">Null when it was stopped before its end.</param>
+    public static string Became(Review review, Outcome? outcome) 
+    {
+        var (file, host) = (review.Upload!.Name, review.Environment.Name);
+        return outcome switch
+        {
+            null => $"{file} wasn't sent to its end, so {host} has kept nothing of it.",
+            Core.Outcome.Done => $"{file} is uploaded to {host}.",
+            Core.Outcome.Unknown => $"{file} may be uploaded to {host}. The host removes it after a day when no entry has it.",
+            _ => $"{file} wasn't uploaded to {host}.",
+        };
+    }
+
     private static bool IsUpload(Work work) => work.Operation.Name == HostFiles.Upload;
     private static string FileOf(OperationCall call) => JsonEdit.TryRead(call.Json, out var json, out _) && JsonEdit.Step(json, HostFiles.Input) is { ValueKind: System.Text.Json.JsonValueKind.String } path ? path.GetString()! : "";
 
@@ -553,9 +575,11 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         new Notice($"Sending {work.Operation.Name} to {work.Review!.Environment.Name}", "The call is on its way and can't be taken back.", Ui.Button("Stop waiting", () => work.Waiting?.Cancel()));
 
     /// <summary>Sends what the person agreed to. The same review is sent again after an answer that never came.</summary>
-    private async Task RunAsync(Work work, string? typed)
+    private void Send(Work work, string? typed) => work.Running = RunAsync(work, typed);
+
+    private async Task<Outcome?> RunAsync(Work work, string? typed)
     {
-        if (_workspace is not { } workspace || work.Review is not { } review || work.Stage is not (Stage.Review or Stage.Outcome)) { return; }
+        if (_workspace is not { } workspace || work.Review is not { } review || work.Stage is not (Stage.Review or Stage.Outcome)) { return null; }
         var waiting = work.Waiting = new();
         work.Typed = typed;
         var upload = review.Upload is not null;
@@ -566,22 +590,22 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         catch (OperationCanceledException) when (upload)
         {
             // Only thrown when the end of the file wasn't sent.
-            if (workspace != _workspace) { return; }
+            if (workspace != _workspace) { _frame.Say(Became(review, null)); return null; }
             Turn(work, Stage.Review);
             _frame.Say("The upload was stopped, and the host has kept nothing. The review still holds.");
-            return;
+            return null;
         }
         catch (OperationCanceledException) when (!upload && !work.Doubt && !work.Moved && steps is not { Moved: true })
         {
             // It was stopped before anything was carried out, so the review still holds.
-            if (workspace != _workspace) { return; }
+            if (workspace != _workspace) { return null; }
             Turn(work, Stage.Review);
             _frame.Say($"{review.Operation.Name} was stopped. Nothing was changed.");
-            return;
+            return null;
         }
         // A failure is an outcome by the contract. One that comes otherwise says nothing of whether the call arrived.
         catch (Exception e) { outcome = new Outcome.Unknown(e is OperationCanceledException ? "The waiting stopped before the host answered." : e.Message); }
-        if (workspace != _workspace) { return; }
+        if (workspace != _workspace) { if (upload) { _frame.Say(Became(review, outcome)); } return outcome; }
         work.Moved |= !upload && steps is { Moved: true };
         if (work.Moved && outcome is not Core.Outcome.Done { Answer.State: null }) { GoOn(work); }
         var doubt = work.Doubt;
@@ -590,7 +614,7 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
         // A file that no entry has yet changes nothing that a list shows.
         if (!upload && (work.Moved || outcome is Core.Outcome.Done or Core.Outcome.Unknown)) { _frame.Written(); }
         if (outcome is not Core.Outcome.Unknown) { work.Review = null; }
-        if (outcome is Core.Outcome.Refused { Problem: { Failure: Failure.NotSignedIn } lost }) { work.Stage = Stage.Input; Lost(lost); return; }
+        if (outcome is Core.Outcome.Refused { Problem: { Failure: Failure.NotSignedIn } lost }) { work.Stage = Stage.Input; Lost(lost); return outcome; }
         if (outcome is Core.Outcome.Refused { Problem: var refused }) { work.Draft.Found(refused.Errors); }
         void Back() => Edit(work);
         void CheckAgain() { Edit(work, false); _ = CheckAsync(work); }
@@ -599,21 +623,22 @@ public sealed class OperationsPlace : IPlace, IFormHelp, IWorkHelp
             Core.Outcome.Done d => OutcomeView.Done(this, review, d, DateTimeOffset.UtcNow, Back, Follower(workspace, review.Operation), secret => Copy(secret, "the secret"), _frame.Browse, uses: d.File is { } made && work.Use is null ? Uses(made) : null),
             Core.Outcome.Refused r => OutcomeView.Refused(this, review, r.Problem, doubt, work.Moved, Back, _frame.SignInWithAdmin, again: upload ? CheckAgain : null),
             Core.Outcome.Stale s => OutcomeView.Stale(this, s.Message, doubt, work.Moved, Back, CheckAgain),
-            Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, () => _ = RunAsync(work, work.Typed)),
+            Core.Outcome.Unknown u => OutcomeView.Unknown(this, review, u, Back, () => Send(work, work.Typed)),
             _ => throw new InvalidOperationException(),
         });
         if (outcome is Core.Outcome.Done { File: { } taken })
         {
-            if (work.Use is { } use) { Give(work, use, taken); return; }
+            if (work.Use is { } use) { Give(work, use, taken); return outcome; }
             // The next step is an entry that has it. The outcome with the file stays with the upload.
             if (_work == work && _view.IsEffectivelyVisible && !_frame.Overlays.Open && Uses(taken) is [var only])
             {
                 only.Run();
-                return;
+                return outcome;
             }
         }
         if (_work != work || !_view.IsEffectivelyVisible) { _frame.Say($"{review.Operation.Name}: {(work.Page as OutcomeView)?.Heading}"); }
         _frame.Update();
+        return outcome;
     }
 
     // Pulling from another environment. The command is the window's, since it is offered in every place.

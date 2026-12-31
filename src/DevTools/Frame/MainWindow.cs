@@ -237,7 +237,8 @@ public sealed class MainWindow : Window, IProjectFrame
 
     public async void Open(EnvironmentRef environment)
     {
-        if (!await _editing.MayOpenAsync(environment)) { return; }
+        // A file that came for a field is a text that isn't saved, so the upload is asked about first.
+        if (!await LeaveUploadAsync($"open {environment.Name}") || !await _editing.MayOpenAsync(environment)) { return; }
         var (mine, ct) = Leave(environment);
         Wait($"Connecting to {environment.Name}", environment.Url.Authority == environment.Name ? null : environment.Url.Authority, mine);
         var opening = Task.Run(() => _environments.OpenAsync(environment, ct), CancellationToken.None);
@@ -326,7 +327,7 @@ public sealed class MainWindow : Window, IProjectFrame
 
     private async void SignInAsync(bool admin)
     {
-        if (_environment is not { } environment) { return; }
+        if (!await LeaveUploadAsync("sign in again") || _environment is not { } environment) { return; }
         // When the host ended the sign-in, the place was remembered then.
         var restore = RememberPlace() ?? _restore;
         var (mine, ct) = Leave(environment);
@@ -495,10 +496,22 @@ public sealed class MainWindow : Window, IProjectFrame
         catch (Exception e) { Say($"No place can be chosen: {e.Message}"); return null; }
     }
 
+    // The field that a file is being chosen for, and how many files were dropped for such a field.
+    private FileUse? _awaits;
+    private int _drops;
+
     public async void Upload(string? path = null, FileUse? use = null)
     {
         if (_workspace is not { } workspace) { return; }
-        path ??= await PickFileAsync();
+        if (path is null)
+        {
+            _awaits = use;
+            var drops = _drops;
+            path = await PickFileAsync();
+            // A file was dropped for the field while the system's dialog was open.
+            if (drops != _drops) { return; }
+            _awaits = null;
+        }
         if (path is null || workspace != _workspace) { return; }
         if (Place != _operations) { _past.Add((Place, FocusManager?.GetFocusedElement())); }
         Show(Operations);
@@ -535,6 +548,7 @@ public sealed class MainWindow : Window, IProjectFrame
         _entered.Clear();
         _old.Clear();
         _past.Clear();
+        _awaits = null;
         _ways = Always();
         foreach (var list in _lists.Values) { _body.Children.Remove(list.View); }
         _lists.Clear();
@@ -635,7 +649,7 @@ public sealed class MainWindow : Window, IProjectFrame
         Drop(all.FirstOrDefault(), all.Count > 1);
     }
 
-    /// <summary>A folder is a project to open, and a file is one to upload.</summary>
+    /// <summary>A folder is a project to open, and a file is one to upload: for the field that waits for one, or for a new entry.</summary>
     public void Drop(IStorageItem? item, bool more = false)
     {
         if (more) { Say("Drop one file or folder at a time"); return; }
@@ -646,7 +660,8 @@ public sealed class MainWindow : Window, IProjectFrame
         {
             if (_workspace is null) { Say("Open an environment first, to upload a file to it"); }
             else if (Overlays.Open) { Say("Close what is open first, and drop the file again"); }
-            else { Upload(path); }
+            else if (_awaits is { } use) { (_awaits, _drops) = (null, _drops + 1); Upload(path, use); }
+            else { Upload(path, Place == _operations ? _operations?.Awaits : null); }
             return;
         }
         if (path is null) { Say("Drop a file here to upload it, or a project's folder to open it"); return; }
@@ -676,7 +691,7 @@ public sealed class MainWindow : Window, IProjectFrame
         base.OnClosing(e);
         // The system stops every program itself, and the project stops when this one ends.
         if (e.Cancel) { return; }
-        if (e.CloseReason != WindowCloseReason.OSShutdown && (_editing.Unsaved.Count > 0 || _editing.Written.Count > 0)) { e.Cancel = true; _ = LeaveTextAsync(); return; }
+        if (e.CloseReason != WindowCloseReason.OSShutdown && (_editing.Unsaved.Count > 0 || _editing.Written.Count > 0 || _operations?.Uploading is not null)) { e.Cancel = true; _ = LeaveWorkAsync(); return; }
         if (_leaving == Leaving.Now || !(_project.Busy || _project.Plans.Running) || e.CloseReason == WindowCloseReason.OSShutdown) { return; }
         e.Cancel = true;
         if (_leaving == Leaving.No && _project.Plans.Running) { _leaving = Leaving.Waiting; _ = WaitAsync(); }
@@ -685,16 +700,37 @@ public sealed class MainWindow : Window, IProjectFrame
         else if (_leaving == Leaving.Stopping) { _leaving = Leaving.Ending; _ = _project.AbandonAsync(); }
     }
 
-    private bool _asksText;
+    private bool _asks;
 
-    /// <summary>Asks what to do with text that isn't saved, and closes the window when nothing is left of it.</summary>
-    private async Task LeaveTextAsync()
+    /// <summary>Asks what to do with a file that is being sent and with text that isn't saved, and closes the window when nothing is left of them.</summary>
+    private async Task LeaveWorkAsync()
     {
-        if (_asksText) { return; }
-        _asksText = true;
-        var may = await _editing.LeaveAllAsync("close the window");
-        _asksText = false;
+        if (_asks) { return; }
+        _asks = true;
+        var may = await LeaveUploadAsync("close the window") && await _editing.LeaveAllAsync("close the window");
+        _asks = false;
         if (may) { Close(); }
+    }
+
+    /// <summary>Asks what to do with a file that is being sent, when there is one.</summary>
+    /// <param name="what">What the person is about to do, as in "Before you ...".</param>
+    /// <returns>Whether they may go on. Not after waiting for a file that didn't arrive, since they would never learn of it.</returns>
+    private async Task<bool> LeaveUploadAsync(string what)
+    {
+        if (_operations is not { Uploading: { Review: { } review, Steps: { } steps, Running: { } running } work } place) { return true; }
+        var workspace = _workspace;
+        var answer = await LeaveCard.ShowAsync(Overlays, review.Upload!.Name, review.Environment.Name, what, steps, running);
+        if (answer == LeaveCard.Upload.Stay || workspace != _workspace) { return false; }
+        if (answer == LeaveCard.Upload.Stop)
+        {
+            steps.Stop();
+            await Task.WhenAny(running, Task.Delay(LastWord));
+            // Without its last word, the upload tells that itself when it comes.
+            if (running.IsCompletedSuccessfully) { Say(OperationsPlace.Became(review, running.Result)); }
+        }
+        else if (await running is var outcome and Outcome.Done) { Say(OperationsPlace.Became(review, outcome)); }
+        else { Show(place); place.Open(work.Operation); return false; }
+        return workspace == _workspace;
     }
 
     /// <summary>Waits for what is changed in the project's content or files, and then goes on closing.</summary>

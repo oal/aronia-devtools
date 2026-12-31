@@ -28,6 +28,12 @@ public sealed class UploadShots : IDisposable
             await UploadChecks.Send(bed);
             await bed.Until(() => UploadChecks.Page(bed).Contains("24 kB of"), "the progress");
             await Shot("sending");
+            bed.Window.Close();
+            await bed.Until(() => bed.Window.Overlays.Open, "the question");
+            await Shot("leaving");
+            await bed.Click(bed.Button("Wait"));
+            await Shot("leaving-waits");
+            await bed.Click(bed.Button("Stay"));
             bed.Pace.Hold.Clear();
             bed.Pace.Release();
             await UploadChecks.Filled(bed);

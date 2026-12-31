@@ -56,7 +56,12 @@ public sealed class DemoUploads(DemoWorkspace workspace, Func<string, string, Ca
         try
         {
             if (review.Ended is { } ended) { return ended; }
-            if (review.MayHaveRun) { await ask("file", file.Name, ct); return review.Ended = Taken(file, true); }
+            if (review.MayHaveRun)
+            {
+                await ask("file", file.Name, ct);
+                if (ct.IsCancellationRequested) { return new Outcome.Unknown("The waiting was stopped before the host had said whether it has the file."); }
+                return review.Ended = Taken(file, true);
+            }
             if (Now >= review.Until) { return new Outcome.Stale("The review is too old. Nothing was sent."); }
             for (var part = 1; part <= 4; part++)
             {

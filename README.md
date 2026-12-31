@@ -137,8 +137,9 @@ call, and says so. A secret, such as a new token, is shown once, with a button t
 ## Files
 
 The arrow in the top bar uploads a file, and so does dropping one on the window. The review shows its name, size and type, and whether the host has it already. Then the
-form of a new entry opens with the file in it. If you had begun that form with another file, it asks which one to use. The host removes a file that no entry has after a day. "Replace file" in the drawer uploads one for the field it is in, and
-you save it like any other change. An operation that gives a file, such as `uploads.file`, has "Save as".
+form of a new entry opens with the file in it. If you had begun that form with another file, it asks which one to use. The host removes a file that no entry has after a day.
+"Replace file" in the drawer uploads one for the field it is in, and you save it like any other change. A file that is dropped while "Replace file" waits for one goes to that field.
+Before you close the window or leave the environment while a file is being sent, the app asks whether to wait or to stop it. An operation that gives a file, such as `uploads.file`, has "Save as".
 
 ## What is read, and when
 
