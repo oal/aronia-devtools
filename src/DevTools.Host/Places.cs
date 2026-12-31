@@ -5,8 +5,7 @@ namespace Aronia.DevTools.Host;
 /// <summary>The listings this host has and the dispatch to each one's reader.</summary>
 internal static class Places
 {
-    public static IReadOnlyList<Listing> ListingsFor(IReadOnlyList<string>? permissions, IReadOnlyList<string>? scopes,
-        IReadOnlyList<string>? operations = null)
+    public static IReadOnlyList<Listing> ListingsFor(IReadOnlyList<string>? permissions, IReadOnlyList<string>? scopes)
     {
         var list = new List<Listing>(7);
         // In the order to show them: changesets, schema, jobs, handlers, webhooks, redirects, sync.
@@ -34,8 +33,7 @@ internal static class Places
         {
             list.Add(RedirectListing.Info);
         }
-        if (Allows(permissions, "content.read")
-            && operations is not null && operations.Contains("sync.sources", StringComparer.Ordinal))
+        if (Allows(permissions, "content.read"))
         {
             list.Add(SyncListing.Info);
         }

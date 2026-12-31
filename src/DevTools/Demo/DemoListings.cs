@@ -85,8 +85,13 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
             "jobs" => Job(Jobs - (int.TryParse(id.Replace("job-", ""), out var n) && n is > 0 and <= Jobs ? n : throw Missing("job " + id))),
             "handlers" => HandlerDetail(Enumerable.Range(0, Handlers).Where(i => Handler(i) == id).DefaultIfEmpty(-1).First() is >= 0 and var h ? h : throw Missing("handler " + id)),
             "webhooks" => Webhook(Index(id, "webhook-", 4)),
+            "sync" => SyncRecord(id),
             _ => throw Missing($"record {id} in {listing}"),
         };
+        if (listing == "sync")
+        {
+            return detail;
+        }
         var actions = DemoActions.ForRecord(listing, id);
         return actions.Count == 0 ? detail : detail with { Actions = actions };
     }
@@ -312,7 +317,105 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
     {
         using var sources = JsonDocument.Parse(SyncSourcesJson(kind, hostName, restored));
         using var status = JsonDocument.Parse(SystemStatusJson(hostName, kind, restored, restoredFrom, restoredFromKind));
-        return SyncListing.Read(sources.RootElement, status.RootElement);
+        IReadOnlyList<DetailAction> actions = restored
+            ? [new OperationAction("Adopt database", new OperationCall("environment.adopt", "{}"))]
+            : [new OperationAction("Fetch files", new OperationCall("sync.fetchFiles", "{}"))];
+        return SyncListing.Read(sources.RootElement, status.RootElement, actions: actions);
+    }
+
+    private RecordDetail SyncRecord(string id)
+    {
+        using var document = JsonDocument.Parse(SyncSourcesJson(kind, hostName, restored));
+        var root = document.RootElement;
+        JsonElement found = default;
+        var exists = false;
+        if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object && Str(item, "name") == id)
+                {
+                    found = item;
+                    exists = true;
+                    break;
+                }
+            }
+        }
+        string? direction, envName, envId, envKind, cursor, pending;
+        bool? caughtUp;
+        long lastSynced, lastPublished;
+        string json;
+        if (exists)
+        {
+            direction = Str(found, "direction");
+            cursor = Str(found, "cursor");
+            pending = Str(found, "pendingChangeset");
+            caughtUp = found.TryGetProperty("caughtUp", out var caught) && caught.ValueKind is JsonValueKind.True or JsonValueKind.False ? caught.GetBoolean() : null;
+            lastSynced = Ticks(found, "lastSyncedAt");
+            lastPublished = Ticks(found, "lastPublishedAt");
+            var environment = found.TryGetProperty("environment", out var env) && env.ValueKind == JsonValueKind.Object ? env : default;
+            envName = environment.ValueKind == JsonValueKind.Object ? Str(environment, "name") : null;
+            envId = environment.ValueKind == JsonValueKind.Object ? Str(environment, "id") : null;
+            envKind = environment.ValueKind == JsonValueKind.Object ? Str(environment, "kind") : null;
+            json = Indented(found);
+        }
+        else
+        {
+            var configured = root.TryGetProperty("configured", out var list) && list.ValueKind == JsonValueKind.Array
+                && list.EnumerateArray().Any(i => i.ValueKind == JsonValueKind.String && i.GetString() == id);
+            if (!configured)
+            {
+                throw Missing("sync source " + id);
+            }
+            (direction, envName, envId, envKind, cursor, pending, caughtUp, lastSynced, lastPublished) =
+                ("pull", id, null, null, null, null, false, 0, 0);
+            json = "{\"name\":" + DemoOperations.JsonText(id)
+                + ",\"direction\":\"pull\",\"environment\":null,\"cursor\":null,\"pendingChangeset\":null,\"caughtUp\":false"
+                + ",\"lastSyncedAt\":null,\"lastPublishedAt\":null}";
+        }
+        var (state, tone) = SyncListing.StateOf(pending, caughtUp, lastSynced);
+        var facts = new List<Fact>
+        {
+            new("Name", Text(id)),
+            new("Environment", Text(envName ?? id)),
+            new("Environment id", Text(envId)),
+            new("Direction", Text(SyncListing.DirectionText(direction))),
+            new("State", Text(state, tone)),
+            new("Cursor", Text(cursor)),
+            new("Last synced", lastSynced == 0 ? None : At(new DateTime(lastSynced, DateTimeKind.Utc), true)),
+            new("Last published", lastPublished == 0 ? None : At(new DateTime(lastPublished, DateTimeKind.Utc), true)),
+            new("Pending changeset", pending is { Length: > 0 } ? Text(pending, Tone.Attention) : Text("None")),
+            new("Caught up", Text(caughtUp == true ? "yes" : caughtUp == false ? "no" : null)),
+        };
+        var actions = direction == "pull"
+            ? (IReadOnlyList<DetailAction>)
+            [
+                new OperationAction("Pull from here", new OperationCall("sync.pull", $"{{\"source\":{DemoOperations.JsonText(id)}}}")),
+                new OperationAction("Fetch files from here", new OperationCall("sync.fetchFiles", $"{{\"source\":{DemoOperations.JsonText(id)}}}")),
+            ]
+            : [];
+        return new RecordDetail(id, envName ?? id, Text(state, tone), facts, [], json) { Actions = actions };
+    }
+
+    private static string? Str(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static long Ticks(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            && DateTimeOffset.TryParse(value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var at)
+            ? at.UtcTicks
+            : 0;
+
+    private static string Indented(JsonElement value)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            value.WriteTo(writer);
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
     }
 
     /// <summary>The made-up answer of sync.sources, in the host's own shape.</summary>
@@ -329,19 +432,19 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
             },
             "staging" => new[]
             {
-                new SyncRow("production", "pull", ProductionId, "production", "production", "812.4410", null, false,
+                new SyncRow("production", "pull", ProductionId, "production", "production", "812.4410", null, true,
                     "2026-12-29T12:40:00Z", "2026-12-29T12:40:00Z"),
             },
             "partner" => new[]
             {
-                new SyncRow("staging", "pull", StagingId, "staging", "staging", "640.12", null, false,
+                new SyncRow("staging", "pull", StagingId, "staging", "staging", "640.12", null, true,
                     "2026-12-29T09:20:00Z", "2026-12-29T09:20:00Z"),
             },
             _ => new[]
             {
-                new SyncRow("staging", "pull", StagingId, "staging", "staging", "812.4410", null, false,
+                new SyncRow("staging", "pull", StagingId, "staging", "staging", "812.4410", null, true,
                     "2026-12-29T13:40:00Z", "2026-12-29T13:40:00Z"),
-                new SyncRow("production", "push", ProductionId, "production", "production", "905.12", null, false,
+                new SyncRow("production", "push", ProductionId, "production", "production", "905.12", null, true,
                     "2026-12-29T12:10:00Z", "2026-12-29T12:10:00Z"),
             },
         };
@@ -364,7 +467,7 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
         }
         w.WriteEndArray();
         w.WriteStartArray("configured");
-        var configured = hostName switch { "local" => new[] { "staging" }, "staging" => new[] { "production" }, "partner" => new[] { "staging" }, _ => Array.Empty<string>() };
+        var configured = hostName switch { "local" => new[] { "staging" }, "staging" => new[] { "archive", "production" }, "partner" => new[] { "staging" }, _ => Array.Empty<string>() };
         foreach (var name in configured) { w.WriteStringValue(name); }
         w.WriteEndArray();
         w.WriteEndObject();
@@ -393,12 +496,17 @@ public sealed class DemoListings(DemoContent content, string kind, string hostNa
         w.WriteBoolean("pending", false);
         w.WriteEndObject();
         w.WriteStartArray("consumers");
-        foreach (var name in new[] { "webhook-dispatcher", "search-indexer" })
+        foreach (var (name, pending, oldest) in new[]
+        {
+            ("webhook-dispatcher", 0L, (string?)null),
+            ("search-indexer", 24L, "2026-12-29T13:50:00Z"),
+            ("vector-indexer", 10_000L, "2026-12-28T22:00:00Z"),
+        })
         {
             w.WriteStartObject();
             w.WriteString("name", name);
-            w.WriteNumber("pending", 0);
-            w.WriteNull("oldestPendingAt");
+            w.WriteNumber("pending", pending);
+            if (oldest is null) { w.WriteNull("oldestPendingAt"); } else { w.WriteString("oldestPendingAt", oldest); }
             w.WriteString("updatedAt", "2026-12-29T14:18:00Z");
             w.WriteEndObject();
         }

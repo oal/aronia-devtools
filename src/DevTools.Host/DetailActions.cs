@@ -103,7 +103,7 @@ internal static class DetailActions
 
     /// <summary>What can be done on the Sync list's About: adopt a restored database, or fetch files from its sources.</summary>
     public static async Task<IReadOnlyList<DetailAction>> ForSyncAboutAsync(Task<IReadOnlyList<Operation>> catalogTask,
-        JsonElement statusRoot, JsonElement sourcesRoot, CancellationToken ct)
+        JsonElement statusRoot, CancellationToken ct)
     {
         if (await ReadCatalogAsync(catalogTask, ct).ConfigureAwait(false) is not { } catalog)
         {
@@ -128,11 +128,12 @@ internal static class DetailActions
         var name = JsonValues.String(root, "name") ?? fallbackId;
         var direction = JsonValues.String(root, "direction");
         var actions = new List<DetailAction>();
+        // Both name a source in Aronia:Sync:Sources, which only a pull has.
         if (direction == "pull")
         {
             Offer(catalog, actions, "Pull from here", "sync.pull", w => w.WriteString("source", name));
+            Offer(catalog, actions, "Fetch files from here", "sync.fetchFiles", w => w.WriteString("source", name));
         }
-        Offer(catalog, actions, "Fetch files from here", "sync.fetchFiles", w => w.WriteString("source", name));
         return actions;
     }
 

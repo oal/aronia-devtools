@@ -7,7 +7,7 @@ namespace DevTools.Host.Tests;
 
 public class ListingProtocolTests
 {
-    private static readonly string[] AllKeys = ["changesets", "schema", "jobs", "handlers", "webhooks", "redirects"];
+    private static readonly string[] AllKeys = ["changesets", "schema", "jobs", "handlers", "webhooks", "redirects", "sync"];
 
     [Fact(Timeout = 20000)]
     public async Task ListingsFollowMetaPermissionsAndKeepAdminListingsWithoutAdminScope()
@@ -21,8 +21,8 @@ public class ListingProtocolTests
 
         Assert.Equal(AllKeys, await KeysAsync(PlaceSample.Meta("[\"*\"]", "[\"admin\"]")));
         Assert.Equal(AllKeys, await KeysAsync(PlaceSample.Meta("[\"content.read\"]", "[\"content:read\"]")));
-        Assert.Equal(["changesets", "schema", "redirects"], await KeysAsync(PlaceSample.Meta("[\"content.read\"]", "[\"content:read\",\"admin\"]")));
-        Assert.Equal(["changesets", "schema", "jobs", "redirects"], await KeysAsync(PlaceSample.Meta("[\"content.read\",\"jobs.run\"]", "[\"content:read\",\"admin\"]")));
+        Assert.Equal(["changesets", "schema", "redirects", "sync"], await KeysAsync(PlaceSample.Meta("[\"content.read\"]", "[\"content:read\",\"admin\"]")));
+        Assert.Equal(["changesets", "schema", "jobs", "redirects", "sync"], await KeysAsync(PlaceSample.Meta("[\"content.read\",\"jobs.run\"]", "[\"content:read\",\"admin\"]")));
         Assert.Equal(AllKeys, await KeysAsync(PlaceSample.Meta(null, null)));
     }
 
@@ -31,7 +31,7 @@ public class ListingProtocolTests
     {
         var handler = PlaceSample.Host(_ => null);
         using var workspace = await Sample.OpenWorkspaceAsync(handler);
-        Assert.Equal(["changesets", "schema", "jobs", "handlers", "webhooks", "redirects"], workspace.Listings.Select(l => l.Key));
+        Assert.Equal(["changesets", "schema", "jobs", "handlers", "webhooks", "redirects", "sync"], workspace.Listings.Select(l => l.Key));
         Assert.All(workspace.Listings, listing =>
         {
             Assert.False(string.IsNullOrWhiteSpace(listing.Label));
@@ -354,6 +354,7 @@ public class ListingProtocolTests
     [InlineData("handlers")]
     [InlineData("webhooks")]
     [InlineData("redirects")]
+    [InlineData("sync")]
     public async Task UnknownListingKeyIsNotFound(string listing)
     {
         var handler = PlaceSample.Host(_ => null);

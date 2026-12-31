@@ -20,14 +20,12 @@ public sealed class Workspace : IWorkspace
     private readonly Dictionary<string, string[]> _enums = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string? Locale, Guid? Changeset), EntryTable> _tables = [];
     private readonly object _tableLock = new();
-    private readonly Lazy<IReadOnlyList<Listing>> _listings;
+    private readonly IReadOnlyList<Listing> _listings;
     private readonly Dictionary<string, string> _siteNames;
     private readonly OperationCatalog _catalog;
     private readonly Writer _writer;
     private readonly FileAnswers _files;
     private readonly string? _actorId;
-    private readonly IReadOnlyList<string>? _metaPermissions;
-    private readonly IReadOnlyList<string>? _metaScopes;
     private readonly Func<string?>? _cliTarget;
     private int _selectSupport;
     private int _disposed;
@@ -37,7 +35,6 @@ public sealed class Workspace : IWorkspace
         string? restoredFrom, string? restoredFromKind)
     {
         (_actorId, ActorName, _cliTarget) = (meta.ActorId, meta.ActorName, cliTarget);
-        (_metaPermissions, _metaScopes) = (meta.Permissions, meta.Scopes);
         Environment = environment;
         _session = session;
         EnvironmentKind = meta.Environment;
@@ -55,7 +52,7 @@ public sealed class Workspace : IWorkspace
         _siteNames = siteNames;
         Types = [.. schema.Select(t => new TypeInfo(t.Key, t.Label, t.Kind, t.Description, null, FieldListing.Info(t.Fields, enums)) { New = t.New, AssetKind = t.AssetKind })];
         _catalog = new OperationCatalog(session);
-        _listings = new Lazy<IReadOnlyList<Listing>>(ReadListings);
+        _listings = Places.ListingsFor(meta.Permissions, meta.Scopes);
         Sites = [.. siteNames.Keys.Select(id => new Site(id, SiteName(id)))];
         _writer = new Writer(environment, meta.Environment, session, _catalog.GetAsync, (call, ct) => Contents.ReadAsync(this, call, ct))
         {
@@ -147,20 +144,6 @@ public sealed class Workspace : IWorkspace
             }
         }
         return new Workspace(environment, session, meta, types, enums, locales, siteNames, cliTarget, restoredFrom, restoredFromKind);
-    }
-
-    private IReadOnlyList<Listing> ReadListings()
-    {
-        IReadOnlyList<string>? operations = null;
-        try
-        {
-            operations = _catalog.ListAsync(CancellationToken.None).GetAwaiter().GetResult().Select(o => o.Name).ToList();
-        }
-        catch (Exception e) when (e is DevToolsException or InvalidOperationException or FormatException)
-        {
-            // A host whose catalog can't be read has only the listings that don't need it.
-        }
-        return Places.ListingsFor(_metaPermissions, _metaScopes, operations);
     }
 
     private static async Task<T> ReadAsync<T>(HostSession session, string path, Func<JsonElement, T> parse, CancellationToken ct, bool meta = false)
@@ -799,16 +782,12 @@ public sealed class Workspace : IWorkspace
     public Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit, CancellationToken ct) =>
         _writer.CheckFieldAsync(target, table, entries, edit, ct);
 
-    public IReadOnlyList<Listing> Listings => _listings.Value;
+    public IReadOnlyList<Listing> Listings => _listings;
 
     public Task<RecordList> ListAsync(string listing, string? after, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
-        if (listing == "sync" && !Listings.Any(l => l.Key == "sync"))
-        {
-            throw new DevToolsException(Failure.NotFound, "There is no listing 'sync'.");
-        }
         return Places.ListAsync(this, listing, after, ct);
     }
 
@@ -816,10 +795,6 @@ public sealed class Workspace : IWorkspace
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
-        if (listing == "sync" && !Listings.Any(l => l.Key == "sync"))
-        {
-            throw new DevToolsException(Failure.NotFound, "There is no listing 'sync'.");
-        }
         var hasActions = listing is "changesets" or "jobs" or "webhooks" or "handlers" or "sync";
         var catalogTask = hasActions ? _catalog.ListAsync(ct) : null;
         var detail = await Places.RecordAsync(this, listing, id, ct).ConfigureAwait(false);
