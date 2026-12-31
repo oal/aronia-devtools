@@ -749,7 +749,7 @@ public sealed class MainWindow : Window, IProjectFrame
         // Nobody would learn of it otherwise.
         _leaving = Leaving.No;
         _project.Closing = false;
-        Say("Not everything was done. Close the window again when you have read what came of it.");
+        Say("It didn't end as the review said. Close the window again when you have read what came of it.");
     }
 
     /// <summary>How long a run that was told to stop has to say what it did, before the window closes without it.</summary>
