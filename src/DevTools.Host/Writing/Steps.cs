@@ -251,7 +251,7 @@ public sealed class Fetching(OperationCall call) : Stepping(call)
     private readonly List<string> _failed = [];
     private int _fetched, _here, _removed, _failedCount;
     private long _bytes, _left;
-    private string? _after;
+    private string? _after = Given(call);
 
     public override string Progress => Said($"Page {Number:N0}: {Count(_fetched, "file")} fetched, {_failedCount:N0} failed, {_left:N0} left");
     private protected override string CheckAgain => "What was fetched stays here. Check again to go on.";
@@ -305,6 +305,14 @@ public sealed class Fetching(OperationCall call) : Stepping(call)
         json.WriteNumber("failedCount", _failedCount);
         json.WriteNumber("left", _left);
     });
+
+    /// <summary>The place that the person's own input starts after. The host reads the name without regard to case.</summary>
+    private static string? Given(OperationCall call)
+    {
+        using var input = CallRequest.Input(call);
+        return input.RootElement.EnumerateObject().Where(p => p.Name.Equals("after", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.String)
+            .Select(p => Text(input.RootElement, p.Name)).LastOrDefault();
+    }
 
     /// <summary>What the dry run of the first page can't show.</summary>
     public static IEnumerable<string> NotShown(JsonElement answer)
