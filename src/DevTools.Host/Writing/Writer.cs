@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Sockets;
 using System.Text.Json;
 using Aronia.DevTools.Core;
 
@@ -261,6 +262,10 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         review.NoResult = false;
         var (operation, request) = (review.Operation, review.Request);
         var answer = await SendAsync(() => Agreed(review), review, ct).ConfigureAwait(false);
+        if (!review.MayHaveRun && NeverSent(answer))
+        {
+            return new Outcome.Refused(session.Unreachable(answer));
+        }
         if (answer.Lost != Lost.None)
         {
             return Unknown(review, answer.Lost == Lost.Cancelled ? "The waiting was stopped, and not the call." : session.Unreachable(answer).Message);
@@ -373,12 +378,22 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
         }
     }
 
+    /// <summary>
+    /// Whether there was no connection to send the call on, as while a host restarts. Only a refused connection counts: any other failure may have come after
+    /// the host got the call.
+    /// </summary>
+    internal static bool NeverSent(HostAnswer answer) => answer is
+    {
+        Lost: Lost.Broken,
+        Failure: HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError, InnerException: SocketException { SocketErrorCode: SocketError.ConnectionRefused } },
+    };
+
     /// <summary>Whether a call may have been carried out although this answer isn't its result.</summary>
     private static bool MayHaveRun(Operation operation, HostAnswer answer, Uri url)
     {
         if (answer.Lost != Lost.None)
         {
-            return true;
+            return !NeverSent(answer);
         }
         var problem = HostSession.Problem(answer, HttpMethod.Post, url);
         var said = (HostStatusException)problem.InnerException!;

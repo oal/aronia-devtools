@@ -38,6 +38,7 @@ This file goes when step 5 is done, after what still holds has moved to [plan.md
   from it. There is no Undo when somebody saved the entry again before it was read.
 - **Unsaved text** is kept in memory per host, changeset, entry and language, and never on disk. Leaving the changeset, the environment or the window lists it, with Save, Discard and Stay.
 - **Unreachable host:** the text stays. After a lost answer, the same call goes once more, then "It may have been saved" and Ask again with the same key. New text for that entry waits until this is settled.
+  A refused connection, as while the host restarts, means that nothing was sent, so the person just saves again.
   A save that the host has no result of after ten minutes counts as not saved. A changeset or an added entry is then asked for again, since none of the text was sent. After 23 hours the host has forgotten the key, and the window says that it can't tell.
 - **Leases** (who has a form open) are shown. DevTools takes none, since they must be renewed every 30 seconds. If someone else has the entry open, the button says "Save anyway". One's own admin tab counts as the same holder (`E/EditLeases.cs:187`), so the window says "You have it open in the admin". Where the host blocks (`draftLeased`), the text stays.
 

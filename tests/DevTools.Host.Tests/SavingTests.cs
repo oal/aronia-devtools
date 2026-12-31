@@ -549,6 +549,61 @@ public class SavingTests
         Assert.Equal(6, host.Items[Live].Last);
     }
 
+    private static HttpRequestException NoConnection() =>
+        new(HttpRequestError.ConnectionError, "Connection refused", new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused));
+
+    /// <summary>A host that restarts takes no connections. Nothing was sent then, so there is nothing to ask about, and the next save just works.</summary>
+    [Theory(Timeout = 20000)]
+    [InlineData("PATCH")]
+    [InlineData("POST")]
+    public async Task ASaveWhileTheHostRestartsWasNotSentAndCanBeRepeated(string method)
+    {
+        var host = new DraftHost();
+        using var w = await host.OpenAsync();
+        var target = await w.EditAsync(null, null, None);
+        var read = await Read(w, Live, null);
+        var down = true;
+        host.Before = c => c.Method == method && down ? throw NoConnection() : null;
+        var refused = Assert.IsType<SaveOutcome.Refused>(await w.SaveAsync(target, Set(read, "heading", "\"One\""), None));
+        Assert.Equal(Failure.Unreachable, refused.Problem.Failure);
+        Assert.StartsWith("Can't reach", refused.Problem.Message, StringComparison.Ordinal);
+        down = false;
+        await Saves(w.SaveAsync(target, Set(read, "heading", "\"Two\""), None));
+        Assert.Equal("\"Two\"", host.Value(Live, target.Changeset!.Id, "heading"));
+        Assert.Single(host.Changesets.Values, c => c.Title == EditTarget.NewTitle);
+    }
+
+    /// <summary>The first sending may have arrived before the host went down, so a refused second one settles nothing.</summary>
+    [Fact(Timeout = 20000)]
+    public async Task ARefusedConnectionAfterABrokenOneIsStillUnknown()
+    {
+        var host = new DraftHost();
+        using var w = await host.OpenAsync();
+        var target = await w.EditAsync(Spring, null, None);
+        var read = await Read(w, Live, Spring);
+        var sent = 0;
+        host.Before = c => c.Method != "PATCH" ? null : ++sent switch { 1 => throw new HttpRequestException("reset"), < 5 => throw NoConnection(), _ => null };
+        var lost = Assert.IsType<SaveOutcome.Unknown>(await w.SaveAsync(target, Set(read, "heading", "\"One\""), None));
+        Assert.IsType<SaveOutcome.Unknown>(await w.AskAgainAsync(lost.Save, None));
+        await Saves(w.AskAgainAsync(lost.Save, None));
+        Assert.Single(host.Saves.Select(s => s.Key).Distinct());
+    }
+
+    /// <summary>What .NET really throws when nothing listens at the address.</summary>
+    [Fact(Timeout = 20000)]
+    public async Task ARealRefusedConnectionIsKnownAsOne()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        using var http = new HttpClient();
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => http.GetAsync(new Uri($"http://127.0.0.1:{port}/"), None));
+        Assert.True(Writer.NeverSent(new HostAnswer { Lost = Lost.Broken, Failure = failure }));
+        Assert.False(Writer.NeverSent(new HostAnswer { Lost = Lost.Broken, Failure = new HttpRequestException("reset") }));
+        Assert.False(Writer.NeverSent(new HostAnswer { Lost = Lost.TimedOut, Failure = failure }));
+    }
+
     [Theory(Timeout = 20000)]
     [InlineData(true)]
     [InlineData(false)]
