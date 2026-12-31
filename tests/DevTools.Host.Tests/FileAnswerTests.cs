@@ -59,7 +59,28 @@ public sealed class FileAnswerTests : IDisposable
     [InlineData(null, "file")]
     [InlineData("nul.txt", "_nul.txt")]
     [InlineData("a/b\nc?.csv", "b-c-.csv")]
+    [InlineData("con .txt", "_con .txt")]
+    [InlineData("com\u00B9.log", "_com\u00B9.log")]
+    [InlineData("conout$", "_conout$")]
+    [InlineData("a\u2028b.txt", "a-b.txt")]
     public void ANameFromAHostLeadsNowhere(string? given, string safe) => Assert.Equal(safe, FileAnswers.SafeName(given));
+
+    /// <summary>Most file systems take 255 bytes, and not characters.</summary>
+    [Theory]
+    [InlineData("\u6F22")]
+    [InlineData("\U0001F600")]
+    [InlineData("a. ")]
+    public void ALongNameFitsAFileSystem(string letter)
+    {
+        var name = FileAnswers.SafeName(string.Concat(Enumerable.Repeat(letter, 300)) + ".png");
+        Assert.InRange(Encoding.UTF8.GetByteCount(name), 100, 240);
+        Assert.EndsWith(".png", name);
+        Assert.Equal(name, Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(name)));
+        File.WriteAllText(Path.Combine(_folder.Path, name), "x");
+        Assert.Equal([name], There);
+        Assert.Equal("a-b.txt", FileAnswers.SafeName("a\uD800b.txt"));
+        Assert.DoesNotMatch(@"[. ]$", FileAnswers.SafeName(string.Concat(Enumerable.Repeat("a. ", 300))));
+    }
 
     [Fact(Timeout = 20000)]
     public async Task AFileThatIsThereIsOnlyReplacedWhenThePersonSaidSo()

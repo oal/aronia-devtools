@@ -1,6 +1,8 @@
 using System.Buffers;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text;
 using Aronia.DevTools.Core;
 
 namespace Aronia.DevTools.Host;
@@ -100,20 +102,34 @@ internal sealed class FileAnswers(HostSession session, Func<string, Cancellation
     private static FileAnswer About(HttpContentHeaders headers) =>
         new(SafeName(headers.ContentDisposition?.FileNameStar ?? headers.ContentDisposition?.FileName?.Trim('"')), headers.ContentLength, headers.ContentType?.MediaType);
 
+    /// <summary>Most file systems take 255 bytes. The person may want to add something to it.</summary>
+    private const int MostNameBytes = 200;
+
     /// <summary>A name that a host gave, as one that can't lead to another folder or hide itself.</summary>
     internal static string SafeName(string? name)
     {
         var last = (name ?? "").Split('/', '\\')[^1];
-        var safe = string.Concat(last.Select(c => char.IsControl(c) || c is '<' or '>' or ':' or '"' or '|' or '?' or '*' || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ? '-' : c)).Trim(' ', '.');
-        var stem = safe.Split('.')[0].ToUpperInvariant();
-        if (stem is "CON" or "PRN" or "AUX" or "NUL" || (stem.Length == 4 && stem[..3] is "COM" or "LPT" && char.IsAsciiDigit(stem[3])))
+        // Half a surrogate pair has the replacement character's rune, which no name needs.
+        var safe = string.Concat(last.EnumerateRunes().Select(r => r == Rune.ReplacementChar || r.Value is '<' or '>' or ':' or '"' or '|' or '?' or '*'
+            || Rune.GetUnicodeCategory(r) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator ? "-" : r.ToString())).Trim(' ', '.');
+        var stem = safe.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
+        if (stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" || (stem.Length == 4 && stem[..3] is "COM" or "LPT" && stem[3] is (>= '0' and <= '9') or '\u00B9' or '\u00B2' or '\u00B3'))
         {
             safe = "_" + safe;
         }
-        if (safe.Length > 120)
+        if (Encoding.UTF8.GetByteCount(safe) > MostNameBytes)
         {
-            var end = Path.GetExtension(safe) is { Length: < 20 } extension ? extension : "";
-            safe = safe[..(120 - end.Length)] + end;
+            var end = Path.GetExtension(safe) is var extension && Encoding.UTF8.GetByteCount(extension) < 20 ? extension : "";
+            var (left, start) = (MostNameBytes - Encoding.UTF8.GetByteCount(end), new StringBuilder());
+            foreach (var rune in safe.EnumerateRunes())
+            {
+                if ((left -= rune.Utf8SequenceLength) < 0)
+                {
+                    break;
+                }
+                start.Append(rune);
+            }
+            safe = start.ToString().TrimEnd(' ', '.') + end;
         }
         return safe.Length == 0 ? "file" : safe;
     }

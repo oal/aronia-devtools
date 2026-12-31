@@ -434,4 +434,70 @@ public sealed class UploadTests : IDisposable
         Assert.True(GC.GetTotalAllocatedBytes(precise: true) - all < 20_000_000, "Sending allocates with the size of the file.");
         Assert.True(before >= 0);
     }
+
+    // ---- What the host says about another file
+
+    [Theory(Timeout = 20000)]
+    [InlineData("plans/apply")]
+    [InlineData("entries")]
+    [InlineData("uploads/other")]
+    public async Task AFileGoesOnlyToWhereUploadsGo(string path)
+    {
+        _host.Catalog = text => text.Replace("\"/api/authoring/v1/uploads\"", $"\"/api/authoring/v1/{path}\"", StringComparison.Ordinal);
+        using var w = await _host.OpenAsync();
+        Assert.Contains("doesn't know", (await Assert.ThrowsAsync<DevToolsException>(() => w.CheckUploadAsync(Make(Png), default))).Message);
+    }
+
+    [Theory(Timeout = 20000)]
+    [InlineData(301)]
+    [InlineData(307)]
+    [InlineData(308)]
+    public async Task ARedirectIsNeverFollowed(int status)
+    {
+        using var elsewhere = new UploadHost();
+        _host.Refuse = _ => UploadHost.Raw(status, "{}", $"Location: {elsewhere.Url}api/authoring/v1/uploads\r\n");
+        using var w = await _host.OpenAsync();
+        var outcome = await Run(w, await w.CheckUploadAsync(Make(Large()), default));
+        Assert.IsType<Outcome.Refused>(outcome);
+        Assert.Empty(elsewhere.Requests);
+        Assert.Equal(0, _host.Uploads.Sum(u => u.Bytes));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AnAnswerAboutAnotherFileIsntShownAsThisOne()
+    {
+        var other = _host.Keep([.. Png, 9], "other.png");
+        var mine = UploadHost.Hash(Png);
+        // The host has the file, but answers with the first one that came with the key.
+        _host.Rewrite = answer => answer.Replace(mine, other, StringComparison.Ordinal).Replace("hero.png", "other.png", StringComparison.Ordinal);
+        using var w = await _host.OpenAsync();
+        var done = Assert.IsType<Outcome.Done>(await Run(w, await w.CheckUploadAsync(Make(Png), default)));
+        Assert.Equal(mine, done.File!.Sha256);
+        var shown = string.Join('\n', done.Answer.Facts.Select(f => f.Value.Text)) + done.Answer.Json;
+        Assert.DoesNotContain(other, shown);
+        Assert.DoesNotContain("other bytes", shown);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AFileThatTheHostHasWithOtherBytesSaysSoBeforeItIsUsed()
+    {
+        _host.Change = b => [.. b, 7];
+        using var w = await _host.OpenAsync();
+        var path = Make(Png);
+        var done = Assert.IsType<Outcome.Done>(await Run(w, await w.CheckUploadAsync(path, default)));
+        var again = await w.CheckUploadAsync(path, default);
+        Assert.Equal(done.File, again.Known);
+        Assert.NotEqual(UploadHost.Hash(Png), again.Known!.Sha256);
+        Assert.Contains(again.Preview.Facts, f => f.Value.Text!.Contains("other bytes", StringComparison.Ordinal));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AChangedPictureKeepsTheNameThatItWasSentWith()
+    {
+        _host.Change = b => [.. b, 7];
+        var sha = _host.Keep([.. Png, 7], "older.png");
+        using var w = await _host.OpenAsync();
+        var done = Assert.IsType<Outcome.Done>(await Run(w, await w.CheckUploadAsync(Make(Png, "mine.png"), default)));
+        Assert.Equal((sha, "mine.png"), (done.File!.Sha256, done.File.Name));
+    }
 }

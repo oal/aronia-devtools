@@ -16,7 +16,19 @@ public static class UploadReview
 
     public static Task<FileToSend> ReadAsync(string path, IProgress<string>? progress, CancellationToken ct) => LocalFile.ReadAsync(path, progress, ct);
 
+    /// <summary>The host's answer, and that it keeps other bytes than were sent when it does.</summary>
+    public static RecordDetail Told(FileToSend file, HostFile there, RecordDetail answer) => there.Sha256 == file.Sha256 ? answer : answer with { Facts = [.. answer.Facts, OtherBytes] };
+
+    private static Fact OtherBytes { get; } =
+        new("changed by the host", new("The host keeps the file with other bytes than were sent, as it does with a picture that says where it was taken.", Tone: Tone.Attention));
+
     public static RecordDetail Shown(FileToSend file, HostFile? known)
+    {
+        var shown = About(file, known);
+        return known is null ? shown : Told(file, known, shown);
+    }
+
+    private static RecordDetail About(FileToSend file, HostFile? known)
     {
         var bytes = file.Size < 1000 ? "" : string.Create(CultureInfo.InvariantCulture, $" ({file.Size:N0} bytes)");
         return new("", HostFiles.Upload, null,

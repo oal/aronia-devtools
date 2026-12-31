@@ -49,6 +49,9 @@ internal sealed class UploadHost : IDisposable
     public Func<long, Task> Slowly { get; set; } = _ => Task.CompletedTask;
     /// <summary>What the host does to a file before it keeps it.</summary>
     public Func<byte[], byte[]> Change { get; set; } = b => b;
+    /// <summary>What it says of the operations, and in the answer to an upload.</summary>
+    public Func<string, string> Catalog { get; set; } = t => t;
+    public Func<string, string> Rewrite { get; set; } = t => t;
     /// <summary>Whether a question about a file goes wrong.</summary>
     public Func<bool> Silent { get; set; } = () => false;
     /// <summary>Answers any other GET. Gets the path and the stream to write the whole answer on.</summary>
@@ -117,7 +120,7 @@ internal sealed class UploadHost : IDisposable
             "meta" => Sample.Meta(environment: Environment),
             "schema" => Sample.Schema(Sample.Type("image", "asset", Sample.Field("blob", "blob"))),
             "sites" => Sample.Sites("en,nb"),
-            "operations" => OperationFixture.OperationsPage(),
+            "operations" => Catalog(OperationFixture.OperationsPage()),
             "access" => OperationFixture.Access,
             _ => null,
         };
@@ -168,17 +171,18 @@ internal sealed class UploadHost : IDisposable
                 var made = Files.TryAdd(sha, kept);
                 Names.TryAdd(sha, upload.Name);
                 if (sha != upload.Sha) { Sources[upload.Sha] = sha; }
-                answer = _keys[upload.Key!] = $$"""{"blob":{{Blob(sha)}},"created":{{(made ? "true" : "false")}}}""";
+                answer = _keys[upload.Key!] = $$"""{"blob":{{Blob(sha, upload.Name)}},"created":{{(made ? "true" : "false")}}}""";
             }
             upload.Whole = true;
         }
         if (Lose(number)) { return false; }
-        await SayAsync(stream, 201, answer, known ? "Aronia-Idempotent-Replay: true\r\n" : "");
+        await SayAsync(stream, 201, Rewrite(answer), known ? "Aronia-Idempotent-Replay: true\r\n" : "");
         return true;
     }
 
-    private string Blob(string sha) =>
-        $$"""{"sha256":"{{sha}}","size":{{Files[sha].Length}},"mediaType":"{{HostFiles.Sniff(Files[sha])}}","width":null,"height":null,"duration":null,"name":{{Sample.Json(Names.GetValueOrDefault(sha, "kept.bin"))}},"createdAt":"2026-01-01T00:00:00Z"}""";
+    /// <param name="name">An answer to an upload has the name that came with it, and any other the first one.</param>
+    private string Blob(string sha, string? name = null) =>
+        $$"""{"sha256":"{{sha}}","size":{{Files[sha].Length}},"mediaType":"{{HostFiles.Sniff(Files[sha])}}","width":null,"height":null,"duration":null,"name":{{Sample.Json(name ?? Names.GetValueOrDefault(sha, "kept.bin"))}},"createdAt":"2026-01-01T00:00:00Z"}""";
 
     public string Keep(byte[] bytes, string name) { var sha = Hash(bytes); (Files[sha], Names[sha]) = (bytes, name); return sha; }
 

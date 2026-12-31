@@ -59,7 +59,8 @@ internal sealed partial class Writer
         {
             throw Refuse("This host takes no files.");
         }
-        return found.Operation.Effect == Effect.Write && found.Method.Equals("POST", StringComparison.OrdinalIgnoreCase)
+        // Nothing was tried before a file is sent, so it goes to the one address that takes files, whatever else the host's list says.
+        return found.Operation is { Effect: Effect.Write, Destructive: false } && found.Method.Equals("POST", StringComparison.OrdinalIgnoreCase) && found.Path == "uploads"
             ? found : throw Refuse("This host takes files in a way that this version doesn't know.");
     }
 
@@ -151,7 +152,6 @@ internal sealed partial class Writer
     {
         var said = json.ValueKind == JsonValueKind.Object && json.TryGetProperty("blob", out var blob) ? FileOf(blob) : null;
         var stored = said;
-        var shown = Answers.Read(review.Operation.Name, json);
         if (said?.Sha256 != sending.File.Sha256)
         {
             try
@@ -170,8 +170,9 @@ internal sealed partial class Writer
             {
                 return Unknown(review, "The host answered with another file than the one that was sent, and doesn't have this one.", "Check the file again.");
             }
-            shown = shown with { Facts = [.. shown.Facts, new("changed by the host", new("The host keeps the file with other bytes than were sent, as it does with a picture that says where it was taken.", Tone: Tone.Attention))] };
+            // Its answer is about this file after all, and has the name that was sent.
+            stored = stored.Sha256 == said?.Sha256 ? said : stored;
         }
-        return new Outcome.Done(shown, answer.Says("Aronia-Repeated") || answer.Says("Aronia-Idempotent-Replay")) { File = stored };
+        return new Outcome.Done(stored == said ? UploadReview.Told(sending.File, stored!, Answers.Read(review.Operation.Name, json)) : UploadReview.Shown(sending.File, stored), answer.Says("Aronia-Repeated") || answer.Says("Aronia-Idempotent-Replay")) { File = stored };
     }
 }
