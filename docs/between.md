@@ -19,7 +19,7 @@ The design of step 6 of [the plan](plan.md). The plan's rules for writing hold h
 
 All six make sense in a window. `tree --drafts` is left out, since unpublished pages are always shown, with a dot. So is `apply --no-wait`.
 
-**3. Sync is a record list** from `sync.sources`. It has a row for each environment this one pulls from or that has pushed here, with the state, the times and a changeset that waits. Pull is one of its actions. A host without `sync.sources` doesn't get the place.
+**3. Sync is a record list** from `sync.sources`. It has a row for each environment this one pulls from or that has pushed here, with the state, the times and a changeset that waits. Pull is one of its actions. Every host with `content.read` gets the place; a host without `sync.sources` says when it is opened that a newer version of Aronia can show it.
 
 **4. A restored database is said in every place.** A strip under the top bar says where the database came from and that jobs, webhooks and email are off. `meta` already has `restored`, so only a restored host costs one request more, for the name. The strip opens Sync.
 

@@ -57,6 +57,15 @@ public interface IWorkspace : IDisposable
 
     /// <summary><c>development</c>, <c>test</c>, <c>staging</c> or <c>production</c>, as the host says.</summary>
     string EnvironmentKind { get; }
+
+    /// <summary>Whether the database was restored from another environment and not adopted here, from the host's meta.</summary>
+    bool Restored => false;
+
+    /// <summary>The environment the database came from when it is restored; null otherwise, or when the host doesn't say.</summary>
+    string? RestoredFrom => null;
+
+    /// <summary>The kind of the environment the database came from when it is restored; null otherwise.</summary>
+    string? RestoredFromKind => null;
     string HostVersion { get; }
     string Actor { get; }
 
@@ -76,6 +85,14 @@ public interface IWorkspace : IDisposable
 
     /// <summary>Reads what changed since the table was read.</summary>
     Task RefreshAsync(ITable table, CancellationToken ct);
+
+    /// <summary>
+    /// One page of a site's page tree: the pages under <paramref name="parent"/>, or the site's top-level pages when
+    /// it is null, 200 pages at a time. <paramref name="after"/> is the previous answer's <see cref="PageBranch.Next"/>.
+    /// When <paramref name="changeset"/> is given, the branch is read through it. Unpublished pages are included.
+    /// </summary>
+    Task<PageBranch> PagesAsync(string site, Guid? parent, string? after, CancellationToken ct, Guid? changeset = null) =>
+        throw new DevToolsException(Failure.NotFound, "This host can't show its page tree.");
 
     Task<EntryDetail> GetAsync(Guid id, string? locale, CancellationToken ct, Guid? changeset = null);
     Task<IReadOnlyList<Incoming>> ReferencesAsync(Guid id, CancellationToken ct, Guid? changeset = null);

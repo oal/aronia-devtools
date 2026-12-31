@@ -96,8 +96,45 @@ internal static class DetailActions
             "jobs" => await JobActionsAsync(catalog, index, root, detail.Id, ct).ConfigureAwait(false),
             "webhooks" => WebhookActions(index, root, detail.Id),
             "handlers" => HandlerActions(index, root, detail.Id),
+            "sync" => SyncActions(index, root, detail.Id),
             _ => [],
         };
+    }
+
+    /// <summary>What can be done on the Sync list's About: adopt a restored database, or fetch files from its sources.</summary>
+    public static async Task<IReadOnlyList<DetailAction>> ForSyncAboutAsync(Task<IReadOnlyList<Operation>> catalogTask,
+        JsonElement statusRoot, CancellationToken ct)
+    {
+        if (await ReadCatalogAsync(catalogTask, ct).ConfigureAwait(false) is not { } catalog)
+        {
+            return [];
+        }
+        var restored = statusRoot.ValueKind == JsonValueKind.Object
+            && statusRoot.TryGetProperty("identity", out var identity) && identity.ValueKind == JsonValueKind.Object
+            ? RecordReader.Bool(identity, "restored")
+            : JsonValues.String(statusRoot, "restored") is "restored" or "restoredOutboundOn";
+        var actions = new List<DetailAction>();
+        if (restored == true)
+        {
+            Offer(catalog, actions, "Adopt database", "environment.adopt", _ => { });
+            return actions;
+        }
+        Offer(catalog, actions, "Fetch files", "sync.fetchFiles", _ => { });
+        return actions;
+    }
+
+    private static IReadOnlyList<DetailAction> SyncActions(CatalogIndex catalog, JsonElement root, string fallbackId)
+    {
+        var name = JsonValues.String(root, "name") ?? fallbackId;
+        var direction = JsonValues.String(root, "direction");
+        var actions = new List<DetailAction>();
+        // Both name a source in Aronia:Sync:Sources, which only a pull has.
+        if (direction == "pull")
+        {
+            Offer(catalog, actions, "Pull from here", "sync.pull", w => w.WriteString("source", name));
+            Offer(catalog, actions, "Fetch files from here", "sync.fetchFiles", w => w.WriteString("source", name));
+        }
+        return actions;
     }
 
     public static async Task<IReadOnlyList<DetailAction>> ForSchemaAsync(Uri baseUrl, Task<IReadOnlyList<Operation>> catalogTask,
