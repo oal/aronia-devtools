@@ -1,0 +1,72 @@
+name: Release
+
+# Builds the downloads for a tag such as v0.1.0, and puts them on the releases page.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build, ${{ matrix.rid }}
+    strategy:
+      matrix:
+        include:
+          # An older system, so that the program also starts on distributions with an older C library.
+          - { os: ubuntu-22.04, rid: linux-x64, program: artifacts/package/aronia-devtools/aronia-devtools }
+          - { os: windows-latest, rid: win-x64, program: artifacts/package/aronia-devtools/aronia-devtools }
+          - { os: macos-latest, rid: osx-arm64, program: artifacts/package/Aronia DevTools.app/Contents/MacOS/aronia-devtools }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+      - run: scripts/package.sh ${{ matrix.rid }} "${GITHUB_REF_NAME#v}"
+      - name: Open the window
+        timeout-minutes: 3
+        env:
+          PROGRAM: ${{ matrix.program }}
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} "$PROGRAM" --demo --bench --config "$RUNNER_TEMP/devtools" | cat
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: download-${{ matrix.rid }}
+          path: artifacts/download/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: download-*
+          merge-multiple: true
+          path: downloads
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd downloads
+          sha256sum aronia-devtools-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "Aronia DevTools ${GITHUB_REF_NAME#v}" \
+            --notes "The downloads aren't signed, so Windows and macOS warn about them. [How to install](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#installing) says what to do." \
+            aronia-devtools-* SHA256SUMS

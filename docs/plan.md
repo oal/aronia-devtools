@@ -124,6 +124,8 @@ After a broken connection the same call is sent once more. If that fails too, th
 **Running the CLI.** The project's own tool comes first (`dotnet aronia`, then its npm package), then `aronia` on the path. The window shows which one. If it is
 missing or too old, only these actions are off, with the command that installs it.
 - Opening a folder only reads. The tool is the project's code, so the window asks once for each folder before it runs anything there.
+- A window that wasn't started from a terminal asks the person's login shell for its PATH and DOTNET_ROOT, once, before the first command or when a tool isn't found.
+  Without an answer in 5 seconds it looks in the usual places. The CLI and all it starts get the same PATH, without empty and relative parts.
 - Each call names the host's address and whether a person or an agent runs it. Arguments never pass through a shell, and the tool doesn't get this window's token.
   A fix that `doctor` suggests is shown and never run.
 - `dev` stops when its input closes, also when the window crashes. It is never killed, since that leaves the host and the container running. An older CLI gets
@@ -152,5 +154,5 @@ The window writes only to the environment that is open. The other one in a push 
 
 ## Not decided
 
-- How the tool is distributed and updated. The repository is public, under MPL-2.0 like Aronia, and has no downloads.
+- Signing the downloads for Windows and macOS, and updates. Today they are unsigned files on the releases page.
 - Whether the copied CLI code should become a package that both use, and whether `aronia devtools` should start the window.

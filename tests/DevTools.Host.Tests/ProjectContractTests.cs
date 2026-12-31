@@ -22,6 +22,8 @@ public class ProjectContractTests
         Assert.Contains(runner, files.Keys);
 
         Assert.All(files.Where(f => Regex.IsMatch(f.Value, @"\bProcess(StartInfo)?\b")), f => Assert.Contains(f.Key, new[] { runner, bench }));
+        // The CLI, and the person's shell.
+        Assert.Equal(2, Regex.Count(files[runner], @"\bnew Process\b|\bProcess\.Start\b"));
         Assert.DoesNotMatch(@"\bProcessStartInfo\b|\bnew Process\b|\bProcess\.Start\b", files[bench]);
 
         static string Here([CallerFilePath] string path = "") => path;
