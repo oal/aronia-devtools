@@ -82,6 +82,9 @@ public class SyncListingTests
         "{\"id\":" + Sample.Json(id) + ",\"name\":" + Sample.Json(name) + ",\"kind\":" + Sample.Json(kind) + "}";
 
     private static FakeHost Host(string sources, string? status = null, string[]? operations = null,
+        string? meta = null) => Host(sources, () => status ?? Status(), operations, meta);
+
+    private static FakeHost Host(string sources, Func<string> status, string[]? operations = null,
         string? meta = null)
     {
         var ops = operations ?? ["sync.sources", "sync.pull", "sync.fetchFiles", "environment.adopt"];
@@ -102,7 +105,7 @@ public class SyncListingTests
             }
             if (path == "/api/authoring/v1/status")
             {
-                return Reply.Json(status ?? Status());
+                return Reply.Json(status());
             }
             return null;
         }, meta: meta);
@@ -352,7 +355,7 @@ public class SyncListingTests
     [Fact(Timeout = 20000)]
     public async Task ARestoredSyncingHostNamesWhereItCameFromAndWhatIsOff()
     {
-        var host = Host(Sources("[]"),
+        var host = Host(Sources("[]", """["archive"]"""),
             Status(restored: "restored", identityRestored: true, outboundOn: false,
                 name: "production", kind: "production", configuredName: "staging", configuredKind: "staging"),
             meta: PlaceSample.Meta(restored: true));
@@ -367,8 +370,12 @@ public class SyncListingTests
         Assert.Equal("staging (staging)", PlaceSample.Fact(about, "This host").Value.Text);
         Assert.Equal("Jobs, webhooks, email, embeddings and pulls are off until the database is adopted.",
             PlaceSample.Fact(about, "Off until adopted").Value.Text);
-        Assert.Equal(["Adopt database"], about.Actions.Select(a => a.Label));
-        var adopt = Assert.IsType<OperationAction>(Assert.Single(about.Actions));
+        Assert.Equal([("Adopt database", null), ("Pull", "Pulling is off until the database is adopted."), ("Fetch files", "Fetching files is off until the database is adopted.")],
+            about.Actions.Select(a => (a.Label, a.Off)));
+        var record = await workspace.RecordAsync("sync", "archive", CancellationToken.None);
+        Assert.Equal([("Pull from here", "Pulling is off until the database is adopted."), ("Fetch files from here", "Fetching files is off until the database is adopted.")],
+            record.Actions.Select(a => (a.Label, a.Off)));
+        var adopt = Assert.IsType<OperationAction>(about.Actions[0]);
         Assert.Equal("environment.adopt", adopt.Call.Operation);
         Assert.Equal("{}", adopt.Call.Json);
     }
@@ -386,7 +393,46 @@ public class SyncListingTests
         Assert.Equal("This database came from production", about.Title);
         Assert.Equal("restored, outbound on", about.State?.Text);
         Assert.Equal("Outbound work stays on, as a production host's policy keeps it on.", PlaceSample.Fact(about, "Off until adopted").Value.Text);
-        Assert.Equal(["Adopt database"], about.Actions.Select(a => a.Label));
+        Assert.Equal([("Adopt database", null), ("Pull", null), ("Fetch files", null)], about.Actions.Select(a => (a.Label, a.Off)));
+        Assert.DoesNotContain("adopt", PlaceSample.Fact(about, "Files at a source").Value.Text, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task WhetherItIsRestoredIsReadAgainAndAnAnswerThatDoesNotSayChangesNothing()
+    {
+        var restored = Status(restored: "restored", identityRestored: true, outboundOn: false, name: "production", kind: "production", configuredName: "staging", configuredKind: "staging");
+        var answer = restored;
+        var host = Host(Sources("[]"), () => answer, meta: PlaceSample.Meta(restored: true));
+        using var workspace = await Sample.OpenWorkspaceAsync(host.Handler);
+        Assert.Equal((true, "production"), (workspace.Restored, workspace.RestoredFrom));
+
+        answer = """{"environment":"staging","restored":"notChecked"}""";
+        await workspace.ReadRestoredAsync(CancellationToken.None);
+        Assert.Equal((true, "production"), (workspace.Restored, workspace.RestoredFrom));
+
+        answer = Status();
+        await workspace.ReadRestoredAsync(CancellationToken.None);
+        Assert.Equal((false, null, null), (workspace.Restored, workspace.RestoredFrom, workspace.RestoredFromKind));
+
+        // The list asks the same question.
+        answer = restored;
+        await workspace.ListAsync("sync", null, CancellationToken.None);
+        Assert.Equal((true, "production"), (workspace.Restored, workspace.RestoredFrom));
+        Assert.All(host.Handler.Requests, r => Assert.Equal("GET", r.Method));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AnOlderAnswerThatComesLateDoesNotUndoANewerOne()
+    {
+        var restored = Status(restored: "restored", identityRestored: true, outboundOn: false, name: "production", kind: "production");
+        var host = Host(Sources("[]"), restored, meta: PlaceSample.Meta(restored: true));
+        using var workspace = await Sample.OpenWorkspaceAsync(host.Handler);
+        var (older, newer) = (workspace.AskRestored(), workspace.AskRestored());
+        using var own = System.Text.Json.JsonDocument.Parse(Status());
+        using var copy = System.Text.Json.JsonDocument.Parse(restored);
+        workspace.LearnRestored(newer, own.RootElement);
+        workspace.LearnRestored(older, copy.RootElement);
+        Assert.False(workspace.Restored);
     }
 
     [Fact(Timeout = 20000)]

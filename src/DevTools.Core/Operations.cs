@@ -218,7 +218,11 @@ public abstract record Outcome
 }
 
 /// <summary>What a person can do with an entry or a record. Only what they may do is offered.</summary>
-public abstract record DetailAction(string Label);
+public abstract record DetailAction(string Label)
+{
+    /// <summary>Why it can't be done now, as a sentence. It is shown all the same, so that a person learns why. Null when it can.</summary>
+    public string? Off { get; init; }
+}
 
 /// <summary>Opens the operation's form filled in. What <see cref="Call"/> leaves out is for the person to fill in.</summary>
 public sealed record OperationAction(string Label, OperationCall Call) : DetailAction(Label);

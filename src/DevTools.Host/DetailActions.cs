@@ -82,7 +82,7 @@ internal static class DetailActions
     }
 
     public static async Task<IReadOnlyList<DetailAction>> ForRecordAsync(OperationCatalog catalog, Uri baseUrl,
-        Task<IReadOnlyList<Operation>> catalogTask, string listing, string id, RecordDetail detail, CancellationToken ct)
+        Task<IReadOnlyList<Operation>> catalogTask, string listing, string id, RecordDetail detail, bool quiet, CancellationToken ct)
     {
         if (await ReadCatalogAsync(catalogTask, ct).ConfigureAwait(false) is not { } index)
         {
@@ -96,12 +96,12 @@ internal static class DetailActions
             "jobs" => await JobActionsAsync(catalog, index, root, detail.Id, ct).ConfigureAwait(false),
             "webhooks" => WebhookActions(index, root, detail.Id),
             "handlers" => HandlerActions(index, root, detail.Id),
-            "sync" => SyncActions(index, root, detail.Id),
+            "sync" => SyncActions(index, root, detail.Id, quiet),
             _ => [],
         };
     }
 
-    /// <summary>What can be done on the Sync list's About: adopt a restored database, or fetch files from its sources.</summary>
+    /// <summary>What can be done on the Sync list's About: adopt a restored database, pull, and fetch files. Pull names no source, which the person chooses.</summary>
     public static async Task<IReadOnlyList<DetailAction>> ForSyncAboutAsync(Task<IReadOnlyList<Operation>> catalogTask,
         JsonElement statusRoot, CancellationToken ct)
     {
@@ -109,21 +109,19 @@ internal static class DetailActions
         {
             return [];
         }
-        var restored = statusRoot.ValueKind == JsonValueKind.Object
-            && statusRoot.TryGetProperty("identity", out var identity) && identity.ValueKind == JsonValueKind.Object
-            ? RecordReader.Bool(identity, "restored")
-            : JsonValues.String(statusRoot, "restored") is "restored" or "restoredOutboundOn";
+        var (restored, outboundOn) = SyncListing.RestoredOf(statusRoot);
+        var quiet = restored == true && outboundOn != true;
         var actions = new List<DetailAction>();
         if (restored == true)
         {
-            Offer(catalog, actions, "Adopt database", "environment.adopt", _ => { });
-            return actions;
+            Offer(catalog, actions, "Adopt database", Adopt.Name, _ => { });
         }
-        Offer(catalog, actions, "Fetch files", "sync.fetchFiles", _ => { });
+        Offer(catalog, actions, "Pull", SyncPull.Name, _ => { }, quiet);
+        Offer(catalog, actions, "Fetch files", FetchFiles.Name, _ => { }, quiet);
         return actions;
     }
 
-    private static IReadOnlyList<DetailAction> SyncActions(CatalogIndex catalog, JsonElement root, string fallbackId)
+    private static IReadOnlyList<DetailAction> SyncActions(CatalogIndex catalog, JsonElement root, string fallbackId, bool quiet)
     {
         var name = JsonValues.String(root, "name") ?? fallbackId;
         var direction = JsonValues.String(root, "direction");
@@ -131,8 +129,8 @@ internal static class DetailActions
         // Both name a source in Aronia:Sync:Sources, which only a pull has.
         if (direction == "pull")
         {
-            Offer(catalog, actions, "Pull from here", "sync.pull", w => w.WriteString("source", name));
-            Offer(catalog, actions, "Fetch files from here", "sync.fetchFiles", w => w.WriteString("source", name));
+            Offer(catalog, actions, "Pull from here", SyncPull.Name, w => w.WriteString("source", name), quiet);
+            Offer(catalog, actions, "Fetch files from here", FetchFiles.Name, w => w.WriteString("source", name), quiet);
         }
         return actions;
     }
@@ -361,11 +359,11 @@ internal static class DetailActions
     }
 
     private static void Offer(CatalogIndex catalog, List<DetailAction> actions, string label, string operation,
-        Action<Utf8JsonWriter> write)
+        Action<Utf8JsonWriter> write, bool quiet = false)
     {
         if (catalog.Allows(operation) is not null)
         {
-            actions.Add(Operation(label, operation, write));
+            actions.Add(Operation(label, operation, write) with { Off = RestoredMode.Off(operation, quiet) });
         }
     }
 

@@ -46,11 +46,13 @@ public static class SyncListing
     public static async Task<RecordList> ListAsync(Workspace workspace, CancellationToken ct)
     {
         using var sources = await ReadSourcesAsync(workspace, ct).ConfigureAwait(false);
+        var asked = workspace.AskRestored();
         var statusTask = ReadStatusAsync(workspace, ct);
         var catalogTask = workspace.OperationsAsync(ct);
         var (status, statusError) = await statusTask.ConfigureAwait(false);
         using var statusDocument = status;
         var statusRoot = statusDocument is null ? default : statusDocument.RootElement;
+        workspace.LearnRestored(asked, statusRoot);
         var actions = await DetailActions.ForSyncAboutAsync(catalogTask, statusRoot, ct).ConfigureAwait(false);
         return Read(sources.RootElement, statusRoot, statusError, actions);
     }
@@ -225,24 +227,32 @@ public static class SyncListing
         return ("up to date", Tone.Good);
     }
 
+    /// <summary>What <c>system.status</c> says of the database: whether it is a restored copy, and whether outbound work is on all the same. Null when it doesn't say.</summary>
+    internal static (bool? Restored, bool? OutboundOn) RestoredOf(JsonElement status)
+    {
+        if (status.ValueKind != JsonValueKind.Object)
+        {
+            return (null, null);
+        }
+        if (status.TryGetProperty("identity", out var identity) && identity.ValueKind == JsonValueKind.Object)
+        {
+            return (RecordReader.Bool(identity, "restored"), RecordReader.Bool(identity, "outboundOn"));
+        }
+        return JsonValues.String(status, "restored") switch
+        {
+            "no" => (false, null),
+            "restored" => (true, false),
+            "restoredOutboundOn" => (true, true),
+            _ => (null, null),
+        };
+    }
+
     private static RecordDetail About(JsonElement status, string? statusError, IReadOnlyList<DetailAction>? actions)
     {
         var hasStatus = status.ValueKind == JsonValueKind.Object;
         JsonElement identity = default;
         var hasIdentity = hasStatus && status.TryGetProperty("identity", out identity) && identity.ValueKind == JsonValueKind.Object;
-        var restoredText = hasStatus ? JsonValues.String(status, "restored") : null;
-        bool? restored = hasIdentity ? RecordReader.Bool(identity, "restored") : restoredText switch
-        {
-            "no" => false,
-            "restored" or "restoredOutboundOn" => true,
-            _ => null,
-        };
-        bool? outboundOn = hasIdentity ? RecordReader.Bool(identity, "outboundOn") : restoredText switch
-        {
-            "restored" => false,
-            "restoredOutboundOn" => true,
-            _ => null,
-        };
+        var (restored, outboundOn) = RestoredOf(status);
         var databaseName = hasIdentity ? JsonValues.String(identity, "name") : null;
         var databaseKind = hasIdentity ? JsonValues.String(identity, "kind") : null;
         var hostName = hasIdentity ? JsonValues.String(identity, "configuredName") : null;
@@ -263,7 +273,7 @@ public static class SyncListing
                 : RecordReader.Text(NoAnswer, Tone.Quiet)
             : restored == false ? RecordReader.Text("Nothing. This database is this host's.")
             : RecordReader.Text(NoAnswer, Tone.Quiet));
-        RecordReader.AddFact(facts, "Files at a source", RecordReader.Text(restored == true
+        RecordReader.AddFact(facts, "Files at a source", RecordReader.Text(restored == true && outboundOn != true
             ? "Not known. Fetch files is off until the database is adopted."
             : FilesNotKnown, Tone.Quiet));
         if (statusError is { Length: > 0 } error)

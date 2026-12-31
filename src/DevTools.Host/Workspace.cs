@@ -28,6 +28,11 @@ public sealed class Workspace : IWorkspace
     private readonly string? _actorId;
     private readonly Func<string?>? _cliTarget;
     private int _selectSupport;
+    private sealed record RestoredState(bool Is, string? From, string? FromKind);
+    private readonly Lock _restoredLock = new();
+    private volatile RestoredState _restored;
+    // The questions about it are numbered, so that an older answer that comes late doesn't undo a newer one.
+    private int _restoredAsked, _restoredKnown;
     private int _disposed;
 
     private Workspace(EnvironmentRef environment, HostSession session, MetaInfo meta, List<SchemaTypeInfo> schema,
@@ -40,9 +45,7 @@ public sealed class Workspace : IWorkspace
         EnvironmentKind = meta.Environment;
         HostVersion = meta.Version;
         Actor = meta.Actor;
-        Restored = meta.Restored;
-        RestoredFrom = restoredFrom;
-        RestoredFromKind = restoredFromKind;
+        _restored = new(meta.Restored, restoredFrom, restoredFromKind);
         _enums = enums;
         foreach (var type in schema)
         {
@@ -95,9 +98,9 @@ public sealed class Workspace : IWorkspace
 
     public EnvironmentRef Environment { get; }
     public string EnvironmentKind { get; }
-    public bool Restored { get; }
-    public string? RestoredFrom { get; }
-    public string? RestoredFromKind { get; }
+    public bool Restored => _restored.Is;
+    public string? RestoredFrom => _restored.From;
+    public string? RestoredFromKind => _restored.FromKind;
     public string HostVersion { get; }
     public string Actor { get; }
     public IReadOnlyList<string> Locales { get; }
@@ -400,6 +403,36 @@ public sealed class Workspace : IWorkspace
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ct.ThrowIfCancellationRequested();
         return PageTree.ListAsync(this, site, parent, after, changeset, ct);
+    }
+
+    public async Task ReadRestoredAsync(CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        var asked = AskRestored();
+        using var status = await RecordReader.GetAsync(this, SyncListing.StatusPath, ct).ConfigureAwait(false);
+        LearnRestored(asked, status.RootElement);
+    }
+
+    /// <summary>Numbers a question whose answer <see cref="LearnRestored"/> gets.</summary>
+    internal int AskRestored() => Interlocked.Increment(ref _restoredAsked);
+
+    /// <param name="status">The answer of <c>system.status</c>. One that doesn't say changes nothing.</param>
+    internal void LearnRestored(int asked, JsonElement status)
+    {
+        if (SyncListing.RestoredOf(status).Restored is not { } restored)
+        {
+            return;
+        }
+        var named = status.TryGetProperty("identity", out var identity) && identity.ValueKind == JsonValueKind.Object;
+        lock (_restoredLock)
+        {
+            if (asked < _restoredKnown)
+            {
+                return;
+            }
+            _restoredKnown = asked;
+            _restored = restored ? new(true, named ? JsonValues.String(identity, "name") : null, named ? JsonValues.String(identity, "kind") : null) : new(false, null, null);
+        }
     }
 
     internal string? ActorId => _actorId;
@@ -802,7 +835,8 @@ public sealed class Workspace : IWorkspace
         {
             return detail;
         }
-        var actions = await DetailActions.ForRecordAsync(_catalog, _session.BaseUrl, catalogTask, listing, id, detail, ct).ConfigureAwait(false);
+        var actions = await DetailActions.ForRecordAsync(_catalog, _session.BaseUrl, catalogTask, listing, id, detail,
+            RestoredMode.Quiet(Restored, EnvironmentKind), ct).ConfigureAwait(false);
         return actions.Count == 0 ? detail : detail with { Actions = actions };
     }
 

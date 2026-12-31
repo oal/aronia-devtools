@@ -22,7 +22,7 @@ public static class Answers
     {
         try
         {
-            return Draw(title, answer);
+            return title == Adopt.Name && Adoption.Draw(title, answer) is { } adoption ? adoption : Draw(title, answer);
         }
         catch (InvalidOperationException)
         {

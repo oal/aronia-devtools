@@ -142,7 +142,7 @@ internal sealed partial class Writer(EnvironmentRef environment, string environm
             Until = UntilOf(token, answer.Header("Aronia-Confirm-Token-Expires")),
             Destination = operation.Layer == Layer.None ? null : await DestinationAsync(changeset, ct).ConfigureAwait(false),
             NotShown = NotShown(operation, json.RootElement),
-            NothingToDo = FetchFiles.Is(operation) ? Fetching.NothingToDo(json.RootElement) : null,
+            NothingToDo = FetchFiles.Is(operation) ? Fetching.NothingToDo(json.RootElement) : Adopt.Is(operation) ? Adoption.NothingToDo(json.RootElement) : null,
             Steps = Stepping.Of(operation, call, session.BaseUrl),
             Found = found,
         };

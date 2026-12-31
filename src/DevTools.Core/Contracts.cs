@@ -60,6 +60,13 @@ public interface IWorkspace : IDisposable
 
     /// <summary>The kind of the environment the database came from when it is restored; null otherwise.</summary>
     string? RestoredFromKind => null;
+
+    /// <summary>
+    /// Asks the host again for <see cref="Restored"/> and where the database came from, which an adoption changes. Reading the list <c>sync</c> brings them up
+    /// to date too. A host that can't say leaves them as they are.
+    /// </summary>
+    Task ReadRestoredAsync(CancellationToken ct) => Task.CompletedTask;
+
     string HostVersion { get; }
     string Actor { get; }
     IReadOnlyList<string> Locales { get; }
