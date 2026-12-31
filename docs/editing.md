@@ -1,0 +1,145 @@
+# Step 5: editing content
+
+Paths are in Aronia at `origin/main` (558b44d68). `E/` is `src/Aronia.Core/Operations/Entries/`, `C/` is `src/Aronia.Core/Operations/Changesets/`.
+
+This file goes when step 5 is done, after what still holds has moved to [plan.md](plan.md).
+
+## Agreed with the maintainer
+
+1. On hosts elsewhere a person agrees once per changeset, and saves then go without a question (section 7).
+2. The drawer never writes to the shared draft. It must be **super simple and never annoying**, so on this machine nothing is asked (section 1).
+3. One field may be set in many entries on staging and production, with the consent of the plan's table. That plan holds only `set` steps.
+4. An upload is reviewed without a dry run, since that would send the file twice.
+
+## Decisions
+
+### 1. The changeset
+
+- **The header names it everywhere**, beside the environment. It says "Not editing" before there is one. Save buttons and reviews repeat the name.
+- **What is shown is what is written to.** The grid and the drawer read through the changeset. A revision belongs to the view it was read in, and the host refuses one from another view (`E/UpdateEntryHandler.cs:801-807`).
+- **On this machine (development or test, loopback) nothing is asked.** A person starts typing. The first save uses their last changeset on this host while it is open, and
+  otherwise makes one titled "DevTools edits" in the same action, without a review. After it is published or closed the next save does the same. A lost answer never makes two.
+- **Elsewhere** the first try to edit opens the card, with the last changeset preselected. A new one is made there, and agreeing to the card is the only question.
+- **Choosing another:** Ctrl+E or the header. The card lists open changesets, one's own first.
+- **`aronia cs use` is read and never written** (`src/Aronia.Cli/Host/Credentials.cs:250`). It is preselected when DevTools has no last choice for the host. Writing it would redirect a script in a terminal. The window never starts in editing, but it says which changeset the next save would use.
+- **Entries with only a shared draft** show default values in a changeset, although a save would start from the shared draft (`E/BaseRevisions.cs:74-81`). `entries.find` marks them `layer: "shared"` (`E/FindEntries.cs:235`). On this machine the first save adds the entry (`changesets.addEntry`) by itself. Elsewhere **Add to changeset** does it with one click. Before typing starts, the drawer reads the shared draft's values, so that nobody edits over default values.
+- **Only `open` changesets are edited.** The host also takes writes in review and approved (`C/ChangesetRules.cs:28`), and then drops the approval (`C/ReviewOperations.cs:553-564`).
+- **When it closes meanwhile:** the state is read when the window gets focus, and before a save if it is over 30 seconds old. The host's `changesetNotOpen` says the same. Editing stops, the header says why, and the text stays. In another changeset, a text whose old value differs there becomes a conflict.
+
+### 2. Drafts
+
+- **Losing focus saves nothing.** Enter saves a one-line field. Ctrl+S saves all changed fields of the entry in one call. Escape closes the editor and keeps the text as "Not saved".
+- **Only `entries.update` is saved without a question**, always with language, changeset and base revision.
+- **The base revision is from when the editor was opened**, also after a refresh. The host merges a save unless one of its fields changed since, and then refuses all of it (`E/UpdateEntryHandler.cs:797-827`). It doesn't protect against changes to different fields that disagree in meaning.
+- **Undo:** Ctrl+Z in the text. After a save, one Undo per entry, which sends the values in the host's `undo` as a normal save.
+- **Unsaved text** is kept in memory per host, changeset, entry and language, and never on disk. Leaving the changeset, the environment or the window lists it, with Save, Discard and Stay.
+- **Unreachable host:** the text stays. After a lost answer, the same call goes once more, then "It may have been saved" and Ask again with the same key. New text for that entry waits until this is settled.
+- **Leases** (who has a form open) are shown. DevTools takes none, since they must be renewed every 30 seconds. If someone else has the entry open, the button says "Save anyway". One's own admin tab counts as the same holder (`E/EditLeases.cs:187`), so the window says "You have it open in the admin". Where the host blocks (`draftLeased`), the text stays.
+
+### 3. Conflicts
+
+- After the host's 409 the window reads the entry again. The value shown and the new base revision come from that one answer.
+- Each field shows **When you opened it**, **Now** and **Yours**, with **Keep theirs**, **Use mine** and **Edit mine**. None is preselected. Other fields wait and go with the next save.
+- If the field changes again, there is a new conflict.
+
+### 4. Fields
+
+| Kind | Editor |
+|---|---|
+| Text, slug, number, decimal, boolean, enum, date, time, instant, lists of them | The form's controls |
+| Rich text | Markdown if it reads back as the same document, otherwise JSON, with the reason |
+| `json`, `object(s)`, `component(s)`, `link`, `geo` | JSON of the whole field |
+| `ref`, `refs`, `asset` | The entry picker, limited to the field's types |
+| `blob` | Read-only, with Replace file (package 6) |
+| Computed, retired, `url`, place, visibility, end time, text over 200,000 characters | Read-only |
+
+- Markdown leaves out underline, heading ids and table alignment (`src/Aronia.Core/Content/MarkdownWriter.cs:34-37`). The CLI has the same check (`src/Aronia.Cli/Plans/PlanValueMapper.cs:1264`).
+- Emptying a text gives `""`. **Set to null** is a separate choice.
+- A field that isn't localized says "all 3 languages". The host creates a missing language on a write (`E/EntryOperations.cs:103`), so the window refuses that and offers **Add language**.
+
+### 5. New entries, languages and files
+
+- **New entry** and **Add language** open the present forms, reviewed as today. `fields` gets the type's own editors.
+- **Upload** takes one file. The review shows name, size, host, and whether the host has the file (`uploads.get` by SHA-256). The file is hashed again while it is sent, and a difference stops it. Then the form for the asset entry opens, filled in. The host removes unused files after a day (`docs/spec/10-platform.md:479`). `uploads.file` becomes "Save as".
+
+### 6. One field in many entries
+
+- **Selection** is what the grid has, plus Ctrl+Space for one row. Ctrl+click still follows a reference. A new query clears it. Above 500 the button says why it is off.
+- **Kinds:** plain values, references and null. No Markdown or JSON.
+- **The check** reads the rows again and builds one `plans.apply` with `publish: false`, the changeset and a `set` step per entry. Entries that have the value already are left out. Then comes the dry run.
+- Up to 500 steps are one transaction (`src/Aronia.Core/Plans/PlanRuns.cs`). A host with a lower limit refuses the dry run, and the window never splits the plan.
+- **The review** counts entries by old value and lists each with both values. It names entries changed since the list was read, open leases, and errors by title.
+- **Changes after the review:** a `set` step has no base revision. So the window reads the newest edits right before the call, and sends nothing if a chosen field changed. A short gap remains, which change A closes.
+
+### 7. Saving without a question
+
+**Without any question this would not be right for production and other remote hosts.** Webhooks can send a draft out on `entry.draftSaved` (`docs/spec/10-platform.md:270`). A colleague who publishes the changeset publishes your edit too. Where four-eyes is on, writing makes you an author who can't approve (`docs/spec/09-security.md:1025`).
+
+**So** choosing the changeset is the agreement, by the plan's own table: nothing on this machine, a click elsewhere, the typed name on production. It ends with the changeset, the environment or the sign-in, and on remote hosts after an hour without a save. `Writer` enforces it. Saves inside it aren't asked about.
+
+### 8. Older hosts
+
+The catalog decides, never a version number. Editing needs `changeset` and `baseRevision` in `entries.update`. Bulk edit needs `plans.apply`, and files need `uploads.create`. What is missing is off, with one sentence.
+
+## Changes in Aronia, none needed to ship
+
+- **A.** `baseRevision` on a plan's `set` step.
+- **B.** A way for `entries.update` to refuse an approved changeset. Until then, a save can drop an approval given in the last 30 seconds.
+
+## Contract in Core
+
+```csharp
+// OpenAsync and GetAsync: + Guid? changeset
+// EntryDetail: + Revision, Changeset, Leases, ReadOnly (why)
+// DetailField: + Raw (JSON), Markdown.  FieldInfo: + Editor, Targets, ReadOnly.  InputKind: + File
+record ChangesetChoice(Guid Id, string Title, string State, string Owner, bool Mine, DateTimeOffset Updated);
+abstract class EditTarget { ChangesetChoice Changeset; }            // made only by Writer
+record FieldEdit(string Key, string Json);
+record DraftSave(EntryDetail Read, IReadOnlyList<FieldEdit> Edits); // Read has language and revision
+abstract class PendingSave;                                         // keeps its key
+abstract record SaveOutcome; // Saved(Entry, Undo, Notes), Conflict(Keys, Now), Closed, Refused, Unknown(PendingSave)
+
+// IWorkspace, each with a CancellationToken
+Task<IReadOnlyList<ChangesetChoice>> ChangesetsAsync();
+Task<EditTarget> EditAsync(Guid changeset, string? typedName);
+Task<SaveOutcome> SaveAsync(EditTarget target, DraftSave save);
+Task<SaveOutcome> AskAgainAsync(PendingSave save);
+Task<Review> CheckFieldAsync(EditTarget target, ITable table, IReadOnlyList<Guid> entries, FieldEdit edit);
+Task<Review> CheckUploadAsync(string file);
+```
+
+Raw values are kept only for the entry in the drawer, so the table's memory doesn't grow.
+
+## Packages
+
+| # | What | Files | Tests | Needs | Who |
+|---|---|---|---|---|---|
+| 1 | **Read content as a changeset has it.** Useful alone | `Workspace`, `EntryTable`, `MainWindow`, new `ChangesetCard` | `layer: "shared"`, a late answer after a switch | | Opus |
+| 2 | **Saving**, conflicts, lost answers | new `Editing`, `Writer`, `HostSession` | Attacks 1 to 6 | 1 | Opus |
+| 3 | **Field values:** schema, raw JSON, Markdown | `Workspace`, new `FieldValues`, `copy-cli.sh` | Each kind there and back | 1 | Savant |
+| 4 | **Editing in the drawer** | `EntryPane`, `Drawer`, new `FieldEditor`, `Unsaved` | UI checks, pictures, `--bench` | 2, 3 | Opus |
+| 5 | **New entry and language** | `Form`, `FormView` | Errors at `/fields/x` | 3 | Savant |
+| 6 | **Files** | `Writer`, `HostSession`, `OperationCatalog` | A changed file, 100 MB unbuffered | 2, 5 | Opus |
+| 7 | **One field in many entries** | `GridView`, `Writer`, new `BulkPane` | 0, 500 and 501 entries | 2, 3 | Opus |
+
+Order: 1, then 2 and 3, then 4, 5 and 7, then 6. Each package updates the demo and `docs/plan.md`. Someone else reviews 2, 6 and 7.
+
+Package 1 must compare `lastEdit.at` on a refresh. `updatedAt` is the part's own time (`E/FindEntries.cs:930`) and may not move with a changeset's draft.
+
+## What the review must try
+
+1. A target from another workspace, a closed environment, another sign-in, or after the hour. A wrong typed name.
+2. Another operation through `SaveAsync`, or an `undo` that names another operation or entry.
+3. A refresh while an editor is open: the base revision must stay.
+4. A switch of changeset, language or entry while a save or read is on its way.
+5. The changeset published, approved or abandoned between typing and saving.
+6. A lost answer, then new text, then Ask again, on a host that did save and one that didn't.
+7. Two windows, or a window and the admin, on the same field and on different fields.
+8. A field key such as `a.b`, which the host reads as a path. A JSON property given twice, half a surrogate pair, large numbers, 16 MB.
+9. Rich text that Markdown can't say. Opening and saving it unchanged must send nothing.
+10. A language the entry lacks, and a field shared by all languages.
+11. A bulk edit with one deleted, locked or forbidden entry: none may be written. A change after the review.
+12. Changesets with equal, very long or multi-line titles.
+13. A file that changes, disappears, or is a link or a device.
+14. Closing with unsaved text while the host is away. None of it in logs, settings or on disk.
+15. The frame, grid and memory targets with 20,000 rows and 500 selected.

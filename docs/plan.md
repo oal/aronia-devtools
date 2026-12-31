@@ -41,8 +41,8 @@ allow 1,200 a minute. The rows on screen are read first, and part of the limit i
 4. **The project on this machine,** in two parts.
    First: run it, check its setup, and pull content from another environment. *Built.*
    Then: apply a plan, reset the content to the seed, and write content back into the seed. *Built.* CLI: `seed`, `reset`, `apply`, `export --into`.
-5. **Editing content** in a changeset that the window always names. First plain fields in the drawer, with Markdown and JSON as text, then new entries and files,
-   then one field for up to 500 selected entries, as one plan so that all or none are written.
+5. **Editing content** in a changeset that the window always names: fields in the drawer, new entries, files, and one field for up to 500 entries.
+   The design and its parts are in [editing.md](editing.md).
    CLI: `set`, `create`, `upload`, `locale add`, `cs use`.
 6. **Between environments.** Push local changes, fetch files, apply a plan to a remote host, and browse a site's tree.
    CLI: `sync push`, `sync files`, `apply`, `env status`, `env adopt`, `tree`.
@@ -63,8 +63,8 @@ The host checks the input. The form shows each error at its field.
 
 ## Rules for writing, from step 3 on
 
-**Nothing is written without a review that the host answered and a person agreed to.** Drafts in step 5 are one exception. A reset's seed is the other: it
-can't be tried before the content is gone, so only its form is checked.
+**Nothing is written without a review that the host answered and a person agreed to.** The exceptions are drafts, an upload, whose dry run would send the file
+twice, and a reset's seed, which can't be tried before the content is gone, so only its form is checked.
 
 **One door in the code.** `HostSession` gets one method that can write. It takes a checked call, which only the class `Writer` can make, from a dry run, and
 `Writer` runs only the reviews it made itself. A read may be a POST only when the catalog gives its effect as `read`. `CliRunner` alone starts the CLI, from a
@@ -87,8 +87,8 @@ reviewed is what runs. When the originals have changed, nothing runs.
   offered when the seed is sure to be refused afterwards: it names entries that it doesn't make, an agent's seed publishes, or the CLI is signed in as someone else.
 - Writing the seed changes files and not a host. `export --into` changes the copy, the review shows the differences, and agreeing moves all the files or none.
 
-**Drafts (step 5)** are saved through `Writer` without a question, by a short list of operations. Each names an open changeset and the revision that was read. A
-conflict shows both values, and the person chooses. Publishing always has a review.
+**Drafts (step 5)** are saved through `Writer` in an open changeset, never in the shared draft, and name the revision that was read. On this machine nothing is asked.
+Elsewhere the person agrees once for each changeset, as in the table below. A conflict shows both values. Publishing always has a review.
 
 **A lost answer.** Every real call to a host has an idempotency key, made with the review, and so has a CLI command that writes there.
 After a broken connection the same call is sent once more. If that fails too, the window says "It may have been carried out" and offers to ask again with the
@@ -103,7 +103,7 @@ same key, never a new one.
 | Production, or a kind the tool doesn't know | The review, and the environment's name typed. |
 
 - The host says its kind, and "on this machine" is a loopback address. `Consents` in Core holds this table, and `Writer` checks the typed name.
-- Plans, resets and writing the seed are offered only in the first row, for the project's `local`.
+- Plans, resets and writing the seed are offered only in the first row, for the project's `local`. Setting one field in many entries is offered in all three.
 - An agent's token follows the same rules, and the window says that it is one.
 - The host decides what is allowed. The tool holds no content rule of its own.
 
