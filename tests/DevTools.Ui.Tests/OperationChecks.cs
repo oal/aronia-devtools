@@ -44,6 +44,20 @@ public class OperationChecks
     });
 
     [Fact]
+    public Task An_operation_marked_before_the_list_is_laid_out_is_in_sight_after_it() => TestApp.Run(async bed =>
+    {
+        await bed.Operations();
+        var list = new OperationList();
+        list.Show(bed.Ops.All, []);
+        list.Mark("changesets.publish");
+        var window = new Window { Width = 400, Height = 300, Content = list };
+        window.Show();
+        await bed.Settle(6);
+        Assert.InRange(list.RowTop("changesets.publish"), 0, list.Bounds.Height - 44);
+        window.Close();
+    });
+
+    [Fact]
     public Task Arrows_go_through_the_list_and_its_name_says_where() => TestApp.Run(async bed =>
     {
         await bed.Operations();
